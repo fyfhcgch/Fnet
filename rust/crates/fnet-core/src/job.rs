@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -347,6 +347,8 @@ struct ShardResult {
     index: usize,
     outcome: HandlerOutcome,
     findings: Vec<Finding>,
+    hit_marks: Vec<usize>,
+    hit_total: usize,
 }
 
 /// Lock-free average of per-shard progress values (0..100), used so a
@@ -447,10 +449,10 @@ impl BufferedLogSink {
         if let Some((path, mut file)) = spill {
             let _ = file.flush();
             drop(file);
-            if let Ok(content) = fs::read_to_string(&path) {
-                for line in content.lines() {
+            if let Ok(file) = fs::File::open(&path) {
+                for line in BufReader::new(file).lines().map_while(Result::ok) {
                     if let Ok((level, text)) =
-                        serde_json::from_str::<(String, String)>(line)
+                        serde_json::from_str::<(String, String)>(&line)
                     {
                         log.log(&text, &level);
                     }
@@ -564,7 +566,7 @@ fn execute_handler(
     frame_offset: u64,
     shard: String,
     handler: &str,
-) -> (HandlerOutcome, Vec<Finding>) {
+) -> (HandlerOutcome, Vec<Finding>, Vec<usize>, usize) {
     let prior_len = prior_findings.len();
     let mut ctx = FeatureContext::new(
         config,
@@ -590,13 +592,15 @@ fn execute_handler(
         HandlerOutcome::Ok if ctx.cancelled() => HandlerOutcome::Cancelled,
         other => other,
     };
+    let scan_hit_marks = ctx.scan_hit_marks.clone();
+    let scan_hit_total = ctx.scan_hit_total;
     let all = ctx.take_findings();
     let findings = if all.len() > prior_len {
         all[prior_len..].to_vec()
     } else {
         Vec::new()
     };
-    (outcome, findings)
+    (outcome, findings, scan_hit_marks, scan_hit_total)
 }
 
 impl JobManager {
@@ -1584,7 +1588,7 @@ impl JobManager {
             }
         }
         if ranges.is_empty() {
-            let (outcome, findings) = execute_handler(
+            let (outcome, findings, _, _) = execute_handler(
                 &handlers,
                 config,
                 logger,
@@ -1659,7 +1663,7 @@ impl JobManager {
                         shard_index,
                     );
                     scope.spawn(move || {
-                        let (outcome, findings) = execute_handler(
+                        let (outcome, findings, hit_marks, hit_total) = execute_handler(
                             &handlers,
                             config,
                             logger,
@@ -1682,6 +1686,8 @@ impl JobManager {
                             index: shard_index,
                             outcome,
                             findings,
+                            hit_marks,
+                            hit_total,
                         }
                     })
                 })
@@ -1694,6 +1700,8 @@ impl JobManager {
                         index: shard_index,
                         outcome: HandlerOutcome::Error("分片线程异常终止".to_string()),
                         findings: Vec::new(),
+                        hit_marks: Vec::new(),
+                        hit_total: 0,
                     })
                 })
                 .collect()
@@ -1714,7 +1722,7 @@ impl JobManager {
         let mut any_ok = false;
         let mut any_unported = false;
         let mut cancelled = false;
-        let mut accepted_hits = 0usize;
+        let mut cumulative_hits = 0usize;
         let mut hit_limit_reached = false;
         for result in results {
             match result.outcome {
@@ -1726,19 +1734,60 @@ impl JobManager {
             if hit_limit_reached {
                 continue;
             }
-            for item in result.findings {
-                if seen.insert(finding_identity(&item)) {
-                    let is_hit = item.kind == "other";
-                    findings.push(item);
-                    if is_hit {
-                        if let Some(limit) = hit_limit {
-                            accepted_hits += 1;
-                            if accepted_hits >= limit {
+            let marks_aligned = hit_limit.is_some()
+                && result.hit_marks.len() == result.findings.len();
+            let mut fallback_hits = 0usize;
+            for (index, item) in result.findings.into_iter().enumerate() {
+                if hit_limit_reached {
+                    break;
+                }
+                if let Some(limit) = hit_limit {
+                    if marks_aligned {
+                        let ordinal = cumulative_hits + result.hit_marks[index];
+                        let is_hit = item.kind == "other";
+                        if is_hit {
+                            if ordinal > limit {
                                 hit_limit_reached = true;
                                 break;
                             }
+                        } else if ordinal >= limit {
+                            hit_limit_reached = true;
+                            break;
                         }
+                        if seen.insert(finding_identity(&item)) {
+                            findings.push(item);
+                        }
+                        if is_hit && ordinal >= limit {
+                            hit_limit_reached = true;
+                            break;
+                        }
+                        continue;
                     }
+                    let is_hit = item.kind == "other";
+                    if is_hit {
+                        if fallback_hits >= limit {
+                            hit_limit_reached = true;
+                            break;
+                        }
+                        fallback_hits += 1;
+                    }
+                    if seen.insert(finding_identity(&item)) {
+                        findings.push(item);
+                    }
+                    if is_hit && fallback_hits >= limit {
+                        hit_limit_reached = true;
+                        break;
+                    }
+                    continue;
+                }
+                if seen.insert(finding_identity(&item)) {
+                    findings.push(item);
+                }
+            }
+            if hit_limit.is_some() && marks_aligned {
+                cumulative_hits += result.hit_total;
+                if cumulative_hits >= hit_limit.unwrap() {
+                    hit_limit_reached = true;
                 }
             }
         }

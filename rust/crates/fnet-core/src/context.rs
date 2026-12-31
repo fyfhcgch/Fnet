@@ -84,6 +84,13 @@ pub struct FeatureContext {
     /// Set when the handler runs on a frame-range shard (e.g. ``1of4``);
     /// shard queries are scoped by the ``shard_start``/``shard_end`` params.
     pub shard: String,
+    /// Raw match events observed by scan handlers (keyword scan).  Used by
+    /// the job runner to preserve the feature-wide ``max_hits`` stop point
+    /// when findings are merged from parallel shards.
+    pub scan_hit_total: usize,
+    /// For each finding added by a scan handler, the cumulative raw match
+    /// count at the moment that finding was emitted.
+    pub scan_hit_marks: Vec<usize>,
     findings_capped: bool,
 }
 
@@ -114,6 +121,8 @@ impl FeatureContext {
             input_kind,
             frame_offset: 0,
             shard: String::new(),
+            scan_hit_total: 0,
+            scan_hit_marks: Vec::new(),
             findings_capped: false,
         }
     }

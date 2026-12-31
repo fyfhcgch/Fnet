@@ -704,6 +704,7 @@ fn emit_frame_events(
                     .seen_hits
                     .insert((scan.frame.clone(), pattern.clone()))
                 {
+                    ctx.scan_hit_marks.push(state.hits);
                     ctx.add_finding(
                         "other",
                         &format!("命中 {pattern}"),
@@ -726,6 +727,7 @@ fn emit_frame_events(
                         &format!("[{}] 帧 {} 发现 flag: {}", scan.proto, scan.frame, flag),
                         "good",
                     );
+                    ctx.scan_hit_marks.push(state.hits);
                     ctx.add_finding(
                         "flag",
                         &flag,
@@ -835,6 +837,7 @@ fn native_pcap_scan(
         processed += 1;
     }
     let _ = state.stopped;
+    ctx.scan_hit_total = state.hits;
     if processed == 0 && state.hits == 0 && state.flags.is_empty() {
         ctx.report("没有可分析的报文", "warn");
         return;
@@ -963,6 +966,7 @@ fn tshark_pcap_scan(
             break;
         }
     }
+    ctx.scan_hit_total = state.hits;
     if state.processed == 0 && state.hits == 0 && state.flags.is_empty() {
         ctx.report("没有可分析的报文", "warn");
         return;
@@ -1044,6 +1048,7 @@ fn scan_tshark_rows(
                         "good",
                     );
                     if state.seen_hits.insert((frame.clone(), pattern.clone())) {
+                        ctx.scan_hit_marks.push(state.hits);
                         ctx.add_finding(
                             "other",
                             &format!("命中 {pattern}"),
@@ -1067,6 +1072,7 @@ fn scan_tshark_rows(
                         &format!("[{proto}] 帧 {frame} 发现 flag: {flag}"),
                         "good",
                     );
+                    ctx.scan_hit_marks.push(state.hits);
                     ctx.add_finding(
                         "flag",
                         &flag,

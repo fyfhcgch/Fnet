@@ -158,6 +158,40 @@ fn http_ntlm_shards_preserve_findings_and_use_shards() {
 }
 
 #[test]
+fn keyword_scan_max_hits_counts_duplicate_matches_in_frame() {
+    let root = repo_root();
+    let temp = tempfile::tempdir().unwrap();
+    let (manager, toolbox) = make_manager(temp.path());
+    if toolbox.path("tshark").is_none() {
+        eprintln!("skipping shard parity test: tshark not available");
+        return;
+    }
+    let capture = root.join("tests/data/http_ntlm.pcap");
+    let mut params = Map::new();
+    params.insert("max_hits".into(), json!(2));
+    params.insert("auto_regex".into(), json!(false));
+    params.insert("keywords".into(), json!("[A-Za-z]+"));
+    let run = |shards: u32| {
+        let job = manager
+            .submit(
+                &capture.to_string_lossy(),
+                &["checkBox_10".to_string()],
+                params.clone(),
+                shards,
+            )
+            .expect("job created");
+        wait_done(&job);
+        let job_id = job.lock().id.clone();
+        manager.findings_for(&job_id, "", "", "", 5000).unwrap()
+    };
+    let single = run(1);
+    let shared = run(4);
+    assert_eq!(single["total"], 1, "{single}");
+    assert_eq!(shared["total"], single["total"]);
+    assert_eq!(normalised_findings(&shared), normalised_findings(&single));
+}
+
+#[test]
 fn keyword_scan_max_hits_is_global_across_shards() {
     let root = repo_root();
     let temp = tempfile::tempdir().unwrap();
