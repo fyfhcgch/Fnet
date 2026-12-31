@@ -75,7 +75,10 @@ pub struct FeatureContext {
     /// Findings recorded by earlier features of the same job (Python's
     /// ``ctx.findings`` is the shared job list; Rust handlers get their own
     /// accumulator, so prior records are exposed separately).
-    pub existing_findings: Vec<Finding>,
+    pub existing_findings: Arc<Vec<Finding>>,
+    /// Number of prior findings not materialised in ``findings`` for handlers
+    /// that only need the shared findings budget (parallel independent tasks).
+    findings_base: usize,
     /// ``"pcap"`` or ``"log"`` (same value as ``Job.kind``).
     pub input_kind: String,
     /// Shard frame offset: original frame = local frame + offset.  Display
@@ -117,7 +120,8 @@ impl FeatureContext {
             cancel,
             output_dir,
             findings: Vec::new(),
-            existing_findings: Vec::new(),
+            existing_findings: Arc::new(Vec::new()),
+            findings_base: 0,
             input_kind,
             frame_offset: 0,
             shard: String::new(),
@@ -208,7 +212,7 @@ impl FeatureContext {
         level: &str,
         extra: Option<BTreeMap<String, String>>,
     ) -> Option<Finding> {
-        if self.findings.len() >= MAX_FINDINGS {
+        if self.findings.len() + self.findings_base >= MAX_FINDINGS {
             if !self.findings_capped {
                 self.findings_capped = true;
                 self.report(
@@ -292,6 +296,15 @@ impl FeatureContext {
 
     pub fn take_findings(&mut self) -> Vec<Finding> {
         std::mem::take(&mut self.findings)
+    }
+
+    /// Seed the shared findings budget without copying prior finding records.
+    pub fn set_findings_base(&mut self, base: usize) {
+        self.findings_base = base;
+    }
+
+    pub fn findings_capped(&self) -> bool {
+        self.findings_capped
     }
 
     // -- parameter helpers ------------------------------------------------
