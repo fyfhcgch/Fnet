@@ -24,9 +24,10 @@ use crate::context::{CancelToken, FeatureContext};
 use crate::findings::{self, Finding};
 use crate::handler::{HandlerOutcome, HandlerRegistry};
 use crate::logger::{JobLog, LogSink};
-use crate::logfile::classify_input;
+use crate::logfile::{self, classify_input};
 use crate::paths;
 use crate::pcap;
+use crate::webapi;
 use crate::registry::{self, Feature};
 use crate::report::{
     self, Artifact, ReportMeta, MAX_LOG_RECORDS, REPORT_FILES,
@@ -1187,6 +1188,19 @@ impl JobManager {
             }
             self.write_history(job_arc);
         }
+        let has_rules = match params.get("rules") {
+            Some(Value::String(text)) => !text.is_empty(),
+            Some(Value::Bool(flag)) => *flag,
+            Some(Value::Number(number)) => {
+                number.as_f64().map(|v| v != 0.0).unwrap_or(false)
+            }
+            Some(Value::Array(items)) => !items.is_empty(),
+            Some(Value::Object(map)) => !map.is_empty(),
+            _ => false,
+        };
+        if !paused && !cancel.is_set() && has_rules {
+            self.apply_rules(job_arc, &params, tshark.as_ref(), &cancel);
+        }
         let terminal = if cancel.is_set() {
             "cancelled"
         } else if paused {
@@ -1284,6 +1298,150 @@ impl JobManager {
         };
         let findings = ctx.take_findings();
         FeatureRun { outcome, findings }
+    }
+
+    // -- custom rules ------------------------------------------------------
+
+    fn apply_rules(
+        &self,
+        job_arc: &Arc<Mutex<Job>>,
+        params: &Map<String, Value>,
+        tshark: Option<&TShark>,
+        cancel: &CancelToken,
+    ) {
+        let raw_path = match params.get("rules") {
+            Some(Value::String(text)) if !text.is_empty() => text.clone(),
+            Some(Value::Bool(true)) => "True".to_string(),
+            Some(Value::Number(number)) if number.as_f64().map(|v| v != 0.0).unwrap_or(false) => {
+                number.to_string()
+            }
+            Some(Value::Array(items)) if !items.is_empty() => {
+                serde_json::to_string(items).unwrap_or_default()
+            }
+            Some(Value::Object(map)) if !map.is_empty() => {
+                serde_json::to_string(map).unwrap_or_default()
+            }
+            _ => self.inner.config.get("rules_file", "paths", ""),
+        };
+        let path = raw_path.trim().to_string();
+        if path.is_empty() {
+            return;
+        }
+        let path_obj = paths::expanduser(&path);
+        let (log, kind, pcap) = {
+            let job = job_arc.lock();
+            (job.log.clone(), job.kind.clone(), job.pcap.clone())
+        };
+        if !path_obj.is_file() {
+            log.warn(&format!("自定义规则文件不存在: {}", path_obj.display()));
+            return;
+        }
+        {
+            let mut job = job_arc.lock();
+            job.feature_status
+                .insert("__rules__".into(), "running".into());
+            job.current = "自定义规则".into();
+        }
+        let path_text = path_obj.to_string_lossy().to_string();
+        let rules = match webapi::load_rules(&path_text) {
+            Ok(rules) => rules,
+            Err(err) => {
+                {
+                    let mut job = job_arc.lock();
+                    job.feature_status.insert("__rules__".into(), "error".into());
+                }
+                log.error(&format!("自定义规则加载失败: {err}"));
+                return;
+            }
+        };
+        if rules.is_empty() {
+            {
+                let mut job = job_arc.lock();
+                job.feature_status.insert("__rules__".into(), "done".into());
+            }
+            log.warn(&format!(
+                "自定义规则文件没有有效规则: {}",
+                path_obj.display()
+            ));
+            return;
+        }
+        log.info(&format!("===== 自定义规则（{} 条）=====", rules.len()));
+        let matches: Vec<webapi::RuleMatch> = if kind == "log" {
+            let parsed = logfile::parse_path(&pcap, logfile::MAX_RECORDS);
+            let mut collected = Vec::new();
+            for record in parsed.records {
+                if cancel.is_set() {
+                    break;
+                }
+                let hits = webapi::match_text(
+                    &rules,
+                    &record.raw,
+                    "",
+                    &record.time,
+                    &record.source,
+                );
+                for mut hit in hits {
+                    hit.detail = format!("第 {} 行；{}", record.line, hit.detail);
+                    collected.push(hit);
+                }
+                if collected.len() >= webapi::MAX_MATCHES {
+                    break;
+                }
+            }
+            collected.truncate(webapi::MAX_MATCHES);
+            collected
+        } else {
+            webapi::scan_pcap(
+                &rules,
+                &pcap,
+                tshark,
+                Some(cancel),
+                webapi::MAX_MATCHES,
+            )
+        };
+        for hit in &matches {
+            let tags = if hit.tags.is_empty() {
+                "[]".to_string()
+            } else {
+                let parts: Vec<String> = hit
+                    .tags
+                    .iter()
+                    .map(|tag| {
+                        format!(
+                            "'{}'",
+                            tag.replace('\\', "\\\\").replace('\'', "\\'")
+                        )
+                    })
+                    .collect();
+                format!("[{}]", parts.join(", "))
+            };
+            let mut extra = BTreeMap::new();
+            extra.insert("rule".to_string(), hit.rule.clone());
+            extra.insert("tags".to_string(), tags);
+            let item = findings::make(
+                "rule",
+                &hit.summary,
+                &hit.frame,
+                &hit.detail,
+                &hit.level,
+                "自定义规则",
+                "rules",
+                "",
+                Some(extra),
+            );
+            job_arc.lock().findings.push(item);
+        }
+        {
+            let mut job = job_arc.lock();
+            job.feature_status.insert("__rules__".into(), "done".into());
+            job.progress = 100;
+        }
+        if matches.is_empty() {
+            log.info("自定义规则未命中");
+        } else {
+            log.good(&format!("自定义规则命中 {} 条", matches.len()));
+        }
+        self.write_history(job_arc);
     }
 
     // -- findings / reports ------------------------------------------------

@@ -18,7 +18,7 @@ use fnet_core::tshark::{
 };
 use fnet_core::VERSION;
 use fnet_features::{handler_registry, is_known_handler};
-use fnet_web::serve_blocking;
+use fnet_web::{mcp, pcapoip, serve_blocking_with};
 use parking_lot::Mutex as PlMutex;
 use serde_json::{json, Map, Value};
 
@@ -591,14 +591,22 @@ fn serve(args: &Args, runtime: &Runtime) -> i32 {
         .host
         .clone()
         .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| runtime.config.get("host", "config", "127.0.0.1"));
+        .unwrap_or_else(|| {
+            let configured = runtime.config.get("host", "config", "");
+            if configured.is_empty() {
+                "127.0.0.1".to_string()
+            } else {
+                configured
+            }
+        });
     let port = args
         .port
         .filter(|value| *value != 0)
         .unwrap_or_else(|| runtime.config.get_int("port", "config", 8765));
-    let _open_browser = !args.no_browser
-        && runtime.config.get_bool("open_browser", "config", true);
+    let open_browser =
+        !args.no_browser && runtime.config.get_bool("open_browser", "config", true);
 
+    let mut initial_pcap = String::new();
     if let Some(raw_capture) = args.capture.as_deref() {
         let capture = paths::expanduser(raw_capture);
         if !capture.is_file() {
@@ -609,29 +617,37 @@ fn serve(args: &Args, runtime: &Runtime) -> i32 {
                 .map(|ext| format!(".{}", ext.to_string_lossy()))
                 .unwrap_or_default();
             eprintln!("警告: 不支持的文件类型: {suffix}");
+        } else {
+            initial_pcap = capture
+                .canonicalize()
+                .unwrap_or(capture)
+                .to_string_lossy()
+                .to_string();
         }
     }
+    let mut initial_features: Vec<String> = Vec::new();
     if !args.features.is_empty() || args.all {
-        if let Err(message) = select_features(
-            &args.features,
-            args.all,
-            "pcap",
-            runtime.jobs.handlers(),
-        ) {
-            eprintln!("{message}");
-            return 2;
+        match select_features(&args.features, args.all, "pcap", runtime.jobs.handlers()) {
+            Ok(selected) => initial_features = selected,
+            Err(message) => {
+                eprintln!("{message}");
+                return 2;
+            }
         }
     }
     if port < 0 || port > 65535 {
         eprintln!("无法在 {host}:{port} 启动服务: 端口超出范围");
         return 1;
     }
-    if let Err(err) = serve_blocking(
+    if let Err(err) = serve_blocking_with(
         runtime.config.clone(),
         runtime.toolbox.clone(),
         Some(runtime.jobs.clone()),
         &host,
         port as u16,
+        initial_pcap,
+        initial_features,
+        open_browser,
     ) {
         let message = if err.starts_with("无法在") {
             err
@@ -645,18 +661,72 @@ fn serve(args: &Args, runtime: &Runtime) -> i32 {
     0
 }
 
-fn run_pcap_over_ip(args: &Args, runtime: &Runtime) -> i32 {
+fn run_mcp(args: &Args, runtime: &Runtime) -> i32 {
+    let mut default_pcap = String::new();
+    let mut input_kind = "pcap";
+    if let Some(raw_capture) = args.capture.as_deref() {
+        let capture = paths::expanduser(raw_capture);
+        if capture.is_file() {
+            default_pcap = capture
+                .canonicalize()
+                .unwrap_or(capture.clone())
+                .to_string_lossy()
+                .to_string();
+            input_kind = classify_input(&capture).unwrap_or("pcap");
+        } else {
+            eprintln!("警告: 输入文件不存在: {}", capture.display());
+        }
+    }
+    let mut default_features: Option<Vec<String>> = None;
     if !args.features.is_empty() || args.all {
-        if let Err(message) =
-            select_features(&args.features, args.all, "pcap", runtime.jobs.handlers())
-        {
+        match select_features(&args.features, args.all, input_kind, runtime.jobs.handlers()) {
+            Ok(selected) => default_features = Some(selected),
+            Err(message) => {
+                eprintln!("{message}");
+                return 2;
+            }
+        }
+    }
+    mcp::serve_stdio(
+        runtime.config.clone(),
+        runtime.toolbox.clone(),
+        runtime.jobs.clone(),
+        default_pcap,
+        default_features,
+    )
+}
+
+fn run_pcap_over_ip(args: &Args, runtime: &Runtime) -> i32 {
+    install_interrupt_handler();
+    let checkboxes = match select_features(
+        &args.features,
+        args.all,
+        "pcap",
+        runtime.jobs.handlers(),
+    ) {
+        Ok(selected) => selected,
+        Err(message) => {
             eprintln!("{message}");
             return 2;
         }
+    };
+    if checkboxes.is_empty() {
+        eprintln!("没有选择任何功能");
+        return 2;
     }
     let port = args.pcap_over_ip.unwrap_or_default();
-    eprintln!("PCAP-over-IP 监听尚未在 Rust 版本中实现（端口 {port}）");
-    1
+    let params = collect_params(args);
+    let shards = args.shards.max(1) as u32;
+    pcapoip::run_server(
+        &runtime.config,
+        runtime.jobs.clone(),
+        port,
+        args.host.clone(),
+        checkboxes,
+        params,
+        shards,
+        || INTERRUPTED.load(Ordering::SeqCst),
+    )
 }
 
 fn main() {
@@ -724,8 +794,7 @@ fn main() {
     }
 
     let code = if args.mcp {
-        eprintln!("MCP 模式尚未在 Rust 版本中实现");
-        1
+        run_mcp(&args, &runtime)
     } else if args.pcap_over_ip.is_some() {
         run_pcap_over_ip(&args, &runtime)
     } else if args.cli {

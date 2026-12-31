@@ -16,6 +16,7 @@ pub mod pcap;
 pub mod registry;
 pub mod report;
 pub mod tshark;
+pub mod webapi;
 
 pub const VERSION: &str = "2.21.3";
 pub const APP_NAME: &str = "Fnet";

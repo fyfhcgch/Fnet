@@ -20,8 +20,11 @@ base64 = "0.22.1"
 chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
 clap = { version = "4.6.10", features = ["derive"] }
 encoding_rs = "0.8.44"
+futures-util = "0.3.34"
 hex = "0.4.3"
 http-body-util = "0.1.5"
+libc = "0.2.192"
+md-5 = "0.10.6"
 parking_lot = "0.12.5"
 rand = "0.8.5"
 regex = "1.13.2"
