@@ -2,10 +2,10 @@
 layout: page
 title: 功能清单
 permalink: /manual/features/
-description: Fnet 56 项分析功能与附加处理器的用途、复选框编号和依赖。
+description: Fnet 57 项分析功能与附加处理器的用途、复选框编号和依赖。
 ---
 
-Fnet 有 **56 个复选框功能**，按 **14 个分类**组织；另有若干不带复选框的深度
+Fnet 有 **57 个复选框功能**，按 **14 个分类**组织；另有若干不带复选框的深度
 处理器，用 `--features` 或“专项功能”菜单调用。★ 表示默认勾选。抓包
 （pcap/pcapng）与文本日志（`.log`/`.txt`/`.jsonl`/`.csv`）都是合法输入，
 日志任务默认勾选“日志分析”分类。
@@ -82,7 +82,7 @@ Webshell 解密（冰蝎 3.x/4.x、哥斯拉、蚁剑、菜刀、内存马）没
 | NTLM密码离线验证 | `checkBox_58` | 无 hashcat 时用挑战/响应离线验证或受控枚举 NetNTLMv2 密码（默认不强攻） |
 | SMB密码候选生成 | `checkBox_60` | 从账号/域名/共享/文件名与弱口令字典派生候选，供 NTLM 验证与 SMB3 解密复用 |
 
-## 协议流量（18）
+## 协议流量（19）
 
 | 功能 | 复选框 | 说明 |
 | --- | --- | --- |
@@ -104,6 +104,7 @@ Webshell 解密（冰蝎 3.x/4.x、哥斯拉、蚁剑、菜刀、内存马）没
 | SSH流量分析 | `checkBox_53` | SSH 版本交换、KEXINIT 算法协商、userauth 用户名/方法/口令与爆破时间线 |
 | SMB加密链路智能串联 | `checkBox_57` | NTLM 账号 → 候选密码注入/离线验证 → SMB3 解密 → 导出文件 → 熵识别 → flag，候选耗尽时回退提示 hashcat |
 | 端口扫描与行为画像 | `checkBox_66` | 按「源 → 目标」识别 SYN 半开扫描、SYN 扫描（部分端口开放）、全连接扫描与批量端口探测（IPv4/IPv6）；统计不同目的端口数、端口区间、开放/拒绝端口与探测速率，开放端口取反向 SYN+ACK 的源端口并标注常见服务名，按端口数/拒绝比例/零数据换手标注「高/中」置信度，结果落盘 `scan_summary.tsv` |
+| SNMP流量分析 | `checkBox_67` | 解析 SNMP v1/v2c/v3：community string 凭据（public/private 等公开值单独标注）、PDU 类型（get/getnext/getbulk/response/set/trap/inform/report）、OID 与值列表、SNMPv3 USM 用户名与认证/加密标志、Trap 目标与请求-响应配对；SET 操作与 flag 命中写入结构化结果，输出 `snmp_summary.csv` 与 `snmp_oids.txt` |
 
 ## 工控协议（7）
 

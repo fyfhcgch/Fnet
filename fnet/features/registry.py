@@ -272,6 +272,15 @@ FEATURES: list[Feature] = [
                            "bulk port probes with source/target, port set, "
                            "probe count, rate and confidence",
             shardable=False),
+    Feature("checkBox_67", "SNMP流量分析", "snmp.analyze", "flow",
+            "解析 SNMP v1/v2c/v3：community 凭据、PDU 类型、OID/值、"
+            "SNMPv3 USM 用户与认证/加密标志、Trap 目标及请求-响应配对",
+            title_en="SNMP analysis",
+            description_en="Analyse SNMP v1/v2c/v3: community credentials, "
+                           "PDU types, OIDs/values, SNMPv3 USM users and "
+                           "auth/priv flags, trap targets and request-response "
+                           "pairing",
+            shardable=False),
     Feature("checkBox_44", "ARP协议分析", "arp.analyze", "flow",
             "ARP 流量、IP/MAC 冲突与异常字段分析",
             title_en="ARP analysis",

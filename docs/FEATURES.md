@@ -1,6 +1,6 @@
 # 功能说明
 
-Fnet 共 **56 个分析功能**、**14 个分类**。WebUI 侧栏按分类折叠展示；CLI 用
+Fnet 共 **57 个分析功能**、**14 个分类**。WebUI 侧栏按分类折叠展示；CLI 用
 复选框编号（`checkBox_10`）或 handler（`text_scan.keyword_scan`）选择。
 
 ```bash
@@ -157,6 +157,7 @@ hashcat -m 5500 ntlm_hashes.txt wordlist.txt   # NetNTLMv1
 | `checkBox_35` | `flows.udp` | UDP流分析 | UDP 会话与载荷；按五元组方向检测**载荷长度/包间隔隐蔽信道**；输出可能较多 |
 | `checkBox_33` | `flows.tcp` | TCP流分析 | TCP 流重组、会话统计与内容提取；按五元组方向检测**载荷长度/包间隔隐蔽信道** |
 | `checkBox_66` | `flows.scan` | 端口扫描与行为画像 | 识别 SYN 半开扫描、SYN 扫描（部分端口开放）、全连接扫描与批量端口探测（IPv4/IPv6 均可）：按「源 → 目标」聚合半开探针数、开放/拒绝端口、完成握手数、目的端口集合（压缩成区间）与探测速率；开放端口取反向 SYN+ACK 的源端口（而非扫描器临时端口），按端口数/拒绝比例/零数据换手给出「高/中」置信度，并列出命中的常见服务名，结果落盘 `scan_summary.tsv` |
+| `checkBox_67` | `snmp.analyze` | SNMP流量分析 | 解析 SNMP v1/v2c/v3：community string 凭据（public/private 等公开值单独标注）、PDU 类型（get/getnext/getbulk/response/set/trap/inform/report）、OID 与值（含 Counter/Gauge/TimeTicks/IpAddress/OID/noSuch* 等类型）、SNMPv3 USM 用户名与认证/加密标志（authPriv/authNoPriv/noAuthNoPriv）、Trap 目标与 enterprise/generic/specific-trap、请求-响应配对；SET 操作与 flag 命中写入结构化结果，输出 `snmp_summary.csv` 与 `snmp_oids.txt` |
 | `checkBox_44` | `arp.analyze` | ARP协议分析 | IP/MAC 冲突、免费 ARP 与异常字段 |
 | `checkBox_48` | `ldap.analyze` | LDAP流量分析 | LDAP 绑定凭据/SASL 机制、查询 base/filter、条目属性（AD 账号等）与 StartTLS 告警 |
 | `checkBox_49` | `smb.analyze` | SMB流量分析 | SMB2/3 共享与会话、NTLM 身份、文件读写还原落盘、加密/压缩告警、解密 SMB3 加密流量（会话密钥写入 `smb3_keys.txt`） |
