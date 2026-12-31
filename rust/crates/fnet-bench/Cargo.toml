@@ -1,0 +1,15 @@
+[package]
+name = "fnet-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "fnet-bench"
+path = "src/main.rs"
+
+[dependencies]
+fnet-core = { path = "../fnet-core" }
+serde.workspace = true
+serde_json.workspace = true

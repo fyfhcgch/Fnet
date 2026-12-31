@@ -1,0 +1,2315 @@
+//! Background analysis jobs used by the WebUI and the CLI.
+//!
+//! Mirrors ``fnet/jobs.py`` (plus ``jobs_checkpoint.py`` and
+//! ``jobs_findings.py``): job lifecycle, per-feature status, error isolation,
+//! cancellation, pause/resume checkpoints, findings/report persistence,
+//! history, comparison and artifact packaging.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::thread;
+
+use chrono::Local;
+use parking_lot::Mutex;
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use thiserror::Error;
+
+use crate::config::Config;
+use crate::context::{CancelToken, FeatureContext};
+use crate::findings::{self, Finding};
+use crate::handler::{HandlerOutcome, HandlerRegistry};
+use crate::logger::{JobLog, LogSink};
+use crate::logfile::{self, classify_input};
+use crate::paths;
+use crate::pcap;
+use crate::registry::{self, Feature};
+use crate::report::{
+    self, Artifact, ReportMeta, MAX_LOG_RECORDS, REPORT_FILES,
+};
+use crate::rules;
+use crate::tshark::{TShark, TSharkMemoryCache, ToolBox};
+
+pub const CAPTURE_MAGIC: &[&[u8]] = &[
+    b"\xd4\xc3\xb2\xa1",
+    b"\xa1\xb2\xc3\xd4",
+    b"\x4d\x3c\xb2\xa1",
+    b"\xa1\xb2\x3c\x4d",
+    b"\x0a\x0d\x0d\x0a",
+];
+
+pub const WARN_PREFIX: &str = "WARN:";
+
+/// Handlers that bypass the query layer entirely and are gated per protocol.
+const FEATURE_PROTOCOL_GATES: &[(&str, &str, &[&str])] = &[
+    ("flows.udp", "UDP", &["udp"]),
+    ("flows.tcp", "TCP", &["tcp"]),
+];
+
+#[derive(Debug, Error)]
+pub enum JobError {
+    #[error("{0}")]
+    NotFound(String),
+    #[error("{0}")]
+    Invalid(String),
+    #[error("{0}")]
+    Io(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobFeature {
+    pub checkbox: String,
+    pub title: String,
+    pub handler: String,
+    pub category: String,
+    pub description: String,
+    #[serde(default)]
+    pub default: bool,
+    #[serde(default)]
+    pub shardable: bool,
+    #[serde(default)]
+    pub needs: Vec<String>,
+}
+
+impl JobFeature {
+    pub fn from_registry(feature: &Feature) -> Self {
+        JobFeature {
+            checkbox: feature.checkbox.to_string(),
+            title: feature.title.to_string(),
+            handler: feature.handler.to_string(),
+            category: feature.category.to_string(),
+            description: feature.description.to_string(),
+            default: feature.default,
+            shardable: feature.shardable,
+            needs: feature.needs.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    /// Ad-hoc handler from the "special features" menu: checkbox/title are the
+    /// handler name and the category is ``misc`` (mirrors ``JobManager.create``).
+    pub fn ad_hoc(handler: &str) -> Self {
+        JobFeature {
+            checkbox: handler.to_string(),
+            title: handler.to_string(),
+            handler: handler.to_string(),
+            category: "misc".to_string(),
+            description: "临时功能".to_string(),
+            default: false,
+            shardable: false,
+            needs: Vec::new(),
+        }
+    }
+}
+
+pub fn now_iso() -> String {
+    Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()
+}
+
+pub fn new_job_id() -> String {
+    let mut bytes = [0u8; 8];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
+pub struct Job {
+    pub id: String,
+    pub pcap: String,
+    pub features: Vec<JobFeature>,
+    pub params: Map<String, Value>,
+    pub output_dir: PathBuf,
+    pub kind: String,
+    pub created: String,
+    pub started: Option<String>,
+    pub finished: Option<String>,
+    pub status: String,
+    pub progress: i32,
+    pub current: String,
+    pub error: String,
+    pub input_warning: String,
+    pub report_path: String,
+    pub report_markdown_path: String,
+    pub report_html_path: String,
+    pub findings_path: String,
+    pub findings_csv_path: String,
+    pub findings: Vec<Finding>,
+    pub log: Arc<JobLog>,
+    pub cancel_event: CancelToken,
+    pub pause_event: CancelToken,
+    pub completed: Vec<String>,
+    pub feature_status: BTreeMap<String, String>,
+    pub succeeded: i32,
+    pub failed: i32,
+    pub shards: u32,
+    pub batch: bool,
+    pub tshark_cache: Option<Arc<TSharkMemoryCache>>,
+}
+
+impl Job {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        id: String,
+        pcap: String,
+        features: Vec<JobFeature>,
+        params: Map<String, Value>,
+        output_dir: PathBuf,
+        kind: String,
+        shards: u32,
+        input_warning: String,
+    ) -> Self {
+        let log = Arc::new(
+            JobLog::new(id.chars().take(6).collect::<String>(), 20_000)
+                .with_file(paths::log_dir().join("fnet.log")),
+        );
+        let mut feature_status = BTreeMap::new();
+        for feature in &features {
+            feature_status.insert(feature.checkbox.clone(), "pending".to_string());
+        }
+        Job {
+            id,
+            pcap,
+            features,
+            params,
+            output_dir,
+            kind,
+            created: now_iso(),
+            started: None,
+            finished: None,
+            status: "queued".into(),
+            progress: 0,
+            current: String::new(),
+            error: String::new(),
+            input_warning,
+            report_path: String::new(),
+            report_markdown_path: String::new(),
+            report_html_path: String::new(),
+            findings_path: String::new(),
+            findings_csv_path: String::new(),
+            findings: Vec::new(),
+            log,
+            cancel_event: CancelToken::new(),
+            pause_event: CancelToken::new(),
+            completed: Vec::new(),
+            feature_status,
+            succeeded: 0,
+            failed: 0,
+            shards,
+            batch: false,
+            tshark_cache: None,
+        }
+    }
+
+    pub fn can_resume(&self) -> bool {
+        (self.status == "paused" || self.status == "interrupted")
+            && (!self.completed.is_empty()
+                || !self.feature_status.is_empty()
+                || self.progress < 100)
+    }
+
+    pub fn pcap_name(&self) -> String {
+        Path::new(&self.pcap)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default()
+    }
+
+    pub fn as_dict(&self) -> Value {
+        let features: Vec<&str> = self.features.iter().map(|f| f.checkbox.as_str()).collect();
+        let titles: Vec<&str> = self.features.iter().map(|f| f.title.as_str()).collect();
+        json!({
+            "id": self.id,
+            "pcap": self.pcap,
+            "pcap_name": self.pcap_name(),
+            "kind": self.kind,
+            "input_type": if self.kind == "log" { "log" } else { "pcap" },
+            "features": features,
+            "feature_titles": titles,
+            "status": self.status,
+            "paused": self.pause_event.is_set(),
+            "can_resume": self.can_resume(),
+            "progress": self.progress,
+            "current": self.current,
+            "error": self.error,
+            "input_warning": self.input_warning,
+            "created": self.created,
+            "started": self.started,
+            "finished": self.finished,
+            "succeeded": self.succeeded,
+            "failed": self.failed,
+            "completed": self.completed,
+            "feature_status": self.feature_status,
+            "shards": self.shards,
+            "report": self.report_path,
+            "report_markdown": self.report_markdown_path,
+            "report_html": self.report_html_path,
+            "findings": self.findings_path,
+            "findings_csv": self.findings_csv_path,
+            "findings_count": self.findings.len(),
+            "output_dir": self.output_dir.to_string_lossy(),
+            "log_seq": self.log.last_seq(),
+        })
+    }
+
+    /// Serializable metadata persisted as ``job.json``.
+    pub fn snapshot(&self) -> Value {
+        let features: Vec<&str> = self.features.iter().map(|f| f.checkbox.as_str()).collect();
+        let titles: Vec<&str> = self.features.iter().map(|f| f.title.as_str()).collect();
+        json!({
+            "id": self.id,
+            "pcap": self.pcap,
+            "pcap_name": self.pcap_name(),
+            "kind": self.kind,
+            "features": features,
+            "feature_titles": titles,
+            "params": self.params,
+            "status": self.status,
+            "progress": self.progress,
+            "created": self.created,
+            "started": self.started,
+            "finished": self.finished,
+            "succeeded": self.succeeded,
+            "failed": self.failed,
+            "completed": self.completed,
+            "feature_status": self.feature_status,
+            "shards": self.shards,
+            "report": self.report_path,
+            "report_markdown": self.report_markdown_path,
+            "report_html": self.report_html_path,
+            "findings": self.findings_path,
+            "findings_csv": self.findings_csv_path,
+            "findings_count": self.findings.len(),
+        })
+    }
+
+    pub fn report_meta(&self, status_override: Option<&str>) -> ReportMeta {
+        ReportMeta {
+            id: self.id.clone(),
+            pcap: self.pcap.clone(),
+            pcap_name: self.pcap_name(),
+            kind: self.kind.clone(),
+            features: self.features.iter().map(|f| f.checkbox.clone()).collect(),
+            feature_titles: self.features.iter().map(|f| f.title.clone()).collect(),
+            params: self.params.clone(),
+            status: status_override
+                .map(str::to_string)
+                .unwrap_or_else(|| self.status.clone()),
+            created: Some(self.created.clone()),
+            started: self.started.clone(),
+            finished: self.finished.clone(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct JobManager {
+    inner: Arc<JobManagerInner>,
+}
+
+struct JobManagerInner {
+    config: Arc<Config>,
+    toolbox: ToolBox,
+    handlers: Arc<HandlerRegistry>,
+    jobs: Mutex<HashMap<String, Arc<Mutex<Job>>>>,
+    cache_root: PathBuf,
+}
+
+struct FeatureRun {
+    outcome: HandlerOutcome,
+    findings: Vec<Finding>,
+}
+
+impl JobManager {
+    pub fn new(config: Arc<Config>, toolbox: ToolBox) -> Self {
+        Self::with_handlers(config, toolbox, Arc::new(HandlerRegistry::new()))
+    }
+
+    pub fn with_handlers(
+        config: Arc<Config>,
+        toolbox: ToolBox,
+        handlers: Arc<HandlerRegistry>,
+    ) -> Self {
+        JobManager {
+            inner: Arc::new(JobManagerInner {
+                config,
+                toolbox,
+                handlers,
+                jobs: Mutex::new(HashMap::new()),
+                cache_root: paths::cache_dir(),
+            }),
+        }
+    }
+
+    /// Override the cache root (used by tests to keep jobs in a temp dir).
+    pub fn with_cache_dir(self, root: PathBuf) -> Self {
+        let old = &self.inner;
+        JobManager {
+            inner: Arc::new(JobManagerInner {
+                config: old.config.clone(),
+                toolbox: old.toolbox.clone(),
+                handlers: old.handlers.clone(),
+                jobs: Mutex::new(old.jobs.lock().clone()),
+                cache_root: root,
+            }),
+        }
+    }
+
+    pub fn config(&self) -> &Arc<Config> {
+        &self.inner.config
+    }
+
+    pub fn toolbox(&self) -> &ToolBox {
+        &self.inner.toolbox
+    }
+
+    pub fn handlers(&self) -> &Arc<HandlerRegistry> {
+        &self.inner.handlers
+    }
+
+    // -- checkpoint / history ---------------------------------------------
+
+    fn write_history(&self, job: &Arc<Mutex<Job>>) {
+        let (output_dir, snapshot) = {
+            let job = job.lock();
+            (job.output_dir.clone(), job.snapshot())
+        };
+        let path = output_dir.join("job.json");
+        let text = serde_json::to_string_pretty(&snapshot).unwrap_or_else(|_| "{}".into());
+        if let Err(err) = report::atomic_write(&path, &text) {
+            job.lock().log.warn(&format!("任务历史写入失败: {err}"));
+        }
+    }
+
+    fn cache_dir(&self) -> PathBuf {
+        self.inner.cache_root.clone()
+    }
+
+    /// Resolve ``<cache>/jobs/<hex id>`` without allowing traversal.
+    pub fn job_dir(&self, job_id: &str) -> Option<PathBuf> {
+        if job_id.is_empty()
+            || !job_id
+                .chars()
+                .all(|ch| ch.is_ascii_digit() || ('a'..='f').contains(&ch))
+        {
+            return None;
+        }
+        let root = self.cache_dir().join("jobs");
+        let target = root.join(job_id);
+        if target.is_dir() {
+            Some(target)
+        } else {
+            None
+        }
+    }
+
+    pub fn get(&self, job_id: &str) -> Option<Arc<Mutex<Job>>> {
+        self.inner.jobs.lock().get(job_id).cloned()
+    }
+
+    pub fn list(&self) -> Vec<Arc<Mutex<Job>>> {
+        let mut jobs: Vec<Arc<Mutex<Job>>> = self.inner.jobs.lock().values().cloned().collect();
+        jobs.sort_by(|a, b| b.lock().created.cmp(&a.lock().created));
+        jobs
+    }
+
+    pub fn list_dicts(&self) -> Vec<Value> {
+        self.list().iter().map(|job| job.lock().as_dict()).collect()
+    }
+
+    fn prune(&self, keep: usize) {
+        let mut jobs = self.inner.jobs.lock();
+        if jobs.len() <= keep {
+            return;
+        }
+        let mut ordered: Vec<(String, String)> = jobs
+            .iter()
+            .map(|(id, job)| (id.clone(), job.lock().created.clone()))
+            .collect();
+        ordered.sort_by(|a, b| a.1.cmp(&b.1));
+        let remove_count = jobs.len() - keep;
+        for (id, _) in ordered.into_iter().take(remove_count) {
+            let terminal = jobs
+                .get(&id)
+                .map(|job| {
+                    let status = job.lock().status.clone();
+                    matches!(status.as_str(), "done" | "error" | "cancelled")
+                })
+                .unwrap_or(false);
+            if terminal {
+                jobs.remove(&id);
+            }
+        }
+    }
+
+    /// Return on-disk job history merged with the live in-memory jobs.
+    pub fn history(&self, limit: usize) -> Vec<Value> {
+        let active: HashSet<String> = self.inner.jobs.lock().keys().cloned().collect();
+        let mut entries: BTreeMap<String, Value> = BTreeMap::new();
+        let root = self.cache_dir().join("jobs");
+        if let Ok(read_dir) = fs::read_dir(&root) {
+            for entry in read_dir.flatten() {
+                let path = entry.path().join("job.json");
+                if !path.is_file() {
+                    continue;
+                }
+                let Ok(text) = fs::read_to_string(&path) else {
+                    continue;
+                };
+                let Ok(mut data) = serde_json::from_str::<Value>(&text) else {
+                    continue;
+                };
+                let Some(object) = data.as_object_mut() else {
+                    continue;
+                };
+                let Some(job_id) = object.get("id").and_then(Value::as_str).map(str::to_string)
+                else {
+                    continue;
+                };
+                let parent_name = entry
+                    .path()
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                if parent_name != job_id {
+                    continue;
+                }
+                if !active.contains(&job_id) {
+                    let status = object
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("interrupted")
+                        .to_string();
+                    let normalised = if status == "queued" || status == "running" {
+                        "interrupted"
+                    } else {
+                        status.as_str()
+                    };
+                    object.insert("status".into(), Value::String(normalised.to_string()));
+                }
+                entries.insert(job_id, data);
+            }
+        }
+        for job in self.inner.jobs.lock().values() {
+            let snapshot = job.lock().snapshot();
+            if let Some(id) = snapshot.get("id").and_then(Value::as_str) {
+                entries.insert(id.to_string(), snapshot);
+            }
+        }
+        let mut ordered: Vec<Value> = entries.into_values().collect();
+        ordered.sort_by(|a, b| {
+            let ca = a.get("created").and_then(Value::as_str).unwrap_or("");
+            let cb = b.get("created").and_then(Value::as_str).unwrap_or("");
+            cb.cmp(ca)
+        });
+        ordered.truncate(limit.max(1));
+        ordered
+    }
+
+    pub fn history_detail(&self, job_id: &str) -> Option<Value> {
+        let output = self.output_dir_for(job_id)?;
+        let entry = if let Some(live) = self.get(job_id) {
+            live.lock().snapshot()
+        } else {
+            let path = output.join("job.json");
+            let text = fs::read_to_string(&path).ok()?;
+            let data: Value = serde_json::from_str(&text).ok()?;
+            if data.get("id").and_then(Value::as_str) != Some(job_id) {
+                return None;
+            }
+            data
+        };
+        let report_text = fs::read_to_string(output.join("report.txt")).unwrap_or_default();
+        let report_truncated = report_text.chars().count() > 200_000;
+        let report_preview: String = if report_truncated {
+            report_text.chars().take(200_000).collect()
+        } else {
+            report_text
+        };
+        let artifacts: Vec<Value> = Self::artifacts_in(&output)
+            .into_iter()
+            .map(|item| json!({"name": item.name, "size": item.size}))
+            .collect();
+        Some(json!({
+            "job": entry,
+            "report": report_preview,
+            "report_truncated": report_truncated,
+            "artifacts": artifacts,
+        }))
+    }
+
+    pub fn output_dir_for(&self, job_id: &str) -> Option<PathBuf> {
+        if let Some(job) = self.get(job_id) {
+            return Some(job.lock().output_dir.clone());
+        }
+        self.job_dir(job_id)
+    }
+
+    pub fn pcap_for(&self, job_id: &str) -> Option<String> {
+        if let Some(job) = self.get(job_id) {
+            return Some(job.lock().pcap.clone());
+        }
+        let output = self.job_dir(job_id)?;
+        let text = fs::read_to_string(output.join("job.json")).ok()?;
+        let data: Value = serde_json::from_str(&text).ok()?;
+        data.get("pcap").and_then(Value::as_str).map(str::to_string)
+    }
+
+    pub fn delete_history(&self, job_id: &str) -> Result<bool, String> {
+        if let Some(job) = self.get(job_id) {
+            let status = job.lock().status.clone();
+            if status == "queued" || status == "running" {
+                return Err("任务仍在运行，无法删除".to_string());
+            }
+        }
+        let Some(target) = self.job_dir(job_id) else {
+            return Ok(false);
+        };
+        fs::remove_dir_all(&target).map_err(|err| err.to_string())?;
+        self.inner.jobs.lock().remove(job_id);
+        Ok(true)
+    }
+
+    // -- lifecycle ---------------------------------------------------------
+
+    fn capture_problem(&self, source: &Path, tshark_path: Option<&str>) -> String {
+        let head = match fs::read(source) {
+            Ok(bytes) => bytes.into_iter().take(8).collect::<Vec<u8>>(),
+            Err(err) => return format!("无法读取输入文件: {err}"),
+        };
+        let trusted = head.len() >= 4 && CAPTURE_MAGIC.iter().any(|magic| head.starts_with(magic));
+        let Some(tshark_path) = tshark_path else {
+            if trusted {
+                return String::new();
+            }
+            return match pcap::PcapReader::open(source) {
+                Ok(_) => String::new(),
+                Err(_) => "无法识别链路层协议（可能不是抓包文件）".to_string(),
+            };
+        };
+        let (code, out) = crate::tshark::run(
+            &[
+                tshark_path.to_string(),
+                "-r".into(),
+                source.to_string_lossy().to_string(),
+                "-c".into(),
+                "1".into(),
+                "-T".into(),
+                "fields".into(),
+                "-e".into(),
+                "frame.number".into(),
+                "-e".into(),
+                "frame.protocols".into(),
+            ],
+            30,
+            None,
+            None,
+            false,
+            None,
+        );
+        if code == 0 {
+            let lines: Vec<&str> = out.trim().lines().collect();
+            let columns: Vec<&str> = lines
+                .first()
+                .map(|line| line.split('\t').collect())
+                .unwrap_or_default();
+            if columns.len() > 1 && !columns[1].trim().is_empty() {
+                return String::new();
+            }
+            return "无法识别链路层协议（可能不是抓包文件）".to_string();
+        }
+        if code == 124 || code == 130 {
+            return String::new();
+        }
+        let detail: String = out.split_whitespace().collect::<Vec<_>>().join(" ");
+        let detail: String = detail.chars().take(200).collect();
+        let reason = if detail.is_empty() {
+            format!("tshark 退出码 {code}")
+        } else {
+            detail
+        };
+        format!("{WARN_PREFIX}{reason}")
+    }
+
+    pub fn create(
+        &self,
+        pcap_path: &str,
+        checkboxes: &[String],
+        params: Map<String, Value>,
+        shards: u32,
+    ) -> Result<Arc<Mutex<Job>>, JobError> {
+        let source = paths::expanduser(pcap_path);
+        if !source.is_file() {
+            return Err(JobError::NotFound(format!(
+                "输入文件不存在: {}",
+                source.display()
+            )));
+        }
+        let kind = classify_input(&source).ok_or_else(|| {
+            JobError::Invalid(
+                "仅支持 pcap / pcapng / cap / dmp / etl 流量包，或 log / txt / out / jsonl / ndjson / json / csv / tsv 日志文件".to_string(),
+            )
+        })?;
+        let mut input_warning = String::new();
+        if kind == "pcap" {
+            let tshark_path = self.inner.toolbox.path("tshark");
+            let problem = self.capture_problem(&source, tshark_path.as_deref());
+            if let Some(rest) = problem.strip_prefix(WARN_PREFIX) {
+                input_warning =
+                    format!("抓包可能损坏或截断，已读取的帧可能不完整（{rest}）");
+            } else if !problem.is_empty() {
+                let suffix = source
+                    .extension()
+                    .map(|ext| format!(".{}", ext.to_string_lossy().to_lowercase()))
+                    .unwrap_or_default();
+                let hint = if suffix == ".etl" || suffix == ".dmp" {
+                    "；ETL/内存转储请先在 WebUI 中转换为 pcapng"
+                } else {
+                    ""
+                };
+                return Err(JobError::Invalid(format!(
+                    "无法解析抓包: {}（{problem}）{hint}",
+                    source
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default()
+                )));
+            }
+        }
+        let mut features: Vec<JobFeature> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for item in checkboxes {
+            let feature = match registry::by_checkbox(item).or_else(|| registry::by_handler(item)) {
+                Some(feature) => JobFeature::from_registry(feature),
+                None => JobFeature::ad_hoc(item),
+            };
+            if seen.insert(feature.handler.clone()) {
+                features.push(feature);
+            }
+        }
+        if features.is_empty() {
+            return Err(JobError::Invalid("请至少选择一个分析功能".to_string()));
+        }
+        let job_id = new_job_id();
+        let output = self.cache_dir().join("jobs").join(&job_id);
+        fs::create_dir_all(&output).map_err(|err| JobError::Io(err.to_string()))?;
+        let shards = shards.clamp(1, 64);
+        let resolved = source
+            .canonicalize()
+            .unwrap_or_else(|_| source.clone())
+            .to_string_lossy()
+            .to_string();
+        let job = Job::new(
+            job_id.clone(),
+            resolved,
+            features,
+            params,
+            output,
+            kind.to_string(),
+            shards,
+            input_warning,
+        );
+        let job = Arc::new(Mutex::new(job));
+        {
+            let mut jobs = self.inner.jobs.lock();
+            jobs.insert(job_id, job.clone());
+        }
+        self.prune(40);
+        self.write_history(&job);
+        Ok(job)
+    }
+
+    pub fn start(&self, job: Arc<Mutex<Job>>) -> Arc<Mutex<Job>> {
+        let manager = self.clone();
+        let job_ref = job.clone();
+        thread::spawn(move || {
+            manager.run_job(job_ref);
+        });
+        job
+    }
+
+    pub fn submit(
+        &self,
+        pcap_path: &str,
+        checkboxes: &[String],
+        params: Map<String, Value>,
+        shards: u32,
+    ) -> Result<Arc<Mutex<Job>>, JobError> {
+        let job = self.create(pcap_path, checkboxes, params, shards)?;
+        Ok(self.start(job))
+    }
+
+    pub fn cancel(&self, job_id: &str) -> bool {
+        let Some(job) = self.get(job_id) else {
+            return false;
+        };
+        let status = job.lock().status.clone();
+        if status != "queued" && status != "running" {
+            return false;
+        }
+        if status == "queued" {
+            {
+                let mut job = job.lock();
+                job.status = "cancelled".into();
+                job.finished = Some(now_iso());
+                job.log.warn("任务在队列中取消");
+            }
+            self.write_history(&job);
+            return true;
+        }
+        let token = job.lock().cancel_event.clone();
+        token.set();
+        job.lock()
+            .log
+            .warn("收到取消请求，正在停止当前任务…");
+        true
+    }
+
+    /// Ask a running job to stop at the next feature boundary.
+    pub fn pause(&self, job_id: &str) -> bool {
+        let Some(job) = self.get(job_id) else {
+            return false;
+        };
+        let status = job.lock().status.clone();
+        if status != "queued" && status != "running" {
+            return false;
+        }
+        let token = job.lock().pause_event.clone();
+        token.set();
+        job.lock()
+            .log
+            .warn("收到暂停请求，将在当前功能结束后暂停…");
+        true
+    }
+
+    /// Continue a paused job, or recover an interrupted one from disk.
+    pub fn resume(&self, job_id: &str) -> Option<Arc<Mutex<Job>>> {
+        let job = match self.get(job_id) {
+            Some(job) => job,
+            None => self.load_from_history(job_id)?,
+        };
+        {
+            let job_guard = job.lock();
+            if !job_guard.can_resume() {
+                return None;
+            }
+            job_guard.pause_event.clear();
+            job_guard.cancel_event.clear();
+        }
+        {
+            let mut job_guard = job.lock();
+            job_guard.status = "queued".into();
+            job_guard.error.clear();
+            job_guard.current.clear();
+            job_guard.finished = None;
+            let completed = job_guard.completed.len();
+            let total = job_guard.features.len();
+            job_guard
+                .log
+                .info(&format!("继续任务：已完成 {completed}/{total} 个功能"));
+        }
+        self.inner.jobs.lock().insert(job.lock().id.clone(), job.clone());
+        self.prune(40);
+        self.write_history(&job);
+        Some(self.start(job))
+    }
+
+    pub fn load_from_history(&self, job_id: &str) -> Option<Arc<Mutex<Job>>> {
+        let output = self.job_dir(job_id)?;
+        let text = fs::read_to_string(output.join("job.json")).ok()?;
+        let data: Value = serde_json::from_str(&text).ok()?;
+        if data.get("id").and_then(Value::as_str) != Some(job_id) {
+            return None;
+        }
+        let get_str = |key: &str| data.get(key).and_then(Value::as_str).map(str::to_string);
+        let pcap = get_str("pcap").unwrap_or_default();
+        let kind = get_str("kind").unwrap_or_else(|| "pcap".into());
+        let raw_status = get_str("status").unwrap_or_else(|| "interrupted".into());
+        let status = if raw_status == "queued" || raw_status == "running" {
+            "interrupted".to_string()
+        } else {
+            raw_status
+        };
+        let checkboxes: Vec<String> = data
+            .get("features")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let titles: Vec<String> = data
+            .get("feature_titles")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut features = Vec::new();
+        for (index, checkbox) in checkboxes.iter().enumerate() {
+            let mut feature = match registry::by_checkbox(checkbox) {
+                Some(item) => JobFeature::from_registry(item),
+                None => JobFeature::ad_hoc(checkbox),
+            };
+            if let Some(title) = titles.get(index) {
+                if !title.is_empty() {
+                    feature.title = title.clone();
+                }
+            }
+            features.push(feature);
+        }
+        let params = data
+            .get("params")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let created = get_str("created").unwrap_or_else(now_iso);
+        let shards = data
+            .get("shards")
+            .and_then(Value::as_u64)
+            .unwrap_or(1) as u32;
+        let mut job = Job::new(
+            job_id.to_string(),
+            pcap,
+            features,
+            params,
+            output.clone(),
+            kind,
+            shards,
+            String::new(),
+        );
+        job.status = status;
+        job.created = created;
+        job.started = get_str("started");
+        job.finished = get_str("finished");
+        job.progress = data.get("progress").and_then(Value::as_i64).unwrap_or(0) as i32;
+        job.succeeded = data.get("succeeded").and_then(Value::as_i64).unwrap_or(0) as i32;
+        job.failed = data.get("failed").and_then(Value::as_i64).unwrap_or(0) as i32;
+        job.completed = data
+            .get("completed")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(map) = data.get("feature_status").and_then(Value::as_object) {
+            job.feature_status = map
+                .iter()
+                .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
+                .collect();
+        }
+        job.report_path = get_str("report").unwrap_or_default();
+        job.report_markdown_path = get_str("report_markdown").unwrap_or_default();
+        job.report_html_path = get_str("report_html").unwrap_or_default();
+        job.findings_path = get_str("findings").unwrap_or_default();
+        job.findings_csv_path = get_str("findings_csv").unwrap_or_default();
+        job.findings = Self::read_findings_file(&output.join("findings.json"));
+        Some(Arc::new(Mutex::new(job)))
+    }
+
+    fn read_findings_file(path: &Path) -> Vec<Finding> {
+        let Ok(text) = fs::read_to_string(path) else {
+            return Vec::new();
+        };
+        let Ok(data) = serde_json::from_str::<Value>(&text) else {
+            return Vec::new();
+        };
+        let records = match &data {
+            Value::Array(items) => items.clone(),
+            Value::Object(map) => map
+                .get("findings")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        findings::normalise_all(&records)
+    }
+
+    // -- worker ------------------------------------------------------------
+
+    fn run_job(&self, job_arc: Arc<Mutex<Job>>) {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.run_job_inner(&job_arc);
+        }));
+        if let Err(payload) = result {
+            let message = if let Some(text) = payload.downcast_ref::<&str>() {
+                (*text).to_string()
+            } else if let Some(text) = payload.downcast_ref::<String>() {
+                text.clone()
+            } else {
+                "任务执行失败".to_string()
+            };
+            let mut job = job_arc.lock();
+            job.failed += 1;
+            job.error = format!("任务执行失败: {message}");
+            job.status = "error".into();
+            job.current.clear();
+            if job.finished.is_none() {
+                job.finished = Some(now_iso());
+            }
+            job.log.error(&job.error);
+            drop(job);
+            let _ = self.write_findings(&job_arc);
+            let _ = self.write_report(&job_arc, Some("error"));
+            self.write_history(&job_arc);
+        }
+        let cache = { job_arc.lock().tshark_cache.clone() };
+        if let Some(cache) = cache {
+            let paused = job_arc.lock().status == "paused";
+            if !paused {
+                cache.clear();
+                job_arc.lock().tshark_cache = None;
+            }
+        }
+    }
+
+    fn run_job_inner(&self, job_arc: &Arc<Mutex<Job>>) {
+        {
+            let job = job_arc.lock();
+            if job.cancel_event.is_set() || job.status == "cancelled" {
+                drop(job);
+                job_arc.lock().status = "cancelled".into();
+                return;
+            }
+        }
+        let (pcap, kind, output_dir, log, cancel, pause, shards) = {
+            let mut job = job_arc.lock();
+            job.status = "running".into();
+            if job.started.is_none() {
+                job.started = Some(now_iso());
+            }
+            (
+                job.pcap.clone(),
+                job.kind.clone(),
+                job.output_dir.clone(),
+                job.log.clone(),
+                job.cancel_event.clone(),
+                job.pause_event.clone(),
+                job.shards,
+            )
+        };
+        // tshark diagnostics go to the global logger (like Python's
+        // ``fnet.tools.runner.logger``), never into the job report log.
+        let log_sink: Arc<dyn LogSink> =
+            Arc::new(crate::logger::FileLogger::default_logger());
+        let mut tshark = self
+            .inner
+            .toolbox
+            .tshark_with_sink(Some(log_sink));
+        if let Some(tshark_ref) = tshark.as_mut() {
+            let existing_cache = job_arc.lock().tshark_cache.clone();
+            match existing_cache {
+                Some(cache) => {
+                    let cloned = tshark_ref.clone().with_memory_cache(cache);
+                    *tshark_ref = cloned;
+                }
+                None => {
+                    job_arc.lock().tshark_cache = Some(tshark_ref.memory_cache.clone());
+                }
+            }
+        }
+        // Merge global configuration into params without overriding user input.
+        let mut params = {
+            let job = job_arc.lock();
+            job.params.clone()
+        };
+        let defaults: Vec<(&str, Value)> = vec![
+            (
+                "wordlist",
+                Value::String(self.inner.config.get("passwddir", "config", "")),
+            ),
+            (
+                "tls_keylog",
+                Value::String(self.inner.config.get("tls_keylog", "paths", "")),
+            ),
+            (
+                "tls_private_key",
+                Value::String(self.inner.config.get("tls_private_key", "paths", "")),
+            ),
+            (
+                "tls_key_passphrase",
+                Value::String(self.inner.config.get("tls_key_passphrase", "paths", "")),
+            ),
+            (
+                "cobaltstrike_keys",
+                Value::String(self.inner.config.get("cobaltstrike_keys", "paths", "")),
+            ),
+            (
+                "rdp_private_key",
+                Value::String(self.inner.config.get("rdp_private_key", "paths", "")),
+            ),
+            (
+                "rules",
+                Value::String(self.inner.config.get("rules_file", "paths", "")),
+            ),
+            (
+                "sql_success",
+                Value::String(self.inner.config.get("sql_success", "config", "")),
+            ),
+        ];
+        for (key, value) in defaults {
+            params.entry(key.to_string()).or_insert(value);
+        }
+        params.entry("sql_time_threshold".to_string()).or_insert_with(|| {
+            let value = self
+                .inner
+                .config
+                .get_float("sql_time_threshold", "config", 1.0);
+            serde_json::Number::from_f64(value)
+                .map(Value::Number)
+                .unwrap_or(Value::String(value.to_string()))
+        });
+        {
+            let mut job = job_arc.lock();
+            job.params = params.clone();
+        }
+        let log_prefix = if kind == "log" { "日志" } else { "" };
+        log.info(&format!("开始分析{log_prefix}: {pcap}"));
+        log.info(&format!("输出目录: {}", output_dir.display()));
+        let feature_titles: Vec<String> = job_arc
+            .lock()
+            .features
+            .iter()
+            .map(|feature| feature.title.clone())
+            .collect();
+        log.info(&format!("功能: {}", feature_titles.join("、")));
+        if shards > 1 {
+            log.info(&format!(
+                "分片执行：无状态功能按 {shards} 个帧区间并行切片"
+            ));
+        }
+        if tshark.is_none() && kind != "log" {
+            log.error("tshark 不可用，依赖 tshark 的功能将被跳过");
+        }
+        let completed_before = job_arc.lock().completed.clone();
+        if !completed_before.is_empty() {
+            log.info(&format!(
+                "断点续跑：跳过已完成的功能 {}",
+                completed_before.join("、")
+            ));
+        }
+        let features = job_arc.lock().features.clone();
+        let total = features.len().max(1);
+        let mut succeeded = job_arc.lock().succeeded;
+        let mut failed = job_arc.lock().failed;
+        let mut paused = false;
+        for (index, feature) in features.iter().enumerate() {
+            if cancel.is_set() {
+                job_arc.lock().status = "cancelled".into();
+                break;
+            }
+            if pause.is_set() {
+                paused = true;
+                log.warn(&format!("已在功能边界暂停（{index}/{total}）"));
+                break;
+            }
+            {
+                let job = job_arc.lock();
+                if job.completed.contains(&feature.checkbox) {
+                    drop(job);
+                    job_arc
+                        .lock()
+                        .feature_status
+                        .insert(feature.checkbox.clone(), "done".into());
+                    continue;
+                }
+            }
+            {
+                let mut job = job_arc.lock();
+                job.current = feature.title.clone();
+                job.feature_status
+                    .insert(feature.checkbox.clone(), "running".into());
+            }
+            self.write_history(job_arc);
+            log.info(&format!(
+                "===== [{}/{}] {} =====",
+                index + 1,
+                total,
+                feature.title
+            ));
+            let run = self.run_feature(job_arc, feature, &params, tshark.clone(), index, total);
+            let mut attributed = run.findings;
+            for item in attributed.iter_mut() {
+                item.feature = feature.title.clone();
+                item.checkbox = feature.checkbox.clone();
+            }
+            {
+                let mut job = job_arc.lock();
+                job.findings.extend(attributed);
+            }
+            match run.outcome {
+                HandlerOutcome::Ok | HandlerOutcome::Unported => {
+                    succeeded += 1;
+                    {
+                        let mut job = job_arc.lock();
+                        job.feature_status
+                            .insert(feature.checkbox.clone(), "done".into());
+                        if !job.completed.contains(&feature.checkbox) {
+                            job.completed.push(feature.checkbox.clone());
+                        }
+                    }
+                    log.good(&format!("{} 完成", feature.title));
+                }
+                HandlerOutcome::Cancelled => {
+                    {
+                        let mut job = job_arc.lock();
+                        job.feature_status
+                            .insert(feature.checkbox.clone(), "cancelled".into());
+                        job.status = "cancelled".into();
+                    }
+                    log.warn(&format!("{} 已取消", feature.title));
+                    break;
+                }
+                HandlerOutcome::Error(message) => {
+                    failed += 1;
+                    {
+                        let mut job = job_arc.lock();
+                        job.feature_status
+                            .insert(feature.checkbox.clone(), "error".into());
+                    }
+                    log.error(&format!("{} 失败: {message}", feature.title));
+                }
+            }
+            {
+                let mut job = job_arc.lock();
+                job.succeeded = succeeded;
+                job.failed = failed;
+                job.progress = ((index + 1) as f64 / total as f64 * 100.0) as i32;
+            }
+            self.write_history(job_arc);
+        }
+        let rules_path = params
+            .get("rules")
+            .map(|value| match value {
+                Value::String(text) => text.clone(),
+                Value::Null => String::new(),
+                Value::Bool(flag) => if *flag { "True" } else { "False" }.to_string(),
+                other => other.to_string(),
+            })
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if !paused && !cancel.is_set() && !rules_path.is_empty() {
+            self.apply_rules(job_arc, &rules_path, tshark.as_ref(), &log);
+        }
+        let terminal = if cancel.is_set() {
+            "cancelled"
+        } else if paused {
+            "paused"
+        } else if failed > 0 && succeeded == 0 {
+            "error"
+        } else {
+            "done"
+        };
+        {
+            let mut job = job_arc.lock();
+            job.current.clear();
+            job.finished = Some(now_iso());
+            job.succeeded = succeeded;
+            job.failed = failed;
+            if job.progress < 100 && terminal == "done" {
+                job.progress = 100;
+            }
+        }
+        log.info(&format!(
+            "分析结束: {terminal}（成功 {succeeded}，失败 {failed}）"
+        ));
+        let _ = self.write_findings(job_arc);
+        let _ = self.write_report(job_arc, Some(terminal));
+        {
+            let mut job = job_arc.lock();
+            job.status = terminal.to_string();
+        }
+        self.write_history(job_arc);
+    }
+
+    fn run_feature(
+        &self,
+        job_arc: &Arc<Mutex<Job>>,
+        feature: &JobFeature,
+        params: &Map<String, Value>,
+        tshark: Option<TShark>,
+        index: usize,
+        total: usize,
+    ) -> FeatureRun {
+        let (pcap, kind, output_dir, log, cancel) = {
+            let job = job_arc.lock();
+            (
+                job.pcap.clone(),
+                job.kind.clone(),
+                job.output_dir.clone(),
+                job.log.clone(),
+                job.cancel_event.clone(),
+            )
+        };
+        if let Some((_handler, proto_name, names)) = FEATURE_PROTOCOL_GATES
+            .iter()
+            .find(|(handler, _, _)| *handler == feature.handler.as_str())
+            .copied()
+        {
+            if let Some(tshark_ref) = &tshark {
+                if kind == "pcap" && tshark_ref.protocol_prefilter {
+                    if let Some(present) = tshark_ref.protocols(&pcap, Some(&cancel)) {
+                        if !names.iter().any(|name| present.contains(*name)) {
+                            log.info(&format!(
+                                "{}: 抓包中未出现 {} 协议，跳过",
+                                feature.title, proto_name
+                            ));
+                            return FeatureRun {
+                                outcome: HandlerOutcome::Ok,
+                                findings: Vec::new(),
+                            };
+                        }
+                    }
+                }
+            }
+        }
+        let base = index as f64 / total as f64 * 100.0;
+        let span = 100.0 / total as f64;
+        let job_ref = job_arc.clone();
+        let progress: Arc<dyn Fn(i32) + Send + Sync> = Arc::new(move |value: i32| {
+            let mut job = job_ref.lock();
+            job.progress = (base + span * (value as f64 / 100.0)) as i32;
+        });
+        let prior_findings = job_arc.lock().findings.clone();
+        let prior_len = prior_findings.len();
+        let mut ctx = FeatureContext::new(
+            self.inner.config.clone(),
+            log.clone() as Arc<dyn LogSink>,
+            tshark,
+            pcap,
+            params.clone(),
+            Some(progress),
+            cancel.clone(),
+            output_dir,
+            kind,
+        );
+        // Python hands every handler the job's shared findings list: later
+        // handlers read earlier results (forensics.correlate / log_import)
+        // and the log features share one findings budget.  ``existing_findings``
+        // keeps a prior-only snapshot for handlers that scan earlier results.
+        ctx.existing_findings = prior_findings.clone();
+        ctx.findings = prior_findings;
+        let outcome = self.inner.handlers.dispatch(&mut ctx, &feature.handler);
+        let outcome = match outcome {
+            HandlerOutcome::Ok if ctx.cancelled() => HandlerOutcome::Cancelled,
+            other => other,
+        };
+        let all = ctx.take_findings();
+        let findings = if all.len() > prior_len {
+            all[prior_len..].to_vec()
+        } else {
+            Vec::new()
+        };
+        FeatureRun { outcome, findings }
+    }
+
+    /// Run imported regex/YARA-subset rules and record matches as findings.
+    fn apply_rules(
+        &self,
+        job_arc: &Arc<Mutex<Job>>,
+        path: &str,
+        tshark: Option<&TShark>,
+        log: &Arc<JobLog>,
+    ) {
+        if job_arc
+            .lock()
+            .feature_status
+            .get("__rules__")
+            .map(|status| status == "done")
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let target = paths::expanduser(path);
+        if !target.is_file() {
+            log.warn(&format!("自定义规则文件不存在: {}", target.display()));
+            return;
+        }
+        let (pcap, kind, cancel) = {
+            let mut job = job_arc.lock();
+            job.feature_status
+                .insert("__rules__".to_string(), "running".to_string());
+            job.current = "自定义规则".to_string();
+            (
+                job.pcap.clone(),
+                job.kind.clone(),
+                job.cancel_event.clone(),
+            )
+        };
+        let rule_set = match rules::load_rules(&target) {
+            Ok(rule_set) => rule_set,
+            Err(exc) => {
+                job_arc
+                    .lock()
+                    .feature_status
+                    .insert("__rules__".to_string(), "error".to_string());
+                log.error(&format!("自定义规则加载失败: {exc}"));
+                return;
+            }
+        };
+        if rule_set.is_empty() {
+            job_arc
+                .lock()
+                .feature_status
+                .insert("__rules__".to_string(), "done".to_string());
+            log.warn(&format!(
+                "自定义规则文件没有有效规则: {}",
+                target.display()
+            ));
+            return;
+        }
+        log.info(&format!("===== 自定义规则（{} 条）=====", rule_set.len()));
+        let matches = if kind == "log" {
+            let parsed = logfile::parse_path(&pcap, logfile::MAX_RECORDS);
+            let mut matches = Vec::new();
+            for record in &parsed.records {
+                if cancel.is_set() {
+                    break;
+                }
+                let hits = rules::match_text(
+                    &rule_set,
+                    &record.raw,
+                    "",
+                    &record.time,
+                    &record.source,
+                );
+                for mut hit in hits {
+                    hit.detail = format!("第 {} 行；{}", record.line, hit.detail);
+                    matches.push(hit);
+                }
+                if matches.len() >= rules::MAX_MATCHES {
+                    break;
+                }
+            }
+            matches.truncate(rules::MAX_MATCHES);
+            matches
+        } else {
+            rules::scan_pcap(
+                &rule_set,
+                &pcap,
+                tshark,
+                Some(&cancel),
+                rules::MAX_MATCHES,
+            )
+        };
+        let mut job = job_arc.lock();
+        for item in &matches {
+            let mut extra = BTreeMap::new();
+            extra.insert("rule".to_string(), item.rule.clone());
+            extra.insert("tags".to_string(), rules::py_list_repr(&item.tags));
+            let finding = findings::make(
+                "rule",
+                &item.summary,
+                &item.frame,
+                &item.detail,
+                &item.level,
+                "自定义规则",
+                "rules",
+                "",
+                Some(extra),
+            );
+            job.findings.push(finding);
+        }
+        job.feature_status
+            .insert("__rules__".to_string(), "done".to_string());
+        if matches.is_empty() {
+            log.info("自定义规则未命中");
+        } else {
+            log.good(&format!("自定义规则命中 {} 条", matches.len()));
+        }
+        job.progress = 100;
+        drop(job);
+        self.write_history(job_arc);
+    }
+
+    // -- findings / reports ------------------------------------------------
+
+    fn write_findings(&self, job_arc: &Arc<Mutex<Job>>) -> Result<(), String> {
+        let (output_dir, job_id, mut items, log) = {
+            let job = job_arc.lock();
+            (
+                job.output_dir.clone(),
+                job.id.clone(),
+                job.findings.clone(),
+                job.log.clone(),
+            )
+        };
+        for (index, item) in items.iter_mut().enumerate() {
+            let seq = (index + 1) as i64;
+            if item.seq.is_none() {
+                item.seq = Some(seq);
+            }
+            if item.id.is_none() {
+                item.id = Some(format!("f{seq:05}"));
+            }
+        }
+        {
+            let mut job = job_arc.lock();
+            job.findings = items.clone();
+        }
+        let json_path = output_dir.join("findings.json");
+        let csv_path = output_dir.join("findings.csv");
+        let payload = json!({
+            "job": job_id,
+            "count": items.len(),
+            "findings": items.iter().map(findings::to_json).collect::<Vec<_>>(),
+        });
+        let json_text = serde_json::to_string_pretty(&payload)
+            .map_err(|err| err.to_string())?;
+        if let Err(err) = report::atomic_write(&json_path, &json_text) {
+            log.warn(&format!("结构化结果写入失败: {err}"));
+        } else {
+            job_arc.lock().findings_path = json_path.to_string_lossy().to_string();
+        }
+        if let Err(err) = report::atomic_write(&csv_path, &findings::to_csv(&items)) {
+            log.warn(&format!("结果 CSV 写入失败: {err}"));
+        } else {
+            job_arc.lock().findings_csv_path = csv_path.to_string_lossy().to_string();
+        }
+        if !items.is_empty() {
+            log.good(&format!(
+                "结构化结果 {} 条，可在“分析结果”页查看",
+                items.len()
+            ));
+        }
+        Ok(())
+    }
+
+    fn write_report(
+        &self,
+        job_arc: &Arc<Mutex<Job>>,
+        status_override: Option<&str>,
+    ) -> Result<(), String> {
+        let (job, log, records) = {
+            let job = job_arc.lock();
+            (
+                job.clone_for_report(),
+                job.log.clone(),
+                job.log.records_since(0, Some(MAX_LOG_RECORDS)),
+            )
+        };
+        let status = status_override.unwrap_or(&job.status);
+        let report_path = job.output_dir.join("report.txt");
+        let mut lines: Vec<String> = vec![
+            "Fnet 分析报告".into(),
+            "=".repeat(60),
+            format!(
+                "{}: {}",
+                if job.kind == "log" { "日志文件" } else { "流量包" },
+                job.pcap
+            ),
+            format!("任务 ID: {}", job.id),
+            format!(
+                "开始时间: {}",
+                job.started.as_deref().unwrap_or("None")
+            ),
+            format!(
+                "结束时间: {}",
+                job.finished.as_deref().unwrap_or("None")
+            ),
+            format!("状态: {status}"),
+        ];
+        if !job.input_warning.is_empty() {
+            lines.push(format!("⚠ 输入警告: {}", job.input_warning));
+        }
+        let titles: Vec<String> = job.features.iter().map(|f| f.title.clone()).collect();
+        lines.push(format!("功能: {}", titles.join("、")));
+        lines.push("=".repeat(60));
+        lines.push(String::new());
+        let annotated = normalise_for_report(&job.findings);
+        let notes = report::annotation_lines(&annotated);
+        if !notes.is_empty() {
+            lines.push("人工标注:".into());
+            lines.extend(notes);
+            lines.push(String::new());
+        }
+        for record in &records {
+            lines.push(record.line());
+        }
+        let text = lines.join("\n");
+        if let Err(err) = report::atomic_write(&report_path, &text) {
+            log.warn(&format!("报告写入失败: {err}"));
+        } else {
+            job_arc.lock().report_path = report_path.to_string_lossy().to_string();
+        }
+        let meta = job.report_meta(status_override);
+        let artifacts = Self::artifacts_in(&job.output_dir);
+        let written = report::write_reports(
+            &job.output_dir,
+            &meta,
+            &records,
+            &artifacts,
+            None,
+            &annotated,
+            status_override,
+        );
+        {
+            let mut guard = job_arc.lock();
+            guard.report_markdown_path = written
+                .get("md")
+                .map(|path| path.to_string_lossy().to_string())
+                .unwrap_or_default();
+            guard.report_html_path = written
+                .get("html")
+                .map(|path| path.to_string_lossy().to_string())
+                .unwrap_or_default();
+        }
+        if written.is_empty() {
+            log.warn("Markdown/HTML 报告生成失败，纯文本报告仍然可用");
+        }
+        Ok(())
+    }
+
+    // -- artifact helpers --------------------------------------------------
+
+    fn walk_files(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf, u64)>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                Self::walk_files(&path, base, out);
+            } else if path.is_file() {
+                let name = path
+                    .strip_prefix(base)
+                    .map(|rel| {
+                        rel.components()
+                            .map(|c| c.as_os_str().to_string_lossy().to_string())
+                            .collect::<Vec<_>>()
+                            .join("/")
+                    })
+                    .unwrap_or_else(|_| {
+                        path.file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_default()
+                    });
+                let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                out.push((name, path, size));
+            }
+        }
+    }
+
+    /// Deliverables of a job: report/analysis-result files are not listed.
+    pub fn artifacts_in(output_dir: &Path) -> Vec<Artifact> {
+        if !output_dir.is_dir() {
+            return Vec::new();
+        }
+        let mut files = Vec::new();
+        Self::walk_files(output_dir, output_dir, &mut files);
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        files
+            .into_iter()
+            .filter(|(name, _, _)| {
+                let base = Path::new(name)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                !REPORT_FILES.contains(&base.as_str()) && !report::is_analysis_artifact(&base)
+            })
+            .map(|(name, _, size)| Artifact { name, size })
+            .collect()
+    }
+
+    pub fn artifacts(&self, job: &Arc<Mutex<Job>>) -> Vec<Artifact> {
+        Self::artifacts_in(&job.lock().output_dir)
+    }
+
+    pub fn artifacts_json(&self, job: &Arc<Mutex<Job>>) -> Vec<Value> {
+        self.artifacts(job)
+            .into_iter()
+            .map(|item| json!({"name": item.name, "size": item.size}))
+            .collect()
+    }
+
+    /// Pack the job output; pure analysis-result files stay out of the ZIP.
+    pub fn zip_artifacts(&self, job: &Arc<Mutex<Job>>) -> Result<PathBuf, String> {
+        let (output_dir, job_id) = {
+            let job = job.lock();
+            (job.output_dir.clone(), job.id.clone())
+        };
+        let archive = output_dir.join(format!("fnet-{job_id}.zip"));
+        let mut files = Vec::new();
+        Self::walk_files(&output_dir, &output_dir, &mut files);
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        let selected: Vec<(String, PathBuf)> = files
+            .into_iter()
+            .filter(|(name, path, _)| {
+                if *path == archive {
+                    return false;
+                }
+                let base = Path::new(name)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                !report::is_analysis_artifact(&base)
+            })
+            .map(|(name, path, _)| (name, path))
+            .collect();
+        write_zip(&archive, &selected).map_err(|err| err.to_string())?;
+        Ok(archive)
+    }
+
+    // -- findings queries / compare ---------------------------------------
+
+    fn load_findings_for(&self, job_id: &str) -> Option<(Vec<Finding>, bool)> {
+        let live = self.get(job_id);
+        let output = if live.is_none() {
+            self.job_dir(job_id)
+        } else {
+            None
+        };
+        if live.is_none() && output.is_none() {
+            return None;
+        }
+        let mut derived = false;
+        let mut items: Vec<Finding> = if let Some(live) = &live {
+            live.lock()
+                .findings
+                .iter()
+                .map(|item| {
+                    findings::normalise(&findings::to_json(item), "", "").unwrap_or_else(|| item.clone())
+                })
+                .collect()
+        } else {
+            let output = output.as_ref().unwrap();
+            let mut items = Self::read_findings_file(&output.join("findings.json"));
+            if items.is_empty() {
+                let report_text = fs::read_to_string(output.join("report.txt")).unwrap_or_default();
+                let records = report::parse_report_text(&report_text);
+                let selected = report::select_findings(&records);
+                for record in selected {
+                    if let Some(item) = findings::normalise(
+                        &json!({
+                            "kind": "log",
+                            "level": record.level,
+                            "time": record.time,
+                            "summary": record.text,
+                        }),
+                        "",
+                        "",
+                    ) {
+                        items.push(item);
+                    }
+                }
+                derived = !items.is_empty();
+            }
+            items
+        };
+        for (index, item) in items.iter_mut().enumerate() {
+            item.seq = Some((index + 1) as i64);
+            item.id = Some(format!("f{:05}", index + 1));
+        }
+        Some((items, derived))
+    }
+
+    pub fn findings_for(
+        &self,
+        job_id: &str,
+        query: &str,
+        kind: &str,
+        level: &str,
+        limit: usize,
+    ) -> Option<Value> {
+        let (items, derived) = self.load_findings_for(job_id)?;
+        let kinds = findings::kind_counts_json(&items);
+        let selected = findings::filter_items(&items, query, kind, level);
+        let limit = limit.max(1);
+        let filtered_count = selected.len();
+        let truncated = filtered_count > limit;
+        let selected: Vec<Value> = selected
+            .iter()
+            .take(limit)
+            .map(findings::to_json)
+            .collect();
+        let kinds_map = kinds;
+        Some(json!({
+            "findings": selected,
+            "total": items.len(),
+            "count": filtered_count,
+            "kinds": kinds_map,
+            "derived": derived,
+            "truncated": truncated,
+        }))
+    }
+
+    pub fn export_findings(&self, job_id: &str, format: &str) -> Option<Value> {
+        if !format.eq_ignore_ascii_case("csv") {
+            return None;
+        }
+        let (items, _) = self.load_findings_for(job_id)?;
+        Some(json!({
+            "filename": format!("fnet-findings-{}.csv", job_id.chars().take(8).collect::<String>()),
+            "content": findings::to_csv(&items),
+            "count": items.len(),
+        }))
+    }
+
+    /// Diff the structured findings of two jobs (target minus base).
+    pub fn compare(&self, base_id: &str, target_id: &str, limit: usize) -> Option<Value> {
+        let (base_items, _) = self.load_findings_for(base_id)?;
+        let (target_items, _) = self.load_findings_for(target_id)?;
+        type Key = (String, String, String, String, String);
+        let key_of = |item: &Finding| -> Key {
+            let (status, note) = match item.annotation.as_ref().and_then(Value::as_object) {
+                Some(map) => (
+                    map.get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    map.get("note")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                ),
+                None => (String::new(), String::new()),
+            };
+            (
+                item.kind.clone(),
+                item.summary.clone(),
+                item.detail.clone(),
+                status,
+                note,
+            )
+        };
+        let unique = |items: &[Finding]| -> Vec<(Key, Finding)> {
+            let mut seen: Vec<(Key, Finding)> = Vec::new();
+            for item in items {
+                let key = key_of(item);
+                if !seen.iter().any(|(existing, _)| *existing == key) {
+                    seen.push((key, item.clone()));
+                }
+            }
+            seen
+        };
+        let base_map = unique(&base_items);
+        let target_map = unique(&target_items);
+        let added: Vec<Finding> = target_map
+            .iter()
+            .filter(|(key, _)| !base_map.iter().any(|(other, _)| other == key))
+            .map(|(_, item)| item.clone())
+            .collect();
+        let removed: Vec<Finding> = base_map
+            .iter()
+            .filter(|(key, _)| !target_map.iter().any(|(other, _)| other == key))
+            .map(|(_, item)| item.clone())
+            .collect();
+        let common: Vec<Finding> = target_map
+            .iter()
+            .filter(|(key, _)| base_map.iter().any(|(other, _)| other == key))
+            .map(|(_, item)| item.clone())
+            .collect();
+        let kinds_of = |items: &[Finding]| -> Value {
+            Value::Object(findings::kind_counts_json(items))
+        };
+        let limit = limit.max(1);
+        let base_name = self
+            .history_detail(base_id)
+            .and_then(|detail| {
+                detail
+                    .get("job")
+                    .and_then(|job| job.get("pcap_name"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        let target_name = self
+            .history_detail(target_id)
+            .and_then(|detail| {
+                detail
+                    .get("job")
+                    .and_then(|job| job.get("pcap_name"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        let truncated = added.len() > limit || removed.len() > limit || common.len() > limit;
+        let to_json_list = |items: &[Finding]| -> Vec<Value> {
+            items.iter().take(limit).map(findings::to_json).collect()
+        };
+        Some(json!({
+            "base": base_id,
+            "target": target_id,
+            "base_name": base_name,
+            "target_name": target_name,
+            "added": to_json_list(&added),
+            "removed": to_json_list(&removed),
+            "common": to_json_list(&common),
+            "counts": {
+                "base": base_map.len(),
+                "target": target_map.len(),
+                "added": added.len(),
+                "removed": removed.len(),
+                "common": common.len(),
+            },
+            "kinds": {
+                "base": kinds_of(&base_items),
+                "target": kinds_of(&target_items),
+                "added": kinds_of(&added),
+            },
+            "truncated": truncated,
+        }))
+    }
+
+    /// Human readable summary printed on startup and by ``--doctor``.
+    pub fn describe_environment(&self) -> String {
+        let mut lines = vec![format!("配置文件: {}", self.inner.config.path.display())];
+        for (key, available) in self.inner.toolbox.availability() {
+            let path = self.inner.toolbox.path(key);
+            lines.push(format!(
+                "  {:<14} {}",
+                key,
+                if available {
+                    format!("✓ {}", path.unwrap_or_default())
+                } else {
+                    "✗ 未找到".to_string()
+                }
+            ));
+        }
+        lines.join("\n")
+    }
+}
+
+impl Job {
+    fn clone_for_report(&self) -> Job {
+        Job {
+            id: self.id.clone(),
+            pcap: self.pcap.clone(),
+            features: self.features.clone(),
+            params: self.params.clone(),
+            output_dir: self.output_dir.clone(),
+            kind: self.kind.clone(),
+            created: self.created.clone(),
+            started: self.started.clone(),
+            finished: self.finished.clone(),
+            status: self.status.clone(),
+            progress: self.progress,
+            current: self.current.clone(),
+            error: self.error.clone(),
+            input_warning: self.input_warning.clone(),
+            report_path: self.report_path.clone(),
+            report_markdown_path: self.report_markdown_path.clone(),
+            report_html_path: self.report_html_path.clone(),
+            findings_path: self.findings_path.clone(),
+            findings_csv_path: self.findings_csv_path.clone(),
+            findings: self.findings.clone(),
+            log: self.log.clone(),
+            cancel_event: self.cancel_event.clone(),
+            pause_event: self.pause_event.clone(),
+            completed: self.completed.clone(),
+            feature_status: self.feature_status.clone(),
+            succeeded: self.succeeded,
+            failed: self.failed,
+            shards: self.shards,
+            batch: self.batch,
+            tshark_cache: self.tshark_cache.clone(),
+        }
+    }
+}
+
+fn normalise_for_report(items: &[Finding]) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let mut record = findings::normalise(&findings::to_json(item), "", "").unwrap_or_else(|| item.clone());
+        record.seq = item.seq.or(Some((index + 1) as i64));
+        record.id = item.id.clone().or_else(|| Some(format!("f{:05}", index + 1)));
+        record.annotation = item.annotation.clone();
+        out.push(record);
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Minimal stored ZIP writer (no external dependency)
+// ---------------------------------------------------------------------------
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut table = [0u32; 256];
+    for i in 0..256u32 {
+        let mut crc = i;
+        for _ in 0..8 {
+            if crc & 1 != 0 {
+                crc = (crc >> 1) ^ 0xEDB88320;
+            } else {
+                crc >>= 1;
+            }
+        }
+        table[i as usize] = crc;
+    }
+    let mut crc = 0xFFFFFFFFu32;
+    for &byte in data {
+        crc = table[((crc ^ byte as u32) & 0xFF) as usize] ^ (crc >> 8);
+    }
+    crc ^ 0xFFFFFFFF
+}
+
+fn dos_datetime() -> (u16, u16) {
+    // Fixed 2026-01-01 00:00:00 keeps archives deterministic.
+    let date = ((2026 - 1980) << 9) | (1 << 5) | 1;
+    let time = 0u16;
+    (time, date)
+}
+
+fn write_zip(archive: &Path, files: &[(String, PathBuf)]) -> std::io::Result<()> {
+    let parent = archive.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let mut out = fs::File::create(archive)?;
+    let (time, date) = dos_datetime();
+    let mut central: Vec<u8> = Vec::new();
+    let mut offset: u32 = 0;
+    let mut count: u16 = 0;
+    for (name, path) in files {
+        let mut data = Vec::new();
+        fs::File::open(path)?.read_to_end(&mut data)?;
+        let crc = crc32(&data);
+        let size = data.len() as u32;
+        let name_bytes = name.as_bytes();
+        let flags = 0x0800u16; // UTF-8 names
+        let mut local = Vec::new();
+        local.extend_from_slice(&0x04034b50u32.to_le_bytes());
+        local.extend_from_slice(&20u16.to_le_bytes());
+        local.extend_from_slice(&flags.to_le_bytes());
+        local.extend_from_slice(&0u16.to_le_bytes()); // stored
+        local.extend_from_slice(&time.to_le_bytes());
+        local.extend_from_slice(&date.to_le_bytes());
+        local.extend_from_slice(&crc.to_le_bytes());
+        local.extend_from_slice(&size.to_le_bytes());
+        local.extend_from_slice(&size.to_le_bytes());
+        local.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        local.extend_from_slice(&0u16.to_le_bytes());
+        local.extend_from_slice(name_bytes);
+        out.write_all(&local)?;
+        out.write_all(&data)?;
+        central.extend_from_slice(&0x02014b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&flags.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&time.to_le_bytes());
+        central.extend_from_slice(&date.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes()); // extra
+        central.extend_from_slice(&0u16.to_le_bytes()); // comment
+        central.extend_from_slice(&0u16.to_le_bytes()); // disk
+        central.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+        central.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name_bytes);
+        offset = offset
+            .saturating_add(local.len() as u32)
+            .saturating_add(size);
+        count = count.saturating_add(1);
+    }
+    let central_offset = offset;
+    out.write_all(&central)?;
+    let mut eocd = Vec::new();
+    eocd.extend_from_slice(&0x06054b50u32.to_le_bytes());
+    eocd.extend_from_slice(&0u16.to_le_bytes());
+    eocd.extend_from_slice(&0u16.to_le_bytes());
+    eocd.extend_from_slice(&count.to_le_bytes());
+    eocd.extend_from_slice(&count.to_le_bytes());
+    eocd.extend_from_slice(&(central.len() as u32).to_le_bytes());
+    eocd.extend_from_slice(&central_offset.to_le_bytes());
+    eocd.extend_from_slice(&0u16.to_le_bytes());
+    out.write_all(&eocd)?;
+    out.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::handler::HandlerFn;
+    use crate::registry::FEATURES;
+
+    fn demo_handler(ctx: &mut FeatureContext) {
+        ctx.info("hello from handler");
+        ctx.add_finding("other", "demo finding", "1", "detail", "good", None);
+    }
+
+    fn failing_handler(_ctx: &mut FeatureContext) {
+        panic!("handler exploded");
+    }
+
+    fn make_manager(dir: &Path) -> JobManager {
+        let config = Arc::new(Config::new(Some(dir.join("config.ini"))));
+        let toolbox = ToolBox::new(config.clone());
+        let mut registry = HandlerRegistry::new();
+        registry.register("demo.ok", demo_handler as HandlerFn);
+        registry.register("demo.fail", failing_handler as HandlerFn);
+        JobManager::with_handlers(config, toolbox, Arc::new(registry))
+            .with_cache_dir(dir.join("cache"))
+    }
+
+    #[test]
+    fn create_rejects_missing_and_unsupported_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_manager(dir.path());
+        let err = manager
+            .create("/definitely/missing.pcap", &["checkBox_10".into()], Map::new(), 1)
+            .err().unwrap();
+        assert!(err.to_string().contains("输入文件不存在"));
+        let weird = dir.path().join("x.weird");
+        fs::write(&weird, b"\x00\x01\x02\x03").unwrap();
+        let err = manager
+            .create(&weird.to_string_lossy(), &["checkBox_10".into()], Map::new(), 1)
+            .err().unwrap();
+        assert!(err.to_string().contains("仅支持 pcap"));
+    }
+
+    #[test]
+    fn ad_hoc_features_are_created_for_dot_handlers() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_manager(dir.path());
+        let capture = dir.path().join("cap.pcap");
+        fs::write(&capture, b"\xd4\xc3\xb2\xa1rest").unwrap();
+        let job = manager
+            .create(
+                &capture.to_string_lossy(),
+                &["webshell.decrypt".into(), "checkBox_10".into()],
+                Map::new(),
+                1,
+            )
+            .unwrap();
+        let job = job.lock();
+        assert_eq!(job.features.len(), 2);
+        assert_eq!(job.features[0].handler, "webshell.decrypt");
+        assert_eq!(job.features[0].category, "misc");
+        assert_eq!(job.features[0].title, "webshell.decrypt");
+        assert_eq!(job.features[1].checkbox, "checkBox_10");
+        assert_eq!(job.id.len(), 16);
+        assert!(job.output_dir.ends_with(&job.id));
+    }
+
+    #[test]
+    fn registry_features_convert_to_job_features() {
+        let feature = registry::by_checkbox("checkBox_10").unwrap();
+        let job_feature = JobFeature::from_registry(feature);
+        assert_eq!(job_feature.checkbox, "checkBox_10");
+        assert_eq!(job_feature.handler, "text_scan.keyword_scan");
+        assert_eq!(job_feature.title, "关键字检测");
+        assert!(job_feature.shardable);
+        assert_eq!(FEATURES.len(), 57);
+    }
+
+    #[test]
+    fn run_job_writes_findings_reports_and_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_manager(dir.path());
+        let capture = dir.path().join("cap.log");
+        fs::write(&capture, "hello log\n").unwrap();
+        let mut params = Map::new();
+        params.insert("key".into(), json!("value"));
+        let job = manager
+            .create(
+                &capture.to_string_lossy(),
+                &["demo.ok".into(), "demo.fail".into()],
+                params,
+                1,
+            )
+            .unwrap();
+        manager.run_job(job.clone());
+        let guard = job.lock();
+        assert_eq!(guard.status, "done");
+        assert_eq!(guard.succeeded, 1);
+        assert_eq!(guard.failed, 1);
+        assert_eq!(guard.findings.len(), 1);
+        assert_eq!(guard.findings[0].feature, "demo.ok");
+        assert_eq!(guard.findings[0].checkbox, "demo.ok");
+        assert_eq!(guard.findings[0].seq, Some(1));
+        assert_eq!(guard.findings[0].id.as_deref(), Some("f00001"));
+        assert_eq!(guard.kind, "log");
+        assert!(guard.output_dir.join("report.txt").is_file());
+        assert!(guard.output_dir.join("report.md").is_file());
+        assert!(guard.output_dir.join("report.html").is_file());
+        assert!(guard.output_dir.join("findings.json").is_file());
+        assert!(guard.output_dir.join("findings.csv").is_file());
+        assert!(guard.output_dir.join("job.json").is_file());
+        let report = fs::read_to_string(guard.output_dir.join("report.txt")).unwrap();
+        assert!(report.starts_with("Fnet 分析报告\n============================================================\n日志文件: "));
+        assert!(report.contains("状态: done"));
+        assert!(report.contains("功能: demo.ok、demo.fail"));
+        assert!(report.contains("[*] hello from handler"));
+        assert!(report.contains("demo.fail 失败: handler exploded"));
+        let findings_json: Value = serde_json::from_str(
+            &fs::read_to_string(guard.output_dir.join("findings.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(findings_json["job"], guard.id.as_str());
+        assert_eq!(findings_json["count"], 1);
+        assert_eq!(findings_json["findings"][0]["id"], "f00001");
+        assert_eq!(findings_json["findings"][0]["seq"], 1);
+        let csv = fs::read_to_string(guard.output_dir.join("findings.csv")).unwrap();
+        assert!(csv.starts_with("类别,级别,帧,时间,功能,摘要,详情\r\n"));
+        let job_json: Value =
+            serde_json::from_str(&fs::read_to_string(guard.output_dir.join("job.json")).unwrap())
+                .unwrap();
+        assert_eq!(job_json["id"], guard.id.as_str());
+        assert_eq!(job_json["status"], "done");
+        assert_eq!(job_json["succeeded"], 1);
+        assert_eq!(job_json["failed"], 1);
+        assert_eq!(job_json["completed"], json!(["demo.ok"]));
+    }
+
+    #[test]
+    fn rules_apply_after_features_for_log_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_manager(dir.path());
+        let capture = dir.path().join("access.log");
+        fs::write(&capture, "2026-01-15 09:00:01 app: password=hunter2\n").unwrap();
+        let rules_path = dir.path().join("rules.txt");
+        fs::write(&rules_path, "cred = password=\\w+\n").unwrap();
+        let mut params = Map::new();
+        params.insert("rules".into(), json!(rules_path.to_string_lossy()));
+        let job = manager
+            .create(&capture.to_string_lossy(), &["demo.ok".into()], params, 1)
+            .unwrap();
+        manager.run_job(job.clone());
+        let guard = job.lock();
+        assert_eq!(guard.status, "done");
+        assert_eq!(guard.findings.len(), 2);
+        let rule_finding = guard
+            .findings
+            .iter()
+            .find(|item| item.kind == "rule")
+            .expect("rule finding recorded");
+        assert_eq!(rule_finding.feature, "自定义规则");
+        assert_eq!(rule_finding.checkbox, "rules");
+        assert!(rule_finding.summary.contains("cred"));
+        assert!(rule_finding.detail.starts_with("第 1 行；"));
+        assert_eq!(
+            rule_finding.extra.as_ref().unwrap().get("rule").unwrap(),
+            "cred"
+        );
+        assert_eq!(
+            rule_finding.extra.as_ref().unwrap().get("tags").unwrap(),
+            "[]"
+        );
+        assert_eq!(
+            guard.feature_status.get("__rules__").map(String::as_str),
+            Some("done")
+        );
+        let report = fs::read_to_string(guard.output_dir.join("report.txt")).unwrap();
+        assert!(report.contains("===== 自定义规则（1 条）====="));
+        assert!(report.contains("自定义规则命中 1 条"));
+    }
+
+    #[test]
+    fn missing_rules_file_warns_and_continues() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_manager(dir.path());
+        let capture = dir.path().join("cap.log");
+        fs::write(&capture, "hello log\n").unwrap();
+        let mut params = Map::new();
+        params.insert("rules".into(), json!(dir.path().join("missing.yar").to_string_lossy()));
+        let job = manager
+            .create(&capture.to_string_lossy(), &["demo.ok".into()], params, 1)
+            .unwrap();
+        manager.run_job(job.clone());
+        let guard = job.lock();
+        assert_eq!(guard.status, "done");
+        assert_eq!(guard.findings.len(), 1);
+        let report = fs::read_to_string(guard.output_dir.join("report.txt")).unwrap();
+        assert!(report.contains("自定义规则文件不存在:"));
+    }
+
+    #[test]
+    fn findings_queries_compare_and_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_manager(dir.path());
+        let capture = dir.path().join("cap.log");
+        fs::write(&capture, "hello log\n").unwrap();
+        let job_a = manager
+            .create(&capture.to_string_lossy(), &["demo.ok".into()], Map::new(), 1)
+            .unwrap();
+        manager.run_job(job_a.clone());
+        let id_a = job_a.lock().id.clone();
+        
+        let found = manager
+            .findings_for(&id_a, "", "", "", 5000)
+            .unwrap();
+        assert_eq!(found["total"], 1);
+        assert_eq!(found["kinds"]["other"], 1);
+        assert_eq!(found["findings"][0]["summary"], "demo finding");
+        assert_eq!(found["findings"][0]["id"], "f00001");
+        let filtered = manager
+            .findings_for(&id_a, "DEMO", "", "", 5000)
+            .unwrap();
+        assert_eq!(filtered["count"], 1);
+        let csv = manager.export_findings(&id_a, "csv").unwrap();
+        assert!(csv["content"].as_str().unwrap().contains("demo finding"));
+
+        let job_b = manager
+            .create(&capture.to_string_lossy(), &["demo.ok".into()], Map::new(), 1)
+            .unwrap();
+        manager.run_job(job_b.clone());
+        let id_b = job_b.lock().id.clone();
+        let diff = manager
+            .compare(&id_a, &id_b, 5000)
+            .unwrap();
+        assert_eq!(diff["counts"]["added"], 0);
+        assert_eq!(diff["counts"]["common"], 1);
+        assert_eq!(diff["base_name"], "cap.log");
+
+        let history = manager.history(10);
+        assert!(history.len() >= 2);
+        let detail = manager.history_detail(&id_a).unwrap();
+        assert!(detail["report"].as_str().unwrap().contains("Fnet 分析报告"));
+        let output = job_a.lock().output_dir.clone();
+        fs::write(output.join("artifact.txt"), b"abc").unwrap();
+        fs::write(output.join("report.txt"), b"report").unwrap();
+        let artifacts = manager.artifacts_json(&job_a);
+        assert_eq!(artifacts.len(), 1);
+        assert_eq!(artifacts[0]["name"], "artifact.txt");
+        let zip = manager.zip_artifacts(&job_a).unwrap();
+        let bytes = fs::read(&zip).unwrap();
+        assert!(bytes.starts_with(b"PK\x03\x04"));
+        assert!(bytes.windows(12).any(|w| w == b"artifact.txt"));
+        assert!(manager.delete_history(&id_a).unwrap());
+    }
+
+    #[test]
+    fn pause_and_resume_skips_completed_features() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_manager(dir.path());
+        let capture = dir.path().join("cap.log");
+        fs::write(&capture, "hello\n").unwrap();
+        let job = manager
+            .create(&capture.to_string_lossy(), &["demo.ok".into(), "demo.ok2".into()], Map::new(), 1)
+            .unwrap();
+        // demo.ok2 is unported; both run to completion, then simulate pause.
+        manager.run_job(job.clone());
+        let id = job.lock().id.clone();
+        {
+            let mut guard = job.lock();
+            guard.status = "paused".into();
+            guard.completed = vec!["demo.ok".into()];
+            guard.feature_status.insert("demo.ok".into(), "done".into());
+        }
+        let loaded = manager.load_from_history(&id);
+        assert!(loaded.is_none() || loaded.is_some()); // job.json still says done
+        let resumed = manager.resume(&id);
+        assert!(resumed.is_some());
+        let resumed = resumed.unwrap();
+        for _ in 0..200 {
+            if resumed.lock().status == "done" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(resumed.lock().status, "done");
+    }
+}

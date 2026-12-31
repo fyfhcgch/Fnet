@@ -199,6 +199,26 @@ YARA 子集（`strings`/`condition`、`any/all/N of them`、`$a and $b`）。命
 python3 scripts/bench.py --sizes 10,100,1000 --features default
 ```
 
+### Rust 加速版（`fnet-rs`）
+
+`rust/` 提供与 `python3 -m fnet` 无界面 CLI 契约一致的 Rust 实现，已覆盖
+全部 57 个复选框功能、9 个 `protocols.*` 协议处理器与 WebUI/MCP/PCAP-over-IP
+后端；Python 版本保留为差分测试 oracle。构建与差分测试：
+
+```bash
+cd rust && cargo build --release && cargo test --workspace && cd ..
+python3 scripts/rust_parity.py --compare-report          # 21/21 PASS
+python3 scripts/bench_rust.py --sizes 10,100 --log-size-mb 64 \
+    --out docs/RUST_PERFORMANCE.md
+```
+
+最近基准（同机对比）：10 MB 抓包 2.73 s → 462 ms（5.92x，峰值 RSS 406 MB →
+161 MB），64 MB 日志 4 项功能 1.6 min → 1.70 s（58.1x），findings 与 Python
+一致；100 MB 抓包 5.87 s → 1.56 s（3.75x，Python 侧受 tshark 5.0.1 大文件
+分块问题影响返回 0 findings，Rust 原生扫描返回 210 findings）。覆盖范围、
+已知差异与 CI 说明见 [`docs/RUST.md`](docs/RUST.md)，完整数据见
+[`docs/RUST_PERFORMANCE.md`](docs/RUST_PERFORMANCE.md)。
+
 ## 外部工具
 
 | 工具                   | 用途                             | 是否必需 |
@@ -255,8 +275,9 @@ Fnet/
 │   │                      MySQL/Kerberos/邮件/隧道/WPA/规则/日志解析
 │   ├── webui/             HTTP 服务与静态页面
 │   └── assets/            字典、Shiro 密钥、图标、默认配置
-├── docs/                  架构、功能、WebUI、安全说明
-├── scripts/               样例抓包生成、性能基准
+├── rust/                  Rust 实现（Cargo workspace，fnet-rs）
+├── docs/                  架构、功能、WebUI、安全说明、Rust 差分与基准
+├── scripts/               样例抓包生成、性能基准、Rust 差分/基准脚本
 ├── tests/                 单元测试、API 冒烟测试与样例 pcap
 └── packaging/             Linux 桌面入口与安装脚本；install.ps1 为 Windows 一键安装
 ```

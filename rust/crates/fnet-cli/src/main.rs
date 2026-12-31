@@ -1,0 +1,890 @@
+//! ``fnet-rs`` command line entry point: parity port of ``fnet/cli.py``.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use clap::Parser;
+use fnet_core::config::Config;
+use fnet_core::job::{Job, JobManager};
+use fnet_core::logfile::classify_input;
+use fnet_core::paths;
+use fnet_core::registry::{self, CATEGORIES, FEATURES};
+use fnet_core::findings::MAX_FINDINGS;
+use fnet_core::tshark::{
+    prune_cache, tool_version, ToolBox, DEFAULT_CACHE_MAX_MB, DEFAULT_CACHE_TTL_DAYS, TOOL_NAMES,
+};
+use fnet_core::VERSION;
+use fnet_features::{handler_registry, is_known_handler};
+use fnet_web::{mcp, pcapoip, serve_blocking_with};
+use parking_lot::Mutex as PlMutex;
+use serde_json::{json, Map, Value};
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "fnet-rs",
+    disable_version_flag = true,
+    about = "Fnet - CTF 流量分析工具箱 2.21.3"
+)]
+struct Args {
+    /// 要分析的 pcap/pcapng 流量包或 .log/.txt/.jsonl/.csv 日志
+    capture: Option<String>,
+
+    /// 不启动 WebUI，直接在终端运行分析
+    #[arg(short = 'C', long = "cli")]
+    cli: bool,
+
+    /// WebUI 监听地址（默认 127.0.0.1）
+    #[arg(long)]
+    host: Option<String>,
+
+    /// WebUI 端口（默认 8765）
+    #[arg(long)]
+    port: Option<i64>,
+
+    /// 启动后不自动打开浏览器
+    #[arg(long = "no-browser")]
+    no_browser: bool,
+
+    /// 使用指定的 config.ini
+    #[arg(long)]
+    config: Option<String>,
+
+    /// 逗号分隔的功能（checkBox_10 或 http.extract）；缺省按输入类型选择（抓包 2 项、日志 5 项）
+    #[arg(long, default_value = "")]
+    features: String,
+
+    /// 运行全部 57 个功能
+    #[arg(long = "all")]
+    all: bool,
+
+    /// 传给分析功能的额外参数，可重复
+    #[arg(long = "param", value_name = "KEY=VALUE", action = clap::ArgAction::Append)]
+    param: Vec<String>,
+
+    /// 只向 stdout 输出 JSON（任务、结构化结果与统计）
+    #[arg(long = "json")]
+    json: bool,
+
+    /// 导入正则/YARA 子集规则文件，命中写入 findings
+    #[arg(long, default_value = "")]
+    rules: String,
+
+    /// 无状态功能按 N 个帧区间分片执行（默认 1）
+    #[arg(long, default_value_t = 1)]
+    shards: i64,
+
+    /// 继续一个已暂停/中断的任务
+    #[arg(long = "resume", value_name = "JOB_ID", default_value = "")]
+    resume: String,
+
+    /// 对比两个任务的 findings（输出新增/消失项）
+    #[arg(long, num_args = 2, value_names = ["BASE", "TARGET"])]
+    compare: Option<Vec<String>>,
+
+    /// 已知 WPA/WPA2 PSK，用于解密 802.11 数据帧
+    #[arg(long = "wpa-psk", default_value = "")]
+    wpa_psk: String,
+
+    /// 以 MCP（Model Context Protocol）stdio 模式运行
+    #[arg(long)]
+    mcp: bool,
+
+    /// 监听 127.0.0.1:PORT 接收 PCAP-over-IP 字节流
+    #[arg(long = "pcap-over-ip", value_name = "PORT")]
+    pcap_over_ip: Option<i64>,
+
+    /// Kerberos keytab，用于解密 AS/TGS 响应与 PAC
+    #[arg(long, default_value = "")]
+    keytab: String,
+
+    /// Kerberos 账号密码，用于派生密钥并解密响应
+    #[arg(long = "kerberos-password", default_value = "")]
+    kerberos_password: String,
+
+    /// Kerberos 原始密钥（hex），优先级最高
+    #[arg(long = "kerberos-key", default_value = "")]
+    kerberos_key: String,
+
+    /// 清理 tshark 结果缓存（按 TTL 与容量上限）后退出
+    #[arg(long = "clean-cache")]
+    clean_cache: bool,
+
+    /// 列出全部功能后退出
+    #[arg(long = "list-features")]
+    list_features: bool,
+
+    /// 列出依赖的外部工具后退出
+    #[arg(long = "list-tools")]
+    list_tools: bool,
+
+    /// 检查运行环境后退出
+    #[arg(long)]
+    doctor: bool,
+
+    /// 显示版本后退出
+    #[arg(long = "version")]
+    version: bool,
+}
+
+struct Runtime {
+    config: Arc<Config>,
+    toolbox: ToolBox,
+    jobs: JobManager,
+}
+
+fn build(config: Option<Config>) -> Runtime {
+    let config = Arc::new(config.unwrap_or_else(|| Config::new(None)));
+    let toolbox = ToolBox::new(config.clone());
+    let jobs = JobManager::with_handlers(
+        config.clone(),
+        toolbox.clone(),
+        Arc::new(handler_registry()),
+    );
+    Runtime {
+        config,
+        toolbox,
+        jobs,
+    }
+}
+
+fn parse_params(items: &[String]) -> Map<String, Value> {
+    let mut params = Map::new();
+    for item in items {
+        let (key, value) = match item.split_once('=') {
+            Some((key, value)) => (key, value),
+            None => (item.as_str(), "1"),
+        };
+        let key = key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        let lowered = value.trim().to_lowercase();
+        let parsed = match lowered.as_str() {
+            "true" | "yes" | "on" => Value::Bool(true),
+            "false" | "no" | "off" => Value::Bool(false),
+            _ => Value::String(value.to_string()),
+        };
+        params.insert(key.to_string(), parsed);
+    }
+    params
+}
+
+fn collect_params(args: &Args) -> Map<String, Value> {
+    let mut params = parse_params(&args.param);
+    if !args.rules.is_empty() {
+        params.insert("rules".into(), Value::String(args.rules.clone()));
+    }
+    if !args.wpa_psk.is_empty() {
+        params.insert("wifi_psk".into(), Value::String(args.wpa_psk.clone()));
+    }
+    if !args.keytab.is_empty() {
+        params.insert(
+            "kerberos_keytab".into(),
+            Value::String(args.keytab.clone()),
+        );
+    }
+    if !args.kerberos_password.is_empty() {
+        params.insert(
+            "kerberos_password".into(),
+            Value::String(args.kerberos_password.clone()),
+        );
+    }
+    if !args.kerberos_key.is_empty() {
+        params.insert(
+            "kerberos_key".into(),
+            Value::String(args.kerberos_key.clone()),
+        );
+    }
+    params
+}
+
+fn select_features(
+    spec: &str,
+    run_all: bool,
+    kind: &str,
+    registry: &fnet_core::handler::HandlerRegistry,
+) -> Result<Vec<String>, String> {
+    if run_all {
+        return Ok(FEATURES.iter().map(|f| f.checkbox.to_string()).collect());
+    }
+    if spec.is_empty() {
+        return Ok(registry::default_features_for(kind)
+            .into_iter()
+            .map(str::to_string)
+            .collect());
+    }
+    let mut selected: Vec<String> = Vec::new();
+    for token in spec.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+        let feature = registry::by_checkbox(token).or_else(|| registry::by_handler(token));
+        match feature {
+            Some(feature) => {
+                if !selected.iter().any(|item| item == feature.checkbox) {
+                    selected.push(feature.checkbox.to_string());
+                }
+            }
+            None => {
+                if !token.contains('.') || !is_known_handler(registry, token) {
+                    return Err(format!("未知功能: {token}（用 --list-features 查看）"));
+                }
+                if !selected.iter().any(|item| item == token) {
+                    selected.push(token.to_string());
+                }
+            }
+        }
+    }
+    Ok(selected)
+}
+
+fn list_features() {
+    println!("{:<14} {:<10} {:<26} 标题", "复选框", "分类", "处理器");
+    println!("{}", "-".repeat(96));
+    let mut by_category: HashMap<&str, Vec<&registry::Feature>> = HashMap::new();
+    for feature in FEATURES {
+        by_category.entry(feature.category).or_default().push(feature);
+    }
+    let names: HashMap<&str, &str> = CATEGORIES
+        .iter()
+        .map(|category| (category.key, category.name))
+        .collect();
+    for category in CATEGORIES {
+        let Some(items) = by_category.get(category.key) else {
+            continue;
+        };
+        if items.is_empty() {
+            continue;
+        }
+        println!("\n[{}]", names.get(category.key).copied().unwrap_or(category.key));
+        for feature in items {
+            let flag = if feature.default { "*" } else { " " };
+            println!(
+                "{}{:<13} {:<10} {:<26} {}",
+                flag, feature.checkbox, feature.category, feature.handler, feature.title
+            );
+            if !feature.needs.is_empty() {
+                println!("{:<14} 需要: {}", "", feature.needs.join(", "));
+            }
+        }
+    }
+    println!("\n* = 默认勾选（抓包）；日志输入默认勾选 checkBox_61–checkBox_65");
+}
+
+fn clean_cache() -> i32 {
+    let directory = paths::cache_dir().join("tshark");
+    if !directory.is_dir() {
+        println!("缓存目录为空: {}", directory.display());
+        return 0;
+    }
+    let before: u64 = std::fs::read_dir(&directory)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|entry| {
+                    let path = entry.path();
+                    path.is_file() && path.extension().map(|ext| ext == "tsv").unwrap_or(false)
+                })
+                .filter_map(|entry| entry.metadata().ok().map(|meta| meta.len()))
+                .sum()
+        })
+        .unwrap_or(0);
+    let max_bytes = DEFAULT_CACHE_MAX_MB * 1024 * 1024;
+    let ttl_seconds = (DEFAULT_CACHE_TTL_DAYS * 86_400) as f64;
+    let (removed, freed) = prune_cache(&directory, max_bytes, ttl_seconds, None);
+    let after = before.saturating_sub(freed);
+    println!("缓存目录: {}", directory.display());
+    println!(
+        "删除 {} 个文件，释放 {:.1} MB；剩余 {:.1} MB（上限 {} MB / {} 天）",
+        removed,
+        freed as f64 / 1024.0 / 1024.0,
+        after as f64 / 1024.0 / 1024.0,
+        DEFAULT_CACHE_MAX_MB,
+        DEFAULT_CACHE_TTL_DAYS
+    );
+    0
+}
+
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+fn install_interrupt_handler() {
+    let _ = ctrlc::set_handler(|| {
+        INTERRUPTED.store(true, Ordering::SeqCst);
+    });
+}
+
+fn wait_for_job(job: &Arc<PlMutex<Job>>, manager: &JobManager, json_mode: bool) -> i32 {
+    let mut cursor = 0u64;
+    loop {
+        let (records, status) = {
+            let guard = job.lock();
+            (guard.log.records_since(cursor, None), guard.status.clone())
+        };
+        for record in &records {
+            if !json_mode {
+                println!("{}", record.line());
+            }
+            cursor = record.seq;
+        }
+        if matches!(status.as_str(), "done" | "error" | "cancelled" | "paused") {
+            let remaining = job.lock().log.records_since(cursor, None);
+            for record in remaining {
+                if !json_mode {
+                    println!("{}", record.line());
+                }
+            }
+            return 0;
+        }
+        if INTERRUPTED.load(Ordering::SeqCst) {
+            eprintln!("\n收到中断，正在取消任务…");
+            let job_id = job.lock().id.clone();
+            manager.cancel(&job_id);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                let status = job.lock().status.clone();
+                if matches!(status.as_str(), "done" | "error" | "cancelled" | "paused") {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            return 130;
+        }
+        thread::sleep(Duration::from_millis(120));
+    }
+}
+
+fn print_json(value: &Value) {
+    match serde_json::to_string_pretty(value) {
+        Ok(text) => println!("{text}"),
+        Err(_) => println!("{{}}"),
+    }
+}
+
+fn json_payload(job: &Arc<PlMutex<Job>>, manager: &JobManager, include_artifacts: bool) -> Value {
+    let job_id = job.lock().id.clone();
+    let found = manager
+        .findings_for(&job_id, "", "", "", MAX_FINDINGS)
+        .unwrap_or_else(|| json!({}));
+    let job_dict = job.lock().as_dict();
+    let status = job.lock().status.clone();
+    let findings = found
+        .get("findings")
+        .cloned()
+        .unwrap_or_else(|| Value::Array(Vec::new()));
+    let count = found
+        .get("total")
+        .cloned()
+        .unwrap_or_else(|| json!(job.lock().findings.len()));
+    let kinds = found
+        .get("kinds")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let mut payload = Map::new();
+    payload.insert(
+        "ok".into(),
+        Value::Bool(status == "done" || status == "cancelled"),
+    );
+    payload.insert("job".into(), job_dict);
+    payload.insert("findings".into(), findings);
+    payload.insert("count".into(), count);
+    payload.insert("kinds".into(), kinds);
+    if include_artifacts {
+        payload.insert(
+            "artifacts".into(),
+            Value::Array(manager.artifacts_json(job)),
+        );
+    }
+    Value::Object(payload)
+}
+
+fn run_headless(args: &Args, runtime: &Runtime) -> i32 {
+    install_interrupt_handler();
+    let Some(raw_capture) = args.capture.as_deref() else {
+        eprintln!("需要指定输入文件（流量包或日志）");
+        return 2;
+    };
+    let capture = paths::expanduser(raw_capture);
+    if !capture.is_file() {
+        eprintln!("输入文件不存在: {}", capture.display());
+        return 2;
+    }
+    let Some(kind) = classify_input(&capture) else {
+        let suffix = capture
+            .extension()
+            .map(|ext| format!(".{}", ext.to_string_lossy()))
+            .or_else(|| capture.file_name().map(|n| n.to_string_lossy().to_string()))
+            .unwrap_or_else(|| capture.to_string_lossy().to_string());
+        eprintln!("不支持的输入文件类型: {suffix}");
+        return 2;
+    };
+    let checkboxes = match select_features(
+        &args.features,
+        args.all,
+        kind,
+        runtime.jobs.handlers(),
+    ) {
+        Ok(selected) => selected,
+        Err(message) => {
+            eprintln!("{message}");
+            return 2;
+        }
+    };
+    if checkboxes.is_empty() {
+        eprintln!("没有选择任何功能");
+        return 2;
+    }
+    let params = collect_params(args);
+    let capture_str = capture.to_string_lossy().to_string();
+    let job = match runtime
+        .jobs
+        .submit(&capture_str, &checkboxes, params, args.shards.max(1) as u32)
+    {
+        Ok(job) => job,
+        Err(err) => {
+            eprintln!("无法创建任务: {err}");
+            return 2;
+        }
+    };
+    let (job_id, output_dir, feature_count) = {
+        let guard = job.lock();
+        (guard.id.clone(), guard.output_dir.clone(), guard.features.len())
+    };
+    let capture_name = capture
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| capture_str.clone());
+    if !args.json {
+        println!("任务 {job_id} | {capture_name} | {feature_count} 个功能");
+        println!("输出目录: {}", output_dir.display());
+        println!("{}", "-".repeat(78));
+    }
+    let code = wait_for_job(&job, &runtime.jobs, args.json);
+    if code != 0 {
+        return code;
+    }
+    let status = job.lock().status.clone();
+    if args.json {
+        print_json(&json_payload(&job, &runtime.jobs, true));
+    } else {
+        println!("{}", "-".repeat(78));
+        let paths: Vec<(&str, String)> = {
+            let guard = job.lock();
+            vec![
+                ("报告", guard.report_path.clone()),
+                ("Markdown 报告", guard.report_markdown_path.clone()),
+                ("HTML 报告", guard.report_html_path.clone()),
+                ("结构化结果", guard.findings_path.clone()),
+                ("结果 CSV", guard.findings_csv_path.clone()),
+            ]
+        };
+        for (label, path) in paths {
+            if !path.is_empty() {
+                println!("{label}: {path}");
+            }
+        }
+        let finding_count = job.lock().findings.len();
+        if finding_count > 0 {
+            println!("共记录 {finding_count} 条结构化结果（WebUI 的“分析结果”页可排序筛选）");
+        }
+    }
+    if status == "done" {
+        0
+    } else if status == "cancelled" || status == "paused" {
+        130
+    } else {
+        1
+    }
+}
+
+fn run_resume(args: &Args, runtime: &Runtime) -> i32 {
+    install_interrupt_handler();
+    let Some(job) = runtime.jobs.resume(&args.resume) else {
+        eprintln!("任务不可恢复或不存在: {}", args.resume);
+        return 2;
+    };
+    let (job_id, pcap_name, completed, total) = {
+        let guard = job.lock();
+        (
+            guard.id.clone(),
+            guard.pcap_name(),
+            guard.completed.len(),
+            guard.features.len(),
+        )
+    };
+    if !args.json {
+        println!("继续任务 {job_id} | {pcap_name} | 已完成 {completed}/{total}");
+        println!("{}", "-".repeat(78));
+    }
+    let code = wait_for_job(&job, &runtime.jobs, args.json);
+    if code != 0 {
+        return code;
+    }
+    let status = job.lock().status.clone();
+    if args.json {
+        print_json(&json_payload(&job, &runtime.jobs, false));
+    }
+    if status == "done" {
+        0
+    } else {
+        1
+    }
+}
+
+fn run_compare(args: &Args, runtime: &Runtime) -> i32 {
+    let pair = args.compare.as_ref().expect("compare args");
+    let base = pair[0].as_str();
+    let target = pair[1].as_str();
+    let Some(result) = runtime.jobs.compare(base, target, MAX_FINDINGS) else {
+        eprintln!("任务不存在");
+        return 2;
+    };
+    if args.json {
+        let mut payload = Map::new();
+        payload.insert("ok".into(), Value::Bool(true));
+        if let Value::Object(map) = result {
+            for (key, value) in map {
+                payload.insert(key, value);
+            }
+        }
+        print_json(&Value::Object(payload));
+        return 0;
+    }
+    let base_name = result
+        .get("base_name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("?");
+    let target_name = result
+        .get("target_name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("?");
+    let counts = result.get("counts").cloned().unwrap_or_else(|| json!({}));
+    let count_of = |key: &str| counts.get(key).and_then(Value::as_u64).unwrap_or(0);
+    println!("基准 {base} ({base_name})");
+    println!("对比 {target} ({target_name})");
+    println!(
+        "新增 {} 条，消失 {} 条，共有 {} 条",
+        count_of("added"),
+        count_of("removed"),
+        count_of("common")
+    );
+    for (label, key) in [("新增", "added"), ("消失", "removed")] {
+        let Some(items) = result.get(key).and_then(Value::as_array) else {
+            continue;
+        };
+        if items.is_empty() {
+            continue;
+        }
+        println!("\n== {label} ==");
+        for item in items.iter().take(100) {
+            let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
+            let summary = item.get("summary").and_then(Value::as_str).unwrap_or("");
+            println!("  [{kind}] {summary}");
+        }
+    }
+    0
+}
+
+fn serve(args: &Args, runtime: &Runtime) -> i32 {
+    let host = args
+        .host
+        .clone()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| {
+            let configured = runtime.config.get("host", "config", "");
+            if configured.is_empty() {
+                "127.0.0.1".to_string()
+            } else {
+                configured
+            }
+        });
+    let port = args
+        .port
+        .filter(|value| *value != 0)
+        .unwrap_or_else(|| runtime.config.get_int("port", "config", 8765));
+    let open_browser =
+        !args.no_browser && runtime.config.get_bool("open_browser", "config", true);
+
+    let mut initial_pcap = String::new();
+    if let Some(raw_capture) = args.capture.as_deref() {
+        let capture = paths::expanduser(raw_capture);
+        if !capture.is_file() {
+            eprintln!("警告: 输入文件不存在: {}", capture.display());
+        } else if classify_input(&capture).is_none() {
+            let suffix = capture
+                .extension()
+                .map(|ext| format!(".{}", ext.to_string_lossy()))
+                .unwrap_or_default();
+            eprintln!("警告: 不支持的文件类型: {suffix}");
+        } else {
+            initial_pcap = capture
+                .canonicalize()
+                .unwrap_or(capture)
+                .to_string_lossy()
+                .to_string();
+        }
+    }
+    let mut initial_features: Vec<String> = Vec::new();
+    if !args.features.is_empty() || args.all {
+        match select_features(&args.features, args.all, "pcap", runtime.jobs.handlers()) {
+            Ok(selected) => initial_features = selected,
+            Err(message) => {
+                eprintln!("{message}");
+                return 2;
+            }
+        }
+    }
+    if port < 0 || port > 65535 {
+        eprintln!("无法在 {host}:{port} 启动服务: 端口超出范围");
+        return 1;
+    }
+    if let Err(err) = serve_blocking_with(
+        runtime.config.clone(),
+        runtime.toolbox.clone(),
+        Some(runtime.jobs.clone()),
+        &host,
+        port as u16,
+        initial_pcap,
+        initial_features,
+        open_browser,
+    ) {
+        let message = if err.starts_with("无法在") {
+            err
+        } else {
+            format!("无法在 {host}:{port} 启动服务: {err}")
+        };
+        eprintln!("{message}");
+        eprintln!("可以换一个端口: fnet --port 9000");
+        return 1;
+    }
+    0
+}
+
+fn run_mcp(args: &Args, runtime: &Runtime) -> i32 {
+    let mut default_pcap = String::new();
+    let mut input_kind = "pcap";
+    if let Some(raw_capture) = args.capture.as_deref() {
+        let capture = paths::expanduser(raw_capture);
+        if capture.is_file() {
+            default_pcap = capture
+                .canonicalize()
+                .unwrap_or(capture.clone())
+                .to_string_lossy()
+                .to_string();
+            input_kind = classify_input(&capture).unwrap_or("pcap");
+        } else {
+            eprintln!("警告: 输入文件不存在: {}", capture.display());
+        }
+    }
+    let mut default_features: Option<Vec<String>> = None;
+    if !args.features.is_empty() || args.all {
+        match select_features(&args.features, args.all, input_kind, runtime.jobs.handlers()) {
+            Ok(selected) => default_features = Some(selected),
+            Err(message) => {
+                eprintln!("{message}");
+                return 2;
+            }
+        }
+    }
+    mcp::serve_stdio(
+        runtime.config.clone(),
+        runtime.toolbox.clone(),
+        runtime.jobs.clone(),
+        default_pcap,
+        default_features,
+    )
+}
+
+fn run_pcap_over_ip(args: &Args, runtime: &Runtime) -> i32 {
+    install_interrupt_handler();
+    let checkboxes = match select_features(
+        &args.features,
+        args.all,
+        "pcap",
+        runtime.jobs.handlers(),
+    ) {
+        Ok(selected) => selected,
+        Err(message) => {
+            eprintln!("{message}");
+            return 2;
+        }
+    };
+    if checkboxes.is_empty() {
+        eprintln!("没有选择任何功能");
+        return 2;
+    }
+    let port = args.pcap_over_ip.unwrap_or_default();
+    let params = collect_params(args);
+    let shards = args.shards.max(1) as u32;
+    pcapoip::run_server(
+        &runtime.config,
+        runtime.jobs.clone(),
+        port,
+        args.host.clone(),
+        checkboxes,
+        params,
+        shards,
+        || INTERRUPTED.load(Ordering::SeqCst),
+    )
+}
+
+fn main() {
+    let args = Args::parse();
+
+    if args.version {
+        println!("Fnet {VERSION}");
+        return;
+    }
+    if args.list_features {
+        list_features();
+        return;
+    }
+    if args.clean_cache {
+        std::process::exit(clean_cache());
+    }
+
+    let config = if let Some(path) = args.config.as_deref() {
+        let config = Config::new(Some(paths::expanduser(path)));
+        if !config.load_error.is_empty() {
+            eprintln!("{}", config.load_error);
+            std::process::exit(2);
+        }
+        Some(config)
+    } else {
+        None
+    };
+    let runtime = build(config);
+
+    if args.list_tools {
+        println!("{}", runtime.jobs.describe_environment());
+        return;
+    }
+    if args.doctor {
+        println!("{}", runtime.jobs.describe_environment());
+        println!("配置文件: {}", runtime.config.path.display());
+        println!(
+            "Rust: {} ({})",
+            env!("FNET_RUSTC_VERSION"),
+            std::env::consts::OS
+        );
+        for tool in ["tshark", "java", "hashcat"] {
+            let version = runtime
+                .toolbox
+                .path(tool)
+                .map(|path| tool_version(&path, 5))
+                .filter(|version| !version.is_empty())
+                .unwrap_or_else(|| "未找到".to_string());
+            println!("{tool} 版本: {version}");
+        }
+        let missing: Vec<&str> = TOOL_NAMES
+            .iter()
+            .filter(|(key, _)| runtime.toolbox.path(key).is_none())
+            .map(|(key, _)| *key)
+            .collect();
+        println!(
+            "缺失工具: {}",
+            if missing.is_empty() {
+                "无".to_string()
+            } else {
+                missing.join(", ")
+            }
+        );
+        return;
+    }
+
+    let code = if args.mcp {
+        run_mcp(&args, &runtime)
+    } else if args.pcap_over_ip.is_some() {
+        run_pcap_over_ip(&args, &runtime)
+    } else if args.cli {
+        run_headless(&args, &runtime)
+    } else if !args.resume.is_empty() {
+        run_resume(&args, &runtime)
+    } else if args.compare.is_some() {
+        run_compare(&args, &runtime)
+    } else {
+        serve(&args, &runtime)
+    };
+    std::process::exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_params_handles_booleans_and_bare_keys() {
+        let params = parse_params(&[
+            "key=value".into(),
+            "flag".into(),
+            "yes=true".into(),
+            "no=OFF".into(),
+            " spaced = x ".into(),
+            "=ignored".into(),
+        ]);
+        assert_eq!(params["key"], json!("value"));
+        assert_eq!(params["flag"], json!("1"));
+        assert_eq!(params["yes"], json!(true));
+        assert_eq!(params["no"], json!(false));
+        assert_eq!(params["spaced"], json!(" x "));
+        assert!(!params.contains_key(""));
+    }
+
+    #[test]
+    fn select_features_matches_python_rules() {
+        let registry = handler_registry();
+        let defaults = select_features("", false, "pcap", &registry).unwrap();
+        assert_eq!(defaults.len(), 2);
+        let log_defaults = select_features("", false, "log", &registry).unwrap();
+        assert_eq!(log_defaults.len(), 5);
+        let all = select_features("", true, "pcap", &registry).unwrap();
+        assert_eq!(all.len(), 57);
+        let picked =
+            select_features("checkBox_10,http.extract,webshell.decrypt", false, "pcap", &registry)
+                .unwrap();
+        assert_eq!(
+            picked,
+            vec!["checkBox_10", "checkBox_30", "webshell.decrypt"]
+        );
+        assert!(select_features("nope", false, "pcap", &registry).is_err());
+        assert!(select_features("nope.handler", false, "pcap", &registry).is_err());
+    }
+
+    #[test]
+    fn list_features_output_matches_python_shape() {
+        let mut lines = Vec::new();
+        lines.push(format!("{:<14} {:<10} {:<26} 标题", "复选框", "分类", "处理器"));
+        lines.push("-".repeat(96));
+        let mut by_category: HashMap<&str, Vec<&registry::Feature>> = HashMap::new();
+        for feature in FEATURES {
+            by_category.entry(feature.category).or_default().push(feature);
+        }
+        for category in CATEGORIES {
+            let Some(items) = by_category.get(category.key) else {
+                continue;
+            };
+            if items.is_empty() {
+                continue;
+            }
+            lines.push(format!("\n[{}]", category.name));
+            for feature in items {
+                let flag = if feature.default { "*" } else { " " };
+                lines.push(format!(
+                    "{}{:<13} {:<10} {:<26} {}",
+                    flag, feature.checkbox, feature.category, feature.handler, feature.title
+                ));
+                if !feature.needs.is_empty() {
+                    lines.push(format!("{:<14} 需要: {}", "", feature.needs.join(", ")));
+                }
+            }
+        }
+        lines.push("\n* = 默认勾选（抓包）；日志输入默认勾选 checkBox_61–checkBox_65".into());
+        let text = lines.join("\n");
+        let count = text.lines().count();
+        assert_eq!(count, 91, "line count mismatch:\n{text}");
+        assert!(text.contains("checkBox_10"));
+        assert!(text.contains("* = 默认勾选"));
+    }
+
+}
