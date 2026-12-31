@@ -1,0 +1,41 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/fnet-core",
+    "crates/fnet-features",
+    "crates/fnet-web",
+    "crates/fnet-cli",
+    "crates/fnet-bench",
+]
+
+[workspace.package]
+version = "2.21.3"
+edition = "2021"
+license = "Apache-2.0"
+authors = ["Fnet contributors"]
+
+[workspace.dependencies]
+axum = "0.8.9"
+base64 = "0.22.1"
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
+clap = { version = "4.6.10", features = ["derive"] }
+encoding_rs = "0.8.44"
+hex = "0.4.3"
+http-body-util = "0.1.5"
+parking_lot = "0.12.5"
+rand = "0.8.5"
+regex = "1.13.2"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.158", features = ["preserve_order"] }
+sha2 = "0.10.9"
+tempfile = "3.27.0"
+thiserror = "2.0.28"
+tokio = { version = "1.55.1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+tower = "0.5.3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+strip = "symbols"

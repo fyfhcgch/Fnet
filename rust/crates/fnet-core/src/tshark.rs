@@ -1,0 +1,2293 @@
+//! Bridge to the external command line tools Fnet drives.
+//!
+//! Mirrors ``fnet/tools/runner.py``: tool discovery, shell-free subprocess
+//! execution with timeout/cancellation, ``TShark`` field extraction with
+//! known-field validation, job-scoped memory LRU cache, optional disk TSV
+//! cache with TTL/size pruning, and the conservative display-filter protocol
+//! prefilter.
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use encoding_rs::GB18030;
+use parking_lot::Mutex;
+use regex::Regex;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use crate::config::Config;
+use crate::context::CancelToken;
+use crate::logger::LogSink;
+use crate::paths;
+
+pub const TRUNCATION_MARKER: &str = "…[已截断]";
+pub const DEFAULT_CACHE_MAX_MB: u64 = 512;
+pub const DEFAULT_CACHE_TTL_DAYS: u64 = 14;
+pub const DEFAULT_MEMORY_CACHE_MB: u64 = 32;
+pub const DEFAULT_MEMORY_CACHE_ENTRIES: usize = 256;
+pub const DEFAULT_PROTOCOL_CACHE_ENTRIES: usize = 16;
+const CACHE_PRUNE_INTERVAL: f64 = 300.0;
+
+const TOOL_NOISE_PREFIXES: &[&str] = &[
+    "Running as user ",
+    "tshark: ",
+    "wireshark: ",
+    "dumpcap: ",
+];
+
+// ---------------------------------------------------------------------------
+// Tool discovery
+// ---------------------------------------------------------------------------
+
+fn exe_name(name: &str) -> String {
+    if cfg!(target_os = "windows") && !name.to_lowercase().ends_with(".exe") {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    }
+}
+
+fn is_executable(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    if cfg!(target_os = "windows") {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn which(name: &str) -> Option<String> {
+    let exe = exe_name(name);
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        for candidate in [dir.join(&exe), dir.join(name)] {
+            if is_executable(&candidate) {
+                return Some(candidate.to_string_lossy().to_string());
+            }
+        }
+    }
+    None
+}
+
+fn tool_candidates(name: &str) -> Vec<PathBuf> {
+    let exe = exe_name(name);
+    let tools_dir = paths::tools_dir();
+    let project_root = paths::project_root();
+    let mut candidates = vec![
+        tools_dir.join(&exe),
+        tools_dir.join(name).join(&exe),
+        project_root.join("plugins").join(name).join(&exe),
+        project_root.join("plugins").join("Wireshark").join(&exe),
+    ];
+    if cfg!(target_os = "windows") {
+        candidates.push(PathBuf::from(r"C:\Program Files\Wireshark").join(&exe));
+        candidates.push(PathBuf::from(r"C:\Program Files (x86)\Wireshark").join(&exe));
+    } else if cfg!(target_os = "macos") {
+        for dir in [
+            "/Applications/Wireshark.app/Contents/MacOS",
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+        ] {
+            candidates.push(Path::new(dir).join(&exe));
+        }
+    } else {
+        for dir in [
+            "/usr/bin",
+            "/usr/local/bin",
+            "/usr/sbin",
+            "/usr/local/sbin",
+            "/snap/bin",
+            "/var/lib/flatpak/exports/bin",
+        ] {
+            candidates.push(Path::new(dir).join(&exe));
+        }
+    }
+    candidates
+}
+
+/// Resolve an external tool, preferring trustworthy locations.
+pub fn find_tool(name: &str, configured: &str) -> Option<String> {
+    if !configured.trim().is_empty() {
+        let candidate = paths::expanduser(configured.trim());
+        if is_executable(&candidate) {
+            return Some(candidate.to_string_lossy().to_string());
+        }
+    }
+    if let Some(found) = which(name) {
+        return Some(found);
+    }
+    for candidate in tool_candidates(name) {
+        if is_executable(&candidate) {
+            return Some(candidate.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
+pub fn tool_version(path: &str, timeout: u64) -> String {
+    for flag in ["--version", "-v", "-V"] {
+        let (code, out) = run(
+            &[path.to_string(), flag.to_string()],
+            timeout,
+            None,
+            None,
+            false,
+            None,
+        );
+        if code == 0 && !out.trim().is_empty() {
+            return out
+                .trim()
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+        }
+    }
+    String::new()
+}
+
+fn decode_bytes(data: &[u8]) -> String {
+    if data.is_empty() {
+        return String::new();
+    }
+    if let Ok(text) = std::str::from_utf8(data) {
+        return text.to_string();
+    }
+    let (decoded, _, had_errors) = GB18030.decode(data);
+    if !had_errors {
+        return decoded.into_owned();
+    }
+    data.iter().map(|&b| b as char).collect()
+}
+
+fn first_diagnostic(text: &str) -> String {
+    for line in text.lines() {
+        let stripped = line.trim();
+        if !stripped.is_empty() && !TOOL_NOISE_PREFIXES.iter().any(|p| stripped.starts_with(p)) {
+            return stripped.to_string();
+        }
+    }
+    String::new()
+}
+
+/// Cut ``value`` to at most ``limit`` UTF-8 bytes, keeping text intact.
+pub fn truncate_bytes(value: &str, limit: usize) -> String {
+    if limit == 0 {
+        return value.to_string();
+    }
+    let encoded = value.as_bytes();
+    if encoded.len() <= limit {
+        return value.to_string();
+    }
+    let mut clipped = &encoded[..limit];
+    loop {
+        match std::str::from_utf8(clipped) {
+            Ok(text) => return format!("{text}{TRUNCATION_MARKER}"),
+            Err(_) => {
+                if clipped.is_empty() {
+                    return TRUNCATION_MARKER.to_string();
+                }
+                clipped = &clipped[..clipped.len() - 1];
+            }
+        }
+    }
+}
+
+fn decode_field(value: &str) -> String {
+    if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
+        value[1..value.len() - 1].replace("\"\"", "\"")
+    } else {
+        value.to_string()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Subprocess execution
+// ---------------------------------------------------------------------------
+
+fn spawn_error(cmd: &[String], err: std::io::Error) -> (i32, String) {
+    if err.kind() == std::io::ErrorKind::NotFound {
+        (
+            127,
+            format!("找不到可执行文件: {}", cmd.first().map(String::as_str).unwrap_or("")),
+        )
+    } else {
+        (
+            126,
+            format!(
+                "无法执行 {}: {}",
+                cmd.first().map(String::as_str).unwrap_or(""),
+                err
+            ),
+        )
+    }
+}
+
+fn collect_reader(mut reader: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let mut chunk = [0u8; 65536];
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => buffer.extend_from_slice(&chunk[..n]),
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        let _ = tx.send(buffer);
+    });
+    rx
+}
+
+fn write_stdin(mut stdin: impl Write + Send + 'static, data: Vec<u8>) {
+    std::thread::spawn(move || {
+        let _ = stdin.write_all(&data);
+        let _ = stdin.flush();
+    });
+}
+
+/// Run ``cmd`` and return ``(returncode, combined output)``.
+///
+/// ``stderr`` is merged into the returned text (stdout first, then stderr)
+/// so callers can show the tail of a failure.  ``timeout <= 0`` disables the
+/// watchdog; the child is always killed on timeout/cancel.
+pub fn run(
+    cmd: &[String],
+    timeout: u64,
+    stdin: Option<&[u8]>,
+    cancel: Option<&CancelToken>,
+    echo: bool,
+    env: Option<&HashMap<String, String>>,
+) -> (i32, String) {
+    if cmd.is_empty() {
+        return (127, "找不到可执行文件: ".to_string());
+    }
+    if echo {
+        eprintln!("执行: {}", cmd.join(" "));
+    }
+    let mut command = Command::new(&cmd[0]);
+    command.args(&cmd[1..]);
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    command.stdin(if stdin.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
+    if let Some(env) = env {
+        for (key, value) in env {
+            command.env(key, value);
+        }
+    }
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(err) => return spawn_error(cmd, err),
+    };
+    if let Some(data) = stdin {
+        if let Some(handle) = child.stdin.take() {
+            write_stdin(handle, data.to_vec());
+        }
+    }
+    let stdout_rx = collect_reader(child.stdout.take().unwrap());
+    let stderr_rx = collect_reader(child.stderr.take().unwrap());
+    let started = Instant::now();
+    let mut timed_out = false;
+    let mut cancelled = false;
+    let status = loop {
+        if let Some(token) = cancel {
+            if token.is_set() {
+                cancelled = true;
+                let _ = child.kill();
+                break child.wait().ok();
+            }
+        }
+        if timeout > 0 && started.elapsed() >= Duration::from_secs(timeout) {
+            timed_out = true;
+            let _ = child.kill();
+            break child.wait().ok();
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => std::thread::sleep(Duration::from_millis(15)),
+            Err(_) => break None,
+        }
+    };
+    let stdout = stdout_rx
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap_or_default();
+    let stderr = stderr_rx
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap_or_default();
+    let mut out = stdout;
+    out.extend_from_slice(&stderr);
+    let text = decode_bytes(&out);
+    if cancelled {
+        return (130, format!("{text}\n[已取消]"));
+    }
+    if timed_out {
+        return (124, format!("{text}\n[命令执行超时]"));
+    }
+    match status {
+        Some(status) => (status.code().unwrap_or(1), text),
+        None => (1, text),
+    }
+}
+
+struct LineRunResult {
+    code: i32,
+    stderr: String,
+    timed_out: bool,
+    cancelled: bool,
+}
+
+/// Stream stdout lines from a child process, calling ``on_line`` for each.
+fn run_stdout_lines(
+    cmd: &[String],
+    timeout: u64,
+    cancel: Option<&CancelToken>,
+    mut on_line: impl FnMut(&str),
+) -> LineRunResult {
+    if cmd.is_empty() {
+        return LineRunResult {
+            code: 127,
+            stderr: "找不到可执行文件: ".into(),
+            timed_out: false,
+            cancelled: false,
+        };
+    }
+    let mut command = Command::new(&cmd[0]);
+    command.args(&cmd[1..]);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            let (code, text) = spawn_error(cmd, err);
+            return LineRunResult {
+                code,
+                stderr: text,
+                timed_out: false,
+                cancelled: false,
+            };
+        }
+    };
+    let stdout = child.stdout.take().unwrap();
+    let stderr_rx = collect_reader(child.stderr.take().unwrap());
+    let (line_tx, line_rx) = mpsc::sync_channel::<Option<String>>(1024);
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut buffer = Vec::new();
+        loop {
+            buffer.clear();
+            match reader.read_until(b'\n', &mut buffer) {
+                Ok(0) => break,
+                Ok(_) => {
+                    while matches!(buffer.last(), Some(b'\n') | Some(b'\r')) {
+                        buffer.pop();
+                    }
+                    let line = String::from_utf8_lossy(&buffer).to_string();
+                    if line_tx.send(Some(line)).is_err() {
+                        return;
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        let _ = line_tx.send(None);
+    });
+    let started = Instant::now();
+    let mut timed_out = false;
+    let mut cancelled = false;
+    let mut stdout_done = false;
+    let mut status: Option<std::process::ExitStatus> = None;
+    loop {
+        if let Some(token) = cancel {
+            if token.is_set() {
+                cancelled = true;
+                let _ = child.kill();
+                status = child.wait().ok();
+                break;
+            }
+        }
+        if timeout > 0 && started.elapsed() >= Duration::from_secs(timeout) {
+            timed_out = true;
+            let _ = child.kill();
+            status = child.wait().ok();
+            break;
+        }
+        if !stdout_done {
+            match line_rx.recv_timeout(Duration::from_millis(20)) {
+                Ok(Some(line)) => on_line(&line),
+                Ok(None) | Err(mpsc::RecvTimeoutError::Disconnected) => stdout_done = true,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        } else {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if status.is_none() {
+            match child.try_wait() {
+                Ok(Some(exit)) => status = Some(exit),
+                Ok(None) => {}
+                Err(_) => status = None,
+            }
+        }
+        if stdout_done && status.is_some() {
+            break;
+        }
+        if stdout_done && status.is_none() {
+            // Child still running after closing stdout; wait for exit unless
+            // it has already been reaped above.
+            match child.try_wait() {
+                Ok(Some(exit)) => {
+                    status = Some(exit);
+                    break;
+                }
+                Ok(None) => {}
+                Err(_) => break,
+            }
+        }
+    }
+    let stderr = decode_bytes(
+        &stderr_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap_or_default(),
+    );
+    let code = match status {
+        Some(status) => status.code().unwrap_or(1),
+        None => 1,
+    };
+    LineRunResult {
+        code,
+        stderr,
+        timed_out,
+        cancelled,
+    }
+}
+
+/// Count frames using capinfos, then tshark ``io,stat``, then the native reader.
+pub fn count_frames(pcap: &str, tshark_path: &str, timeout: u64) -> u64 {
+    if let Some(capinfos) = which("capinfos") {
+        let (code, out) = run(
+            &[
+                capinfos,
+                "-c".into(),
+                "-M".into(),
+                pcap.to_string(),
+            ],
+            timeout,
+            None,
+            None,
+            false,
+            None,
+        );
+        if code == 0 {
+            if let Some(caps) = Regex::new(r"Number of packets:\s*(\d+)")
+                .unwrap()
+                .captures(&out)
+            {
+                if let Ok(value) = caps[1].parse::<u64>() {
+                    return value;
+                }
+            }
+        }
+    }
+    if !tshark_path.is_empty() {
+        let (code, out) = run(
+            &[
+                tshark_path.to_string(),
+                "-r".into(),
+                pcap.to_string(),
+                "-q".into(),
+                "-z".into(),
+                "io,stat,0".into(),
+            ],
+            timeout,
+            None,
+            None,
+            false,
+            None,
+        );
+        if code == 0 {
+            let re = Regex::new(r"\|\s*[\d.]+ <>\s*[\d.]+\s*\|\s*(\d+)\s*\|").unwrap();
+            let matches: Vec<&str> = re
+                .captures_iter(&out)
+                .filter_map(|caps| caps.get(1).map(|m| m.as_str()))
+                .collect();
+            if let Some(last) = matches.last() {
+                if let Ok(value) = last.parse::<u64>() {
+                    return value;
+                }
+            }
+        }
+    }
+    crate::pcap::count_packets(pcap)
+}
+
+// ---------------------------------------------------------------------------
+// Cache pruning
+// ---------------------------------------------------------------------------
+
+fn mtime_secs(meta: &fs::Metadata) -> f64 {
+    meta.modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+/// Evict old/oversized ``.tsv`` files from ``directory``.
+pub fn prune_cache(
+    directory: &Path,
+    max_bytes: u64,
+    ttl_seconds: f64,
+    now: Option<f64>,
+) -> (usize, u64) {
+    let reference = now.unwrap_or_else(|| {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0)
+    });
+    let mut removed = 0usize;
+    let mut freed = 0u64;
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(_) => return (0, 0),
+    };
+    let mut kept: Vec<(f64, u64, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() || path.extension().map(|e| e != "tsv").unwrap_or(true) {
+            continue;
+        }
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        let mtime = mtime_secs(&meta);
+        if ttl_seconds > 0.0 && reference - mtime > ttl_seconds {
+            if fs::remove_file(&path).is_ok() {
+                removed += 1;
+                freed += meta.len();
+            }
+            continue;
+        }
+        kept.push((mtime, meta.len(), path));
+    }
+    if max_bytes > 0 {
+        let mut total: u64 = kept.iter().map(|(_, size, _)| *size).sum();
+        if total > max_bytes {
+            kept.sort_by(|a, b| {
+                a.0.partial_cmp(&b.0)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then(a.1.cmp(&b.1))
+                    .then(a.2.cmp(&b.2))
+            });
+            for (_, size, path) in kept {
+                if total <= max_bytes {
+                    break;
+                }
+                if fs::remove_file(&path).is_ok() {
+                    removed += 1;
+                    freed += size;
+                    total = total.saturating_sub(size);
+                }
+            }
+        }
+    }
+    (removed, freed)
+}
+
+fn schedule_cache_maintenance(directory: &Path, max_bytes: u64, ttl_seconds: f64) {
+    static LAST_PRUNE: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    let table = LAST_PRUNE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = directory.to_string_lossy().to_string();
+    let now = Instant::now();
+    {
+        let mut map = table.lock();
+        if let Some(last) = map.get(&key) {
+            if now.duration_since(*last).as_secs_f64() < CACHE_PRUNE_INTERVAL {
+                return;
+            }
+        }
+        map.insert(key, now);
+    }
+    let _ = prune_cache(directory, max_bytes, ttl_seconds, None);
+}
+
+// ---------------------------------------------------------------------------
+// Memory cache
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct CachedRows {
+    pub rows: Vec<Vec<String>>,
+    pub truncated: usize,
+    pub capped: bool,
+    pub size: usize,
+}
+
+fn estimate_rows_bytes(rows: &[Vec<String>]) -> usize {
+    let mut total = 64usize;
+    for row in rows {
+        total += 56;
+        for value in row {
+            total += 49 + value.len();
+        }
+    }
+    total
+}
+
+struct MemCacheInner {
+    max_bytes: usize,
+    max_entries: usize,
+    protocol_entries: usize,
+    rows: Vec<(String, CachedRows, u64)>,
+    protocols: Vec<(String, Option<HashSet<String>>, u64)>,
+    tick: u64,
+    bytes: usize,
+    hits: u64,
+    misses: u64,
+    evictions: u64,
+    skipped: u64,
+}
+
+/// Thread-safe, byte/entry bounded LRU for one job's tshark results.
+pub struct TSharkMemoryCache {
+    inner: Mutex<MemCacheInner>,
+}
+
+impl TSharkMemoryCache {
+    pub fn new(max_bytes: usize, max_entries: usize) -> Self {
+        Self::with_protocol_entries(max_bytes, max_entries, DEFAULT_PROTOCOL_CACHE_ENTRIES)
+    }
+
+    pub fn with_protocol_entries(
+        max_bytes: usize,
+        max_entries: usize,
+        protocol_entries: usize,
+    ) -> Self {
+        TSharkMemoryCache {
+            inner: Mutex::new(MemCacheInner {
+                max_bytes,
+                max_entries,
+                protocol_entries,
+                rows: Vec::new(),
+                protocols: Vec::new(),
+                tick: 0,
+                bytes: 0,
+                hits: 0,
+                misses: 0,
+                evictions: 0,
+                skipped: 0,
+            }),
+        }
+    }
+
+    pub fn get(&self, key: &str) -> Option<CachedRows> {
+        let mut inner = self.inner.lock();
+        inner.tick += 1;
+        let tick = inner.tick;
+        let mut found = None;
+        if let Some((_, entry, last)) = inner.rows.iter_mut().find(|(k, _, _)| k == key) {
+            *last = tick;
+            found = Some(entry.clone());
+        }
+        if found.is_some() {
+            inner.hits += 1;
+        } else {
+            inner.misses += 1;
+        }
+        found
+    }
+
+    pub fn put(&self, key: &str, rows: &[Vec<String>], truncated: usize, capped: bool) -> bool {
+        let size = estimate_rows_bytes(rows);
+        let mut inner = self.inner.lock();
+        if inner.max_bytes == 0 || inner.max_entries == 0 {
+            inner.skipped += 1;
+            return false;
+        }
+        if size > inner.max_bytes {
+            inner.skipped += 1;
+            return false;
+        }
+        inner.tick += 1;
+        let tick = inner.tick;
+        if let Some(pos) = inner.rows.iter().position(|(k, _, _)| k == key) {
+            let (_, old, _) = inner.rows.remove(pos);
+            inner.bytes = inner.bytes.saturating_sub(old.size);
+        }
+        inner.rows.push((
+            key.to_string(),
+            CachedRows {
+                rows: rows.to_vec(),
+                truncated,
+                capped,
+                size,
+            },
+            tick,
+        ));
+        inner.bytes += size;
+        while !inner.rows.is_empty()
+            && (inner.bytes > inner.max_bytes || inner.rows.len() > inner.max_entries)
+        {
+            let pos = inner
+                .rows
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, (_, _, last))| *last)
+                .map(|(index, _)| index)
+                .unwrap_or(0);
+            let (_, evicted, _) = inner.rows.remove(pos);
+            inner.bytes = inner.bytes.saturating_sub(evicted.size);
+            inner.evictions += 1;
+        }
+        true
+    }
+
+    /// Returns ``Some(value)`` when the key is cached (``value`` may be None).
+    pub fn get_protocols(&self, key: &str) -> Option<Option<HashSet<String>>> {
+        let mut inner = self.inner.lock();
+        inner.tick += 1;
+        let tick = inner.tick;
+        if let Some((_, value, last)) = inner.protocols.iter_mut().find(|(k, _, _)| k == key) {
+            *last = tick;
+            Some(value.clone())
+        } else {
+            None
+        }
+    }
+
+    pub fn put_protocols(&self, key: &str, value: Option<HashSet<String>>) {
+        let mut inner = self.inner.lock();
+        if inner.protocol_entries == 0 {
+            return;
+        }
+        inner.tick += 1;
+        let tick = inner.tick;
+        inner.protocols.retain(|(k, _, _)| k != key);
+        inner.protocols.push((key.to_string(), value, tick));
+        while inner.protocols.len() > inner.protocol_entries {
+            let pos = inner
+                .protocols
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, (_, _, last))| *last)
+                .map(|(index, _)| index)
+                .unwrap_or(0);
+            inner.protocols.remove(pos);
+        }
+    }
+
+    pub fn clear(&self) {
+        let mut inner = self.inner.lock();
+        inner.rows.clear();
+        inner.protocols.clear();
+        inner.bytes = 0;
+    }
+
+    pub fn stats(&self) -> Value {
+        let inner = self.inner.lock();
+        json!({
+            "entries": inner.rows.len(),
+            "bytes": inner.bytes,
+            "max_bytes": inner.max_bytes,
+            "max_entries": inner.max_entries,
+            "hits": inner.hits,
+            "misses": inner.misses,
+            "evictions": inner.evictions,
+            "skipped": inner.skipped,
+            "protocols": inner.protocols.len(),
+        })
+    }
+}
+
+impl Default for TSharkMemoryCache {
+    fn default() -> Self {
+        Self::new(
+            (DEFAULT_MEMORY_CACHE_MB as usize) * 1024 * 1024,
+            DEFAULT_MEMORY_CACHE_ENTRIES,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Protocol prefilter
+// ---------------------------------------------------------------------------
+
+const ALWAYS_FIELD_PREFIXES: &[&str] = &["frame", "_ws"];
+
+fn protocol_field_aliases(prefix: &str) -> Vec<&'static str> {
+    match prefix {
+        "usbhid" => vec!["usb", "usbhid"],
+        "usbms" => vec!["usb", "usbms", "scsi"],
+        "mbtcp" => vec!["mbtcp", "modbus"],
+        "icmp" => vec!["icmp"],
+        "tls" => vec!["tls", "quic", "dtls"],
+        "http" => vec!["http", "http2", "http3", "websocket"],
+        "http3" => vec!["http3", "quic"],
+        "dns" => vec!["dns", "mdns"],
+        "gtp" => vec!["gtp", "gtpv2", "gtpprime", "gtp_ext_hdr"],
+        "iec60870_asdu" => vec!["iec60870_asdu", "iec60870_104", "iec60870_101"],
+        "iec60870_104" => vec!["iec60870_104", "iec60870_asdu"],
+        _ => Vec::new(),
+    }
+}
+
+fn export_protocol_aliases(protocol: &str) -> Vec<&'static str> {
+    match protocol.to_lowercase().as_str() {
+        "http" => vec!["http", "http2", "http3"],
+        "smb" => vec!["smb", "smb2"],
+        "ftp" => vec!["ftp", "ftp-data"],
+        "imf" => vec!["imf", "smtp", "imap", "pop"],
+        "tftp" => vec!["tftp"],
+        "dicom" => vec!["dicom"],
+        _ => Vec::new(),
+    }
+}
+
+const KNOWN_PROTOCOL_TOKENS: &[&str] = &[
+    "http", "http2", "http3", "websocket", "quic", "tls", "dns", "mdns", "icmp", "icmpv6",
+    "arp", "ip", "ipv6", "tcp", "udp", "telnet", "ftp", "ftp-data", "smtp", "imap", "pop",
+    "mysql", "gtp", "gtpv2", "gtpprime", "gtp_ext_hdr", "kerberos", "ntlmssp", "smb", "smb2",
+    "nbss", "ldap", "modbus", "mbtcp", "mbudp", "mbrtu", "mqtt", "mqttsn", "s7comm", "omron",
+    "goose", "r-goose", "mms", "iec60870_asdu", "iec60870_104", "iec60870_101", "usb", "usbhid",
+    "usbms", "bthci_cmd", "bthci_acl", "bthci_evt", "btatt", "btl2cap", "bluetooth", "eapol",
+    "wlan", "wlan_radio", "radiotap", "scsi", "resp", "pgsql", "mongo", "ssh", "data",
+    "data-text-lines", "x509sat", "x509ce", "tpkt", "cotp", "t125", "rdp",
+];
+
+fn protocol_label_single(name: &str) -> String {
+    let label = match name.to_lowercase().as_str() {
+        "http" => "HTTP",
+        "http2" => "HTTP/2",
+        "http3" => "HTTP/3",
+        "websocket" => "WebSocket",
+        "quic" => "QUIC",
+        "tls" => "TLS",
+        "dns" => "DNS",
+        "mdns" => "mDNS",
+        "icmp" => "ICMP",
+        "icmpv6" => "ICMPv6",
+        "arp" => "ARP",
+        "ip" => "IP",
+        "ipv6" => "IPv6",
+        "tcp" => "TCP",
+        "udp" => "UDP",
+        "telnet" => "Telnet",
+        "ftp" => "FTP",
+        "ftp-data" => "FTP-DATA",
+        "smtp" => "SMTP",
+        "imap" => "IMAP",
+        "pop" => "POP3",
+        "mysql" => "MySQL",
+        "gtp" => "GTP",
+        "gtpv2" => "GTPv2",
+        "gtpprime" => "GTP'",
+        "gtp_ext_hdr" => "GTP",
+        "kerberos" => "Kerberos",
+        "ntlmssp" => "NTLMSSP",
+        "smb" => "SMB",
+        "smb2" => "SMB2",
+        "nbss" => "NBSS",
+        "ldap" => "LDAP",
+        "modbus" => "Modbus",
+        "mbtcp" => "Modbus/TCP",
+        "mbudp" => "Modbus/UDP",
+        "mbrtu" => "Modbus RTU",
+        "mqtt" => "MQTT",
+        "mqttsn" => "MQTT-SN",
+        "s7comm" => "S7comm",
+        "omron" => "OMRON FINS",
+        "goose" => "GOOSE",
+        "r-goose" => "R-GOOSE",
+        "mms" => "MMS",
+        "iec60870_asdu" => "IEC 60870-5-104",
+        "iec60870_104" => "IEC 60870-5-104",
+        "iec60870_101" => "IEC 60870-5-101",
+        "usb" => "USB",
+        "usbhid" => "USB HID",
+        "usbms" => "USB Mass Storage",
+        "bthci_cmd" => "Bluetooth HCI",
+        "bthci_acl" => "Bluetooth HCI",
+        "bthci_evt" => "Bluetooth HCI",
+        "btatt" => "Bluetooth ATT",
+        "btl2cap" => "Bluetooth L2CAP",
+        "bluetooth" => "Bluetooth",
+        "eapol" => "EAPOL",
+        "wlan" => "WLAN",
+        "scsi" => "SCSI",
+        "resp" => "RESP",
+        "pgsql" => "PostgreSQL",
+        "mongo" => "MongoDB",
+        "ssh" => "SSH",
+        "data" => "原始数据",
+        _ => return name.to_string(),
+    };
+    label.to_string()
+}
+
+/// Human readable Chinese/technical label for missing protocol names.
+pub fn protocol_label(names: &[String]) -> String {
+    let mut labels: Vec<String> = Vec::new();
+    for name in names {
+        let label = protocol_label_single(name);
+        if !label.is_empty() && !labels.contains(&label) {
+            labels.push(label);
+        }
+    }
+    if labels.is_empty() {
+        "所需".to_string()
+    } else {
+        labels.join("/")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Token {
+    Str,
+    Op(String),
+    Num(String),
+    Ident(String),
+}
+
+fn tokenize_filter(text: &str) -> Option<Vec<Token>> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut tokens = Vec::new();
+    let mut index = 0usize;
+    let length = chars.len();
+    while index < length {
+        let ch = chars[index];
+        if ch.is_whitespace() {
+            index += 1;
+            continue;
+        }
+        if ch == '\'' || ch == '"' {
+            let quote = ch;
+            index += 1;
+            let mut closed = false;
+            while index < length {
+                if chars[index] == '\\' {
+                    index += 2;
+                    continue;
+                }
+                if chars[index] == quote {
+                    index += 1;
+                    closed = true;
+                    break;
+                }
+                index += 1;
+            }
+            if !closed {
+                return None;
+            }
+            tokens.push(Token::Str);
+            continue;
+        }
+        if index + 1 < length {
+            let pair: String = chars[index..index + 2].iter().collect();
+            if ["&&", "||", "==", "!=", ">=", "<=", "~="].contains(&pair.as_str()) {
+                tokens.push(Token::Op(pair));
+                index += 2;
+                continue;
+            }
+        }
+        if "()[]<>!~,:+-*/%&|^?{}".contains(ch) {
+            tokens.push(Token::Op(ch.to_string()));
+            index += 1;
+            continue;
+        }
+        if ch.is_ascii_digit() {
+            let mut end = index + 1;
+            while end < length
+                && (chars[end].is_alphanumeric() || matches!(chars[end], '.' | '_'))
+            {
+                end += 1;
+            }
+            tokens.push(Token::Num(chars[index..end].iter().collect()));
+            index = end;
+            continue;
+        }
+        if ch.is_alphabetic() || ch == '_' {
+            let mut end = index + 1;
+            while end < length
+                && (chars[end].is_alphanumeric() || matches!(chars[end], '_' | '.' | '-'))
+            {
+                end += 1;
+            }
+            tokens.push(Token::Ident(chars[index..end].iter().collect()));
+            index = end;
+            continue;
+        }
+        return None;
+    }
+    Some(tokens)
+}
+
+const FILTER_WORD_OPS: &[&str] = &[
+    "and", "or", "not", "contains", "matches", "eq", "ne", "gt", "ge", "lt", "le", "in",
+    "bitwise_and", "bitwise_or", "bitwise_xor", "shl", "shr",
+];
+const FILTER_CMP_OPS: &[&str] = &[
+    "contains", "matches", "eq", "ne", "gt", "ge", "lt", "le", "in", "bitwise_and",
+    "bitwise_or", "bitwise_xor", "shl", "shr",
+];
+
+#[derive(Debug, Clone)]
+enum Node {
+    Proto {
+        name: String,
+        aliases: Vec<String>,
+    },
+    And(Box<Node>, Box<Node>),
+    Or(Box<Node>, Box<Node>),
+    Not,
+    Cmp(Box<Node>, Box<Node>),
+    Unknown,
+}
+
+struct FilterParser {
+    tokens: Vec<Token>,
+    pos: usize,
+}
+
+impl FilterParser {
+    fn peek(&self) -> Option<&Token> {
+        self.tokens.get(self.pos)
+    }
+
+    fn take(&mut self) -> Option<Token> {
+        let token = self.tokens.get(self.pos).cloned();
+        if token.is_some() {
+            self.pos += 1;
+        }
+        token
+    }
+
+    fn peek_is(&self, expected: &Token) -> bool {
+        self.peek() == Some(expected)
+    }
+
+    fn peek_word(&self) -> String {
+        match self.peek() {
+            Some(Token::Ident(value)) => value.to_lowercase(),
+            _ => String::new(),
+        }
+    }
+
+    fn parse(&mut self) -> Node {
+        let node = self.parse_or();
+        if self.pos != self.tokens.len() {
+            return Node::Unknown;
+        }
+        node
+    }
+
+    fn parse_or(&mut self) -> Node {
+        let mut node = self.parse_and();
+        loop {
+            let is_or = self.peek_is(&Token::Op("||".into())) || self.peek_word() == "or";
+            if !is_or {
+                break;
+            }
+            self.take();
+            let right = self.parse_and();
+            node = Node::Or(Box::new(node), Box::new(right));
+        }
+        node
+    }
+
+    fn parse_and(&mut self) -> Node {
+        let mut node = self.parse_unary();
+        loop {
+            let is_and = self.peek_is(&Token::Op("&&".into())) || self.peek_word() == "and";
+            if !is_and {
+                break;
+            }
+            self.take();
+            let right = self.parse_unary();
+            node = Node::And(Box::new(node), Box::new(right));
+        }
+        node
+    }
+
+    fn parse_unary(&mut self) -> Node {
+        if self.peek_is(&Token::Op("!".into())) || self.peek_word() == "not" {
+            self.take();
+            let _ = self.parse_unary();
+            return Node::Not;
+        }
+        self.parse_primary()
+    }
+
+    fn parse_primary(&mut self) -> Node {
+        let left = self.parse_atom();
+        let Some(token) = self.peek().cloned() else {
+            return left;
+        };
+        match &token {
+            Token::Op(value)
+                if ["==", "!=", ">=", "<=", ">", "<", "~=", "~"].contains(&value.as_str()) =>
+            {
+                self.take();
+                let right = self.parse_atom();
+                return Node::Cmp(Box::new(left), Box::new(right));
+            }
+            Token::Ident(value) if FILTER_CMP_OPS.contains(&value.to_lowercase().as_str()) => {
+                self.take();
+                let right = self.parse_atom();
+                return Node::Cmp(Box::new(left), Box::new(right));
+            }
+            _ => {}
+        }
+        left
+    }
+
+    fn classify_ident(name: &str) -> Node {
+        if let Some((prefix, _)) = name.split_once('.') {
+            let prefix = prefix.to_lowercase();
+            if ALWAYS_FIELD_PREFIXES.contains(&prefix.as_str()) {
+                return Node::Unknown;
+            }
+            let aliases = protocol_field_aliases(&prefix);
+            let aliases = if aliases.is_empty() {
+                vec![prefix.clone()]
+            } else {
+                aliases.into_iter().map(str::to_string).collect()
+            };
+            return Node::Proto { name: prefix, aliases };
+        }
+        let lowered = name.to_lowercase();
+        if KNOWN_PROTOCOL_TOKENS.contains(&lowered.as_str()) {
+            return Node::Proto {
+                name: lowered.clone(),
+                aliases: vec![lowered],
+            };
+        }
+        Node::Unknown
+    }
+
+    fn parse_atom(&mut self) -> Node {
+        let Some(token) = self.peek().cloned() else {
+            return Node::Unknown;
+        };
+        match token {
+            Token::Op(ref value) if value == "(" => {
+                self.take();
+                let node = self.parse_or();
+                if !self.peek_is(&Token::Op(")".into())) {
+                    return Node::Unknown;
+                }
+                self.take();
+                node
+            }
+            Token::Op(ref value) if value == "!" => {
+                self.take();
+                let _ = self.parse_unary();
+                Node::Not
+            }
+            Token::Str | Token::Num(_) => {
+                self.take();
+                Node::Unknown
+            }
+            Token::Ident(value) => {
+                self.take();
+                let lowered = value.to_lowercase();
+                if lowered == "true" || lowered == "false" {
+                    return Node::Unknown;
+                }
+                if FILTER_WORD_OPS.contains(&lowered.as_str()) {
+                    return Node::Unknown;
+                }
+                if self.peek_is(&Token::Op("(".into())) {
+                    let mut depth = 0i32;
+                    while self.peek().is_some() {
+                        let inner = self.take();
+                        match inner {
+                            Some(Token::Op(ref op)) if op == "(" => depth += 1,
+                            Some(Token::Op(ref op)) if op == ")" => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    return Node::Unknown;
+                }
+                if self.peek_is(&Token::Op("[".into())) {
+                    while self.peek().is_some() {
+                        if self.take() == Some(Token::Op("]".into())) {
+                            break;
+                        }
+                    }
+                }
+                Self::classify_ident(&value)
+            }
+            _ => Node::Unknown,
+        }
+    }
+}
+
+fn parse_display_filter(text: &str) -> Option<Node> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    let tokens = tokenize_filter(text)?;
+    if tokens.is_empty() {
+        return None;
+    }
+    Some(FilterParser { tokens, pos: 0 }.parse())
+}
+
+fn formula_protocols(node: &Node, out: &mut HashSet<String>) {
+    match node {
+        Node::Proto { name, .. } => {
+            out.insert(name.clone());
+        }
+        Node::And(a, b) | Node::Or(a, b) | Node::Cmp(a, b) => {
+            formula_protocols(a, out);
+            formula_protocols(b, out);
+        }
+        _ => {}
+    }
+}
+
+fn filter_definitely_false(node: &Node, present: &HashSet<String>) -> bool {
+    match node {
+        Node::Proto { aliases, .. } => !aliases.iter().any(|name| present.contains(name)),
+        Node::Unknown | Node::Not => false,
+        Node::And(a, b) => {
+            filter_definitely_false(a, present) || filter_definitely_false(b, present)
+        }
+        Node::Or(a, b) => {
+            filter_definitely_false(a, present) && filter_definitely_false(b, present)
+        }
+        Node::Cmp(a, b) => {
+            filter_definitely_false(a, present) || filter_definitely_false(b, present)
+        }
+    }
+}
+
+fn filter_missing_protocols(node: &Node, present: &HashSet<String>, out: &mut Vec<String>) {
+    match node {
+        Node::Proto { name, aliases } => {
+            if !aliases.iter().any(|alias| present.contains(alias)) && !out.contains(name) {
+                out.push(name.clone());
+            }
+        }
+        Node::And(a, b) | Node::Or(a, b) | Node::Cmp(a, b) => {
+            filter_missing_protocols(a, present, out);
+            filter_missing_protocols(b, present, out);
+        }
+        _ => {}
+    }
+}
+
+fn parse_protocol_hierarchy(text: &str) -> Option<HashSet<String>> {
+    let re = Regex::new(r"^\s*([A-Za-z0-9_.\-]+)\s+frames:\s*\d+").unwrap();
+    let mut protocols = HashSet::new();
+    for line in text.lines() {
+        if let Some(caps) = re.captures(line) {
+            protocols.insert(caps[1].to_string());
+        }
+    }
+    if protocols.is_empty() {
+        None
+    } else {
+        Some(protocols)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// TShark
+// ---------------------------------------------------------------------------
+
+static FIELD_CACHE: OnceLock<Mutex<HashMap<String, HashSet<String>>>> = OnceLock::new();
+static VERSION_CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+
+fn field_cache() -> &'static Mutex<HashMap<String, HashSet<String>>> {
+    FIELD_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cached_version(path: &str) -> String {
+    let table = VERSION_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(version) = table.lock().get(path) {
+        return version.clone();
+    }
+    let version = tool_version(path, 10);
+    table.lock().insert(path.to_string(), version.clone());
+    version
+}
+
+fn sha256_hex(text: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(text.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+#[derive(Clone)]
+pub struct TShark {
+    pub path: String,
+    pub cache: bool,
+    pub retries: i64,
+    pub timeout: u64,
+    pub max_field_bytes: usize,
+    pub max_rows: usize,
+    pub cache_max_bytes: u64,
+    pub cache_ttl_seconds: f64,
+    pub memory_cache: Arc<TSharkMemoryCache>,
+    pub protocol_prefilter: bool,
+    pub log_sink: Option<Arc<dyn LogSink>>,
+}
+
+impl TShark {
+    pub fn new(path: impl Into<String>) -> Self {
+        TShark {
+            path: path.into(),
+            cache: true,
+            retries: 1,
+            timeout: 600,
+            max_field_bytes: 262_144,
+            max_rows: 2_000_000,
+            cache_max_bytes: DEFAULT_CACHE_MAX_MB * 1024 * 1024,
+            cache_ttl_seconds: (DEFAULT_CACHE_TTL_DAYS * 86_400) as f64,
+            memory_cache: Arc::new(TSharkMemoryCache::default()),
+            protocol_prefilter: true,
+            log_sink: None,
+        }
+    }
+
+    pub fn with_memory_cache(mut self, cache: Arc<TSharkMemoryCache>) -> Self {
+        self.memory_cache = cache;
+        self
+    }
+
+    pub fn with_log_sink(mut self, sink: Arc<dyn LogSink>) -> Self {
+        self.log_sink = Some(sink);
+        self
+    }
+
+    fn log_debug(&self, text: &str) {
+        if let Some(sink) = &self.log_sink {
+            sink.debug(text);
+        }
+    }
+
+    fn log_info(&self, text: &str) {
+        if let Some(sink) = &self.log_sink {
+            sink.info(text);
+        }
+    }
+
+    fn log_warn(&self, text: &str) {
+        if let Some(sink) = &self.log_sink {
+            sink.warn(text);
+        }
+    }
+
+    fn log_error(&self, text: &str) {
+        if let Some(sink) = &self.log_sink {
+            sink.error(text);
+        }
+    }
+
+    fn file_identity(pcap: &str) -> (String, u64, u128) {
+        match fs::metadata(pcap) {
+            Ok(meta) => {
+                let mtime = meta
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                (pcap.to_string(), meta.len(), mtime)
+            }
+            Err(_) => (pcap.to_string(), 0, 0),
+        }
+    }
+
+    pub fn protocols(
+        &self,
+        pcap: &str,
+        cancel: Option<&CancelToken>,
+    ) -> Option<HashSet<String>> {
+        let path = Path::new(pcap);
+        if fs::metadata(path).is_err() {
+            return None;
+        }
+        if !path.is_file() {
+            return None;
+        }
+        if cancel.map(|token| token.is_set()).unwrap_or(false) {
+            return None;
+        }
+        let identity = Self::file_identity(pcap);
+        let key = format!("{}\n{}\n{}", identity.0, identity.1, identity.2);
+        if let Some(value) = self.memory_cache.get_protocols(&key) {
+            return value;
+        }
+        let (code, out) = self.run_tshark(
+            &[
+                self.path.clone(),
+                "-r".into(),
+                pcap.to_string(),
+                "-q".into(),
+                "-z".into(),
+                "io,phs".into(),
+            ],
+            cancel,
+        );
+        if cancel.map(|token| token.is_set()).unwrap_or(false) {
+            return None;
+        }
+        let value = if code == 0 {
+            parse_protocol_hierarchy(&out)
+        } else {
+            None
+        };
+        self.memory_cache.put_protocols(&key, value.clone());
+        value
+    }
+
+    pub fn filter_missing_protocols(
+        &self,
+        pcap: &str,
+        display_filter: &str,
+        cancel: Option<&CancelToken>,
+    ) -> Option<Vec<String>> {
+        if !self.protocol_prefilter || display_filter.is_empty() {
+            return None;
+        }
+        let formula = parse_display_filter(display_filter)?;
+        let mut needed = HashSet::new();
+        formula_protocols(&formula, &mut needed);
+        if needed.is_empty() {
+            return None;
+        }
+        let present = self.protocols(pcap, cancel)?;
+        if !filter_definitely_false(&formula, &present) {
+            return None;
+        }
+        let mut missing = Vec::new();
+        filter_missing_protocols(&formula, &present, &mut missing);
+        if missing.is_empty() {
+            None
+        } else {
+            Some(missing)
+        }
+    }
+
+    fn memory_key(
+        &self,
+        pcap: &str,
+        fields: &[String],
+        queried: &[String],
+        dropped: &[String],
+        display_filter: &str,
+        extra: &[String],
+        two_pass: bool,
+    ) -> String {
+        let identity = Self::file_identity(pcap);
+        let value = json!([
+            [identity.0, identity.1, identity.2],
+            self.path,
+            fields,
+            queried,
+            dropped,
+            display_filter,
+            extra,
+            two_pass,
+            self.max_field_bytes,
+            self.max_rows,
+        ]);
+        serde_json::to_string(&value).unwrap_or_default()
+    }
+
+    fn log_parse_warnings(&self, truncated: usize, capped: bool) {
+        if capped {
+            self.log_warn(&format!(
+                "tshark 行数达到上限 {}，后续记录已丢弃",
+                self.max_rows
+            ));
+        }
+        if truncated > 0 {
+            self.log_warn(&format!(
+                "tshark 字段长度超过 {} 字节，已截断 {} 个值",
+                self.max_field_bytes, truncated
+            ));
+        }
+    }
+
+    fn cache_dir(&self) -> PathBuf {
+        paths::cache_dir().join("tshark")
+    }
+
+    fn cache_path(&self, args: &[String]) -> Option<PathBuf> {
+        if !self.cache {
+            return None;
+        }
+        let pos = args.iter().position(|arg| arg == "-r")?;
+        let source = args.get(pos + 1)?;
+        let meta = fs::metadata(source).ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let payload = json!([self.path, args, meta.len(), mtime]);
+        let key = sha256_hex(&serde_json::to_string(&payload).unwrap_or_default());
+        Some(self.cache_dir().join(format!("{key}.tsv")))
+    }
+
+    fn read_cache(path: &Path) -> Option<String> {
+        if !path.is_file() {
+            return None;
+        }
+        let text = fs::read(path).ok()?;
+        // Refresh mtime so TTL/LRU eviction follows last access.
+        if let Ok(file) = fs::OpenOptions::new().write(true).open(path) {
+            let _ = file.set_modified(SystemTime::now());
+        }
+        Some(String::from_utf8_lossy(&text).to_string())
+    }
+
+    fn run_tshark(&self, cmd: &[String], cancel: Option<&CancelToken>) -> (i32, String) {
+        let attempts = self.retries.max(0) as usize + 1;
+        let mut code = 1;
+        let mut out = String::new();
+        for attempt in 0..attempts {
+            let (c, o) = run(cmd, self.timeout, None, cancel, false, None);
+            code = c;
+            out = o;
+            if cancel.map(|token| token.is_set()).unwrap_or(false) {
+                return (code, out);
+            }
+            if code == 0 {
+                return (code, out);
+            }
+            if code == 126 || code == 127 {
+                break;
+            }
+            if attempt + 1 < attempts {
+                self.log_debug(&format!(
+                    "tshark 退出码 {code}，重试 ({}/{})",
+                    attempt + 1,
+                    attempts - 1
+                ));
+                std::thread::sleep(Duration::from_secs_f64(
+                    (0.5 * (attempt as f64 + 1.0)).min(2.0),
+                ));
+            }
+        }
+        (code, out)
+    }
+
+    fn fields_cache_path(&self) -> PathBuf {
+        let version = cached_version(&self.path);
+        let key = sha256_hex(&format!("{}\n{}", self.path, version));
+        self.cache_dir().join(format!("fields_{key}.fields"))
+    }
+
+    /// Field names this tshark understands (cached in memory + on disk).
+    pub fn known_fields(&self) -> Option<HashSet<String>> {
+        if let Some(names) = field_cache().lock().get(&self.path) {
+            return Some(names.clone());
+        }
+        let cache_path = self.fields_cache_path();
+        if let Ok(text) = fs::read_to_string(&cache_path) {
+            let names: HashSet<String> = text
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_string)
+                .collect();
+            if !names.is_empty() {
+                field_cache().lock().insert(self.path.clone(), names.clone());
+                return Some(names);
+            }
+        }
+        let mut names: HashSet<String> = HashSet::new();
+        let result = run_stdout_lines(
+            &[self.path.clone(), "-G".into(), "fields".into()],
+            120,
+            None,
+            |line| {
+                let parts: Vec<&str> = line.split('\t').collect();
+                if parts.len() > 2 && parts[0] == "F" {
+                    names.insert(parts[2].to_string());
+                }
+            },
+        );
+        if result.code != 0 {
+            self.log_debug(&format!(
+                "tshark -G fields 失败（退出码 {}），字段列表未知",
+                result.code
+            ));
+            return None;
+        }
+        if let Some(parent) = cache_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let mut sorted: Vec<&String> = names.iter().collect();
+        sorted.sort();
+        let body = sorted
+            .iter()
+            .map(|name| name.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let _ = crate::report::atomic_write(&cache_path, &format!("{body}\n"));
+        field_cache().lock().insert(self.path.clone(), names.clone());
+        Some(names)
+    }
+
+    fn parse_tshark_line(
+        line: &str,
+        fields: &[String],
+        queried: &[String],
+        dropped: &[String],
+        max_field_bytes: usize,
+        truncated: &mut usize,
+    ) -> Option<Vec<String>> {
+        if line.trim().is_empty() {
+            return None;
+        }
+        if !line.starts_with('"') && TOOL_NOISE_PREFIXES.iter().any(|p| line.starts_with(p)) {
+            return None;
+        }
+        let mut values: Vec<String> = line.split('\t').map(decode_field).collect();
+        if !dropped.is_empty() {
+            let mut expanded = Vec::with_capacity(fields.len());
+            let mut position = 0usize;
+            for name in fields {
+                if queried.iter().any(|q| q == name) {
+                    expanded.push(values.get(position).cloned().unwrap_or_default());
+                    position += 1;
+                } else {
+                    expanded.push(String::new());
+                }
+            }
+            values = expanded;
+        }
+        if max_field_bytes > 0 {
+            for value in values.iter_mut() {
+                let clipped = truncate_bytes(value, max_field_bytes);
+                if clipped != *value {
+                    *truncated += 1;
+                    *value = clipped;
+                }
+            }
+        }
+        Some(values)
+    }
+
+    fn parse_rows(
+        text: &str,
+        fields: &[String],
+        queried: &[String],
+        dropped: &[String],
+        max_field_bytes: usize,
+        max_rows: usize,
+    ) -> (Vec<Vec<String>>, usize, bool) {
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        let mut truncated = 0usize;
+        let mut capped = false;
+        for line in text.lines() {
+            let Some(values) = Self::parse_tshark_line(
+                line,
+                fields,
+                queried,
+                dropped,
+                max_field_bytes,
+                &mut truncated,
+            ) else {
+                continue;
+            };
+            rows.push(values);
+            if max_rows > 0 && rows.len() >= max_rows {
+                capped = true;
+                break;
+            }
+        }
+        (rows, truncated, capped)
+    }
+
+    /// Extract ``fields`` for matching frames, with caching and prefiltering.
+    pub fn fields(
+        &self,
+        pcap: &str,
+        fields: &[String],
+        display_filter: &str,
+        extra: Option<&[String]>,
+        cancel: Option<&CancelToken>,
+        two_pass: bool,
+    ) -> Vec<Vec<String>> {
+        if cancel.map(|token| token.is_set()).unwrap_or(false) {
+            return Vec::new();
+        }
+        let known = self.known_fields();
+        let mut queried: Vec<String> = Vec::new();
+        let mut dropped: Vec<String> = Vec::new();
+        for name in fields {
+            let ok = match &known {
+                None => true,
+                Some(set) => set.contains(name),
+            };
+            if ok {
+                queried.push(name.clone());
+            } else {
+                dropped.push(name.clone());
+            }
+        }
+        if !dropped.is_empty() {
+            self.log_debug(&format!(
+                "tshark 不支持字段，已忽略: {}",
+                dropped.join(", ")
+            ));
+        }
+        if queried.is_empty() {
+            return Vec::new();
+        }
+        let extra_slice: &[String] = extra.unwrap_or(&[]);
+        let mut cmd: Vec<String> = vec![self.path.clone(), "-r".into(), pcap.to_string()];
+        if two_pass {
+            cmd.push("-2".into());
+        }
+        cmd.push("-T".into());
+        cmd.push("fields".into());
+        if !display_filter.is_empty() {
+            cmd.push("-Y".into());
+            cmd.push(display_filter.to_string());
+        }
+        for field in &queried {
+            cmd.push("-e".into());
+            cmd.push(field.clone());
+        }
+        cmd.extend([
+            "-E".into(),
+            "separator=\t".into(),
+            "-E".into(),
+            "occurrence=a".into(),
+            "-E".into(),
+            "quote=d".into(),
+        ]);
+        for item in extra_slice {
+            cmd.push(item.clone());
+        }
+        let memory_key = self.memory_key(
+            pcap,
+            fields,
+            &queried,
+            &dropped,
+            display_filter,
+            extra_slice,
+            two_pass,
+        );
+        if let Some(entry) = self.memory_cache.get(&memory_key) {
+            self.log_debug("tshark 结果内存缓存命中");
+            self.log_parse_warnings(entry.truncated, entry.capped);
+            return entry.rows;
+        }
+        if self.protocol_prefilter
+            && !display_filter.is_empty()
+            && extra_slice.is_empty()
+            && !two_pass
+        {
+            if let Some(missing) = self.filter_missing_protocols(pcap, display_filter, cancel) {
+                let text = format!("抓包中未出现 {} 协议，跳过", protocol_label(&missing));
+                if self.log_sink.is_some() {
+                    self.log_info(&text);
+                } else {
+                    self.log_debug(&format!("{text}（tshark 查询）"));
+                }
+                return Vec::new();
+            }
+        }
+        let cache_path = self.cache_path(&cmd);
+        let cached = cache_path.as_ref().and_then(|path| Self::read_cache(path));
+        if let Some(text) = cached {
+            if let Some(path) = &cache_path {
+                self.log_debug(&format!(
+                    "tshark 结果缓存命中: {}",
+                    path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+                ));
+            }
+            let (rows, truncated, capped) = Self::parse_rows(
+                &text,
+                fields,
+                &queried,
+                &dropped,
+                self.max_field_bytes,
+                self.max_rows,
+            );
+            self.memory_cache
+                .put(&memory_key, &rows, truncated, capped);
+            self.log_parse_warnings(truncated, capped);
+            return rows;
+        }
+        // Stream stdout lines: parse rows and mirror the raw TSV into the disk
+        // cache without ever materialising the whole output in memory.
+        let temp_cache = cache_path.as_ref().map(|path| {
+            let parent = path.parent().unwrap_or_else(|| Path::new("."));
+            let _ = fs::create_dir_all(parent);
+            parent.join(format!(
+                ".{}.{}.tmp",
+                path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+                std::process::id()
+            ))
+        });
+        let mut cache_writer: Option<fs::File> = temp_cache
+            .as_ref()
+            .and_then(|path| fs::File::create(path).ok());
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        let mut truncated = 0usize;
+        let mut capped = false;
+        let mut saw_output = false;
+        let result = run_stdout_lines(&cmd, self.timeout, cancel, |line| {
+            if !line.trim().is_empty() {
+                saw_output = true;
+            }
+            if let Some(writer) = cache_writer.as_mut() {
+                let _ = writeln!(writer, "{line}");
+            }
+            if capped {
+                return;
+            }
+            if let Some(values) = Self::parse_tshark_line(
+                line,
+                fields,
+                &queried,
+                &dropped,
+                self.max_field_bytes,
+                &mut truncated,
+            ) {
+                rows.push(values);
+                if self.max_rows > 0 && rows.len() >= self.max_rows {
+                    capped = true;
+                }
+            }
+        });
+        if let Some(writer) = cache_writer.as_mut() {
+            let _ = writer.flush();
+        }
+        drop(cache_writer);
+        if result.cancelled || cancel.map(|token| token.is_set()).unwrap_or(false) {
+            if let Some(path) = &temp_cache {
+                let _ = fs::remove_file(path);
+            }
+            return Vec::new();
+        }
+        let code = result.code;
+        if result.timed_out {
+            self.log_debug("tshark 查询超时");
+        }
+        if code != 0 {
+            if let Some(path) = &temp_cache {
+                let _ = fs::remove_file(path);
+            }
+            if !saw_output && result.stderr.trim().is_empty() {
+                self.log_error(&format!("tshark 退出码 {code}"));
+            } else {
+                let diagnostic = first_diagnostic(&result.stderr);
+                if diagnostic.is_empty() {
+                    self.log_error(&format!("tshark 退出码 {code}"));
+                } else {
+                    self.log_error(&diagnostic);
+                }
+            }
+            return Vec::new();
+        }
+        if let (Some(temp), Some(final_path)) = (&temp_cache, &cache_path) {
+            if fs::rename(temp, final_path).is_err() {
+                let _ = fs::remove_file(temp);
+            } else if let Some(parent) = final_path.parent() {
+                schedule_cache_maintenance(parent, self.cache_max_bytes, self.cache_ttl_seconds);
+            }
+        }
+        self.memory_cache
+            .put(&memory_key, &rows, truncated, capped);
+        self.log_parse_warnings(truncated, capped);
+        rows
+    }
+
+    pub fn info(
+        &self,
+        pcap: &str,
+        display_filter: &str,
+        cancel: Option<&CancelToken>,
+    ) -> Vec<Vec<String>> {
+        self.fields(
+            pcap,
+            &[
+                "frame.number".into(),
+                "frame.time_relative".into(),
+                "_ws.col.protocol".into(),
+                "_ws.col.info".into(),
+            ],
+            display_filter,
+            None,
+            cancel,
+            false,
+        )
+    }
+
+    pub fn export_objects(
+        &self,
+        pcap: &str,
+        protocol: &str,
+        directory: &Path,
+        cancel: Option<&CancelToken>,
+    ) -> (i32, String) {
+        let _ = fs::create_dir_all(directory);
+        if self.protocol_prefilter {
+            let key = protocol.to_lowercase();
+            let aliases = {
+                let known = export_protocol_aliases(&key);
+                if known.is_empty() {
+                    vec![key.clone()]
+                } else {
+                    known.into_iter().map(str::to_string).collect()
+                }
+            };
+            if let Some(present) = self.protocols(pcap, cancel) {
+                if !aliases.iter().any(|name| present.contains(name)) {
+                    let text = format!(
+                        "抓包中未出现 {} 协议，跳过对象导出",
+                        protocol_label(&aliases)
+                    );
+                    if self.log_sink.is_some() {
+                        self.log_info(&text);
+                    } else {
+                        self.log_debug(&text);
+                    }
+                    return (0, String::new());
+                }
+            }
+        }
+        run(
+            &[
+                self.path.clone(),
+                "-r".into(),
+                pcap.to_string(),
+                "--export-objects".into(),
+                format!("{protocol},{}", directory.display()),
+            ],
+            self.timeout,
+            None,
+            cancel,
+            false,
+            None,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ToolBox
+// ---------------------------------------------------------------------------
+
+pub const TOOL_NAMES: &[(&str, &str)] = &[
+    ("tshark", "tshark"),
+    ("wireshark", "wireshark"),
+    ("java", "java"),
+    ("aircrack", "aircrack-ng"),
+    ("hashcat", "hashcat"),
+    ("john", "john"),
+    ("foremost", "foremost"),
+    ("binwalk", "binwalk"),
+    ("pcapfix", "pcapfix"),
+    ("etl2pcapng", "etl2pcapng"),
+    ("pyrdp_player", "pyrdp-player"),
+    ("openssl", "openssl"),
+];
+
+const CONFIG_OVERRIDE_KEYS: &[&str] = &["tshark"];
+
+/// Resolves and runs the external tools, remembering user overrides.
+#[derive(Clone)]
+pub struct ToolBox {
+    pub config: Arc<Config>,
+}
+
+impl ToolBox {
+    pub fn new(config: Arc<Config>) -> Self {
+        ToolBox { config }
+    }
+
+    /// Return the user-configured override for ``key`` (may be empty).
+    pub fn configured(&self, key: &str) -> String {
+        if CONFIG_OVERRIDE_KEYS.contains(&key) {
+            let from_config = self.config.get(key, "config", "");
+            let trimmed = from_config.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+            self.config.get(key, "paths", "").trim().to_string()
+        } else {
+            self.config.get(key, "paths", "")
+        }
+    }
+
+    pub fn path(&self, key: &str) -> Option<String> {
+        let name = TOOL_NAMES
+            .iter()
+            .find(|(tool, _)| *tool == key)
+            .map(|(_, name)| *name)
+            .unwrap_or(key);
+        find_tool(name, &self.configured(key))
+    }
+
+    pub fn tshark(&self) -> Option<TShark> {
+        self.tshark_with_sink(None)
+    }
+
+    pub fn tshark_with_sink(&self, sink: Option<Arc<dyn LogSink>>) -> Option<TShark> {
+        let path = match self.path("tshark") {
+            Some(path) => path,
+            None => {
+                if let Some(sink) = &sink {
+                    sink.error("未找到 tshark，请安装 wireshark-cli 或在设置中指定路径");
+                }
+                return None;
+            }
+        };
+        let mem_enabled = self.config.get_bool("tshark_mem_cache", "config", true);
+        let mem_mb = self
+            .config
+            .get_int("tshark_mem_cache_max_mb", "config", DEFAULT_MEMORY_CACHE_MB as i64)
+            .max(0) as usize;
+        let memory_cache = Arc::new(TSharkMemoryCache::new(
+            if mem_enabled { mem_mb * 1024 * 1024 } else { 0 },
+            DEFAULT_MEMORY_CACHE_ENTRIES,
+        ));
+        let tshark = TShark {
+            path,
+            cache: self.config.get_bool("tshark_cache", "config", true),
+            retries: self.config.get_int("tshark_retry", "config", 1).max(0),
+            timeout: self
+                .config
+                .get_int("tshark_timeout", "config", 600)
+                .max(1) as u64,
+            max_field_bytes: (self
+                .config
+                .get_int("tshark_max_field_kb", "config", 256)
+                .max(0) as usize)
+                * 1024,
+            max_rows: self
+                .config
+                .get_int("tshark_max_rows", "config", 2_000_000)
+                .max(0) as usize,
+            cache_max_bytes: (self
+                .config
+                .get_int(
+                    "tshark_cache_max_mb",
+                    "config",
+                    DEFAULT_CACHE_MAX_MB as i64,
+                )
+                .max(0) as u64)
+                * 1024
+                * 1024,
+            cache_ttl_seconds: (self
+                .config
+                .get_int(
+                    "tshark_cache_ttl_days",
+                    "config",
+                    DEFAULT_CACHE_TTL_DAYS as i64,
+                )
+                .max(0) as f64)
+                * 86_400.0,
+            memory_cache,
+            protocol_prefilter: self
+                .config
+                .get_bool("tshark_protocol_prefilter", "config", true),
+            log_sink: sink,
+        };
+        Some(tshark)
+    }
+
+    pub fn javapath(&self) -> String {
+        self.path("java").unwrap_or_else(|| "java".to_string())
+    }
+
+    pub fn availability(&self) -> Vec<(&'static str, bool)> {
+        TOOL_NAMES
+            .iter()
+            .map(|(key, _)| (*key, self.path(key).is_some()))
+            .collect()
+    }
+
+    pub fn run_tool(
+        &self,
+        key: &str,
+        args: &[String],
+        timeout: u64,
+        cancel: Option<&CancelToken>,
+    ) -> (i32, String) {
+        let Some(path) = self.path(key) else {
+            let name = TOOL_NAMES
+                .iter()
+                .find(|(tool, _)| *tool == key)
+                .map(|(_, name)| *name)
+                .unwrap_or(key);
+            return (127, format!("未找到 {name}"));
+        };
+        let mut cmd = vec![path];
+        cmd.extend(args.iter().cloned());
+        run(&cmd, timeout, None, cancel, true, None)
+    }
+}
+
+pub fn executable_env_hint() -> HashMap<String, String> {
+    let mut env: HashMap<String, String> = std::env::vars().collect();
+    let tools = paths::tools_dir().to_string_lossy().to_string();
+    let current = env.get("PATH").cloned().unwrap_or_default();
+    let sep = if cfg!(target_os = "windows") { ";" } else { ":" };
+    env.insert("PATH".into(), format!("{tools}{sep}{current}"));
+    env
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncate_bytes_keeps_char_boundaries() {
+        assert_eq!(truncate_bytes("hello", 10), "hello");
+        assert_eq!(truncate_bytes("hello", 0), "hello");
+        assert_eq!(truncate_bytes("hello", 3), "hel…[已截断]");
+        let cut = truncate_bytes("中文字", 4);
+        assert!(cut.starts_with('中'));
+        assert!(cut.ends_with(TRUNCATION_MARKER));
+        assert!(cut.len() <= 4 + TRUNCATION_MARKER.len() + 2);
+    }
+
+    #[test]
+    fn display_filter_parser_is_conservative() {
+        let present: HashSet<String> = ["dns", "ip", "udp"].iter().map(|s| s.to_string()).collect();
+        let missing = |filter: &str| -> Option<Vec<String>> {
+            let formula = parse_display_filter(filter)?;
+            let mut needed = HashSet::new();
+            formula_protocols(&formula, &mut needed);
+            if needed.is_empty() {
+                return None;
+            }
+            if !filter_definitely_false(&formula, &present) {
+                return None;
+            }
+            let mut out = Vec::new();
+            filter_missing_protocols(&formula, &present, &mut out);
+            Some(out)
+        };
+        assert_eq!(missing("http"), Some(vec!["http".to_string()]));
+        assert_eq!(missing("http.request.method == POST"), Some(vec!["http".to_string()]));
+        assert_eq!(missing("http && dns"), Some(vec!["http".to_string()]));
+        assert_eq!(missing("http || tls"), Some(vec!["http".to_string(), "tls".to_string()]));
+        assert_eq!(missing("!http"), None);
+        assert_eq!(missing("frame.number == 1"), None);
+        assert_eq!(missing("tcp.port == 80"), Some(vec!["tcp".to_string()]));
+        assert_eq!(missing("http.response && tls.handshake"), Some(vec!["http".to_string(), "tls".to_string()]));
+        assert_eq!(missing("quic"), Some(vec!["quic".to_string()]));
+        assert_eq!(missing("(http || dns) && tcp"), Some(vec!["http".to_string(), "tcp".to_string()]));
+    }
+
+    #[test]
+    fn protocol_hierarchy_parsing() {
+        let text = "===================================================================\nProtocol Hierarchy Statistics\nFilter: \n\neth              frames:8 bytes:600\n  ip             frames:5 bytes:500\n    udp          frames:3 bytes:300\n      dns        frames:3 bytes:300\n    icmp         frames:2 bytes:200\n  arp            frames:3 bytes:100\n";
+        let protocols = parse_protocol_hierarchy(text).unwrap();
+        for name in ["eth", "ip", "udp", "dns", "icmp", "arp"] {
+            assert!(protocols.contains(name), "{name}");
+        }
+        assert!(parse_protocol_hierarchy("nothing here").is_none());
+        assert_eq!(protocol_label(&["http".into(), "tls".into()]), "HTTP/TLS");
+        assert_eq!(protocol_label(&[]), "所需");
+    }
+
+    #[test]
+    fn memory_cache_lru_and_protocols() {
+        let cache = TSharkMemoryCache::new(1_000_000, 2);
+        let rows = vec![vec!["a".to_string()]];
+        assert!(cache.put("k1", &rows, 0, false));
+        assert!(cache.put("k2", &rows, 0, false));
+        assert!(cache.get("k1").is_some());
+        assert!(cache.put("k3", &rows, 0, false));
+        assert!(cache.get("k2").is_none());
+        assert!(cache.get("k1").is_some());
+        let stats = cache.stats();
+        assert_eq!(stats["entries"], 2);
+        assert_eq!(stats["evictions"], 1);
+        cache.put_protocols("p", Some(["dns".to_string()].into_iter().collect()));
+        assert!(cache.get_protocols("p").unwrap().unwrap().contains("dns"));
+        cache.put_protocols("q", None);
+        assert_eq!(cache.get_protocols("q"), Some(None));
+        assert_eq!(cache.get_protocols("missing"), None);
+        cache.clear();
+        assert_eq!(cache.stats()["entries"], 0);
+    }
+
+    #[test]
+    fn prune_cache_evicts_by_ttl_and_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = SystemTime::now();
+        for (name, size, age_secs) in [("old.tsv", 100u64, 1000u64), ("new.tsv", 100, 10), ("keep.txt", 100, 1000)] {
+            let path = dir.path().join(name);
+            fs::write(&path, vec![b'x'; size as usize]).unwrap();
+            let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+            let _ = file.set_modified(now - Duration::from_secs(age_secs));
+        }
+        let (removed, freed) = prune_cache(dir.path(), 0, 100.0, None);
+        assert_eq!(removed, 1);
+        assert_eq!(freed, 100);
+        assert!(!dir.path().join("old.tsv").exists());
+        assert!(dir.path().join("keep.txt").exists());
+        let (removed, _) = prune_cache(dir.path(), 50, 0.0, None);
+        assert_eq!(removed, 1);
+        assert!(!dir.path().join("new.tsv").exists());
+    }
+
+    #[test]
+    fn decode_field_unescapes_quotes() {
+        assert_eq!(decode_field("\"a\"\"b\""), "a\"b");
+        assert_eq!(decode_field("\"plain\""), "plain");
+        assert_eq!(decode_field("plain"), "plain");
+    }
+
+    #[test]
+    fn find_tool_resolves_tshark() {
+        // tshark is installed on the test machine; skip gracefully otherwise.
+        if let Some(path) = find_tool("tshark", "") {
+            assert!(Path::new(&path).exists());
+            let version = tool_version(&path, 10);
+            assert!(!version.is_empty());
+        }
+    }
+}
