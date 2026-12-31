@@ -5,8 +5,15 @@
 //! (warn + continue).
 
 pub mod common;
+pub mod crypto;
 pub mod http;
+pub mod http_files;
+pub mod pyutil;
+pub mod sql;
+pub mod text_decode;
 pub mod text_scan;
+pub mod webshell;
+pub mod webshell_rules;
 
 use fnet_core::handler::{HandlerFn, HandlerRegistry};
 
@@ -39,6 +46,13 @@ pub fn handler_registry() -> HandlerRegistry {
         text_scan::keyword_scan as HandlerFn,
     );
     registry.register("http.extract", http::extract as HandlerFn);
+    registry.register("http.export_files", http_files::export_files as HandlerFn);
+    registry.register("flows.http_login", http::http_login as HandlerFn);
+    registry.register("webshell.shiro", webshell::shiro as HandlerFn);
+    registry.register("webshell.decrypt", webshell::decrypt as HandlerFn);
+    registry.register("sql.blind", sql::blind as HandlerFn);
+    registry.register("sql.binary", sql::binary as HandlerFn);
+    registry.register("sql.log_analysis", sql::log_analysis as HandlerFn);
     registry
 }
 

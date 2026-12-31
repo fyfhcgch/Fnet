@@ -7,9 +7,8 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use base64::Engine;
 use fnet_core::context::FeatureContext;
-use fnet_core::pcap::{hex_to_bytes, payload_text_bytes, printable_ratio};
+use fnet_core::pcap::{hex_to_bytes, printable_ratio};
 use regex::Regex;
 
 use crate::common::{clean_cell, tshark_rows};
@@ -264,9 +263,12 @@ pub fn extract(ctx: &mut FeatureContext) {
         }
         let auth = req.authorization.clone();
         if auth.to_lowercase().starts_with("basic ") {
-            let token = auth.split_whitespace().nth(1).unwrap_or("");
-            match base64::engine::general_purpose::STANDARD.decode(token) {
-                Ok(bytes) => {
+            let decoded_bytes = auth
+                .split_whitespace()
+                .nth(1)
+                .and_then(crate::pyutil::b64_decode_str);
+            match decoded_bytes {
+                Some(bytes) => {
                     let decoded = String::from_utf8_lossy(&bytes).to_string();
                     basic_auth.push(format!("帧 {} {}", req.frame, decoded));
                     let (account, secret) = decoded
@@ -287,7 +289,7 @@ pub fn extract(ctx: &mut FeatureContext) {
                         Some(extra),
                     );
                 }
-                Err(_) => {
+                None => {
                     basic_auth.push(format!("帧 {} {}", req.frame, auth));
                     ctx.add_finding(
                         "credential",
@@ -303,13 +305,13 @@ pub fn extract(ctx: &mut FeatureContext) {
         let mut body = String::new();
         if let Some(resp) = resp {
             if !resp.file_data.is_empty() {
-                body = payload_text_bytes(&hex_to_bytes(&resp.file_data));
+                body = crate::text_decode::payload_text(&hex_to_bytes(&resp.file_data));
             }
         }
         let mut form = String::new();
         if !req.file_data.is_empty() {
             let data = hex_to_bytes(&req.file_data);
-            let raw_req = payload_text_bytes(&data);
+            let raw_req = crate::text_decode::payload_text(&data);
             if printable_ratio(&data) > 0.6 {
                 let cleaned = raw_req.trim().replace('\r', "");
                 let first_line = cleaned.split('\n').next().unwrap_or("");
@@ -450,6 +452,13 @@ pub fn extract(ctx: &mut FeatureContext) {
         }
     }
     ctx.set_progress(100);
+}
+
+/// ``flows.http_login`` (extra handler without a checkbox): announce the
+/// focused task and reuse the HTTP extraction report.
+pub fn http_login(ctx: &mut FeatureContext) {
+    ctx.report("专项功能：识别 HTTP 登录成功的账号密码", "good");
+    extract(ctx);
 }
 
 #[cfg(test)]
