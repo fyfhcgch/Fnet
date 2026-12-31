@@ -110,6 +110,61 @@ RSS，输出加速比表（Python 耗时 / Rust 耗时）与 findings 数量一�
 `--out` 会同时写出同名 `.json`，并拒绝覆盖 `docs/PERFORMANCE.md`
 （及 `docs/PERFORMANCE.json`）。
 
+## W1h：WebUI API、MCP、PCAP-over-IP 与任务控制
+
+`fnet-web` 已补齐与 `fnet/webui/server.py` 对齐的 HTTP API（`X-Fnet-Token` /
+`?token=` 鉴权、`/api/health` 与静态资源公开、CSP nonce 注入）：
+
+- 元数据与配置：`GET /api/meta`、`GET/POST /api/config`、`/api/rules`；
+- 任务与历史：`POST /api/analyze`、`POST /api/batch` 及 `pause`/`resume`/
+  `reorder`/`concurrency`/`report`、`GET /api/jobs`、`GET /api/jobs/<id>`
+  （增量日志与产出）、`cancel`/`pause`/`resume`、`GET /api/history`、
+  `GET /api/history/<id>`、`POST /api/history/<id>/delete`；
+- 上传与下载：`POST /api/upload`（流式 multipart 与原始 body、后缀校验、
+  `X-Kind: keylog/key/rules`）、`GET /api/download`（单文件与 ZIP 打包）、
+  `GET /api/findings`（JSON/CSV、过滤、标注合并）、`GET /api/report`、
+  `GET /api/packet`（帧上下文与 pcapng 片段）、`GET /api/log`；
+- 分析辅助：`GET /api/compare`、`GET /api/topology`、`GET/POST /api/annotations`、
+  `GET /api/smb/hints`、`POST /api/smb/decrypt`、`GET/POST /api/crack`、
+  `GET/POST /api/ntlmcrack` 及 cancel、`POST /api/replay`、`POST /api/decode`、
+  `POST /api/payload/crack`；
+- 菜单动作：`POST /api/action`（统计 `ports`/`http_uri`/`ip`/`hierarchy`/
+  `timeline`/`topology`/`protocol`/`timeline_packets` 与日志统计 `timeline`/
+  `hierarchy`/`ip`/`entities`/`topology`/`protocol`/`timeline_packets`、
+  `export_objects`/`carve`/`repair`/`etl`/`http_login`、插件管理、打开路径、
+  保存/重载配置、`update_check`）、`POST /api/shutdown`；
+- 实时抓包：`GET /api/capture/interfaces`、`GET /api/capture/status`、
+  `POST /api/capture/start`、`POST /api/capture/stop`（SIGINT 停止，服务关闭时
+  自动收尾）；
+- MCP stdio：`fnet-rs --mcp` 暴露 `list_features`、`analyze`、`get_findings`、
+  `get_packet`、`compare_jobs`、`get_report`、`resume_job`、`list_jobs`；
+- PCAP-over-IP：`fnet-rs --pcap-over-ip PORT` 校验 pcap/pcapng 流、落盘
+  `<FNET_HOME>/cache/pcap-over-ip/` 并自动创建分析任务。
+
+### 已知差异与待补齐
+
+- **功能处理器**：当前 `fnet-features` 只迁移了 `text_scan.keyword_scan`
+  （`checkBox_10`）与 `http.extract`（`checkBox_30`），其余处理器会记录
+  “尚未迁移到 Rust 版本”并继续；因此依赖这些处理器的 findings/产出与
+  Python 存在差距（API 契约本身已对齐）。
+- **SMB3 解密**：`POST /api/smb/decrypt` 完成参数校验、线索自动填入与错误
+  语义，但解密本身返回 `ok: false`（“SMB3 解密在 Rust 版本中尚未实现”）。
+- **自定义规则**：规则文件解析/导入/查询与任务执行期间扫描已对齐（YARA
+  子集 `any`/`all`/`N of them`/简单表达式、逐行正则、JSON），支持抓包与日志
+  输入并写入 `rule` findings；受 Rust `regex` 引擎限制，依赖前后向断言或
+  反向引用的 Python 正则会被跳过。
+- **文本解码**：`decode_text` 对齐 Base64/Base32/Hex/URL/ROT13/GBK、单字节
+  XOR 与解码链；gzip/zlib 解压候选因离线环境缺少 `flate2` 暂未实现。
+- **配置传播**：`POST /api/config` 更新 WebUI 持有的配置快照并持久化，
+  新提交的 analyze/batch/capture 会把相关默认参数注入任务；已构造的
+  `JobManager`/`ToolBox` 仍持有启动时的 `Arc<Config>`（tshark 缓存/路径等
+  设置需重启生效）。
+- **`/api/log`**：无 `job` 时返回全局 `fnet.log` 尾部（与 Python 一致）；
+  带 `job` 时保留 W0 扩展语义（返回任务详情、增量日志与产出），Python
+  实现忽略 `job` 参数。
+- **日志实体统计错误文案**：非法 `success_regex` 的说明中，正则引擎的
+  错误详情为 Rust `regex` 文案（前缀“success_regex 无效”与回退提示一致）。
+
 ## TODO（待集成后更新）
 
 以下内容需要 Rust 集成者在二进制落地后补充/核对：
