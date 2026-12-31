@@ -7,8 +7,8 @@
 //! TLS, SMB, ...) fall back to the tshark field-row scan for exact parity.
 //! Parsed-log scanning uses the same compiled pattern set.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
-use std::sync::OnceLock;
 
 use crate::common;
 use fnet_core::codec;
@@ -16,16 +16,11 @@ use fnet_core::context::FeatureContext;
 use fnet_core::flag::find_flags;
 use fnet_core::logfile::{self, MAX_RECORDS};
 use fnet_core::pcap::{
-    count_packets, decode_packet, hex_to_bytes, payload_text_bytes, printable_ratio,
-    DecodedPacket, PcapReader,
+    count_frames_fast, count_packets, decode_packet, hex_to_bytes, payload_text_bytes,
+    printable_ratio, DecodedPacket, PcapReader,
 };
 use regex::{Regex, RegexBuilder, RegexSet};
 use serde_json::{Map, Value};
-
-fn whitespace_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\s+").unwrap())
-}
 
 fn is_truthy(value: &Value) -> bool {
     match value {
@@ -83,27 +78,114 @@ fn tolerant_base64_decode(input: &str) -> Option<Vec<u8>> {
     codec::tolerant_base64_decode(input)
 }
 
-/// Cheap transforms that reveal encoded flags: raw, base64, url.
-pub fn decoded_views(data: &[u8]) -> Vec<(String, String)> {
-    let mut views: Vec<(String, String)> = Vec::new();
-    let text = payload_text_bytes(data);
-    views.push(("raw".to_string(), text.clone()));
-    let stripped = whitespace_re().replace_all(&text, "").to_string();
-    let length = stripped.chars().count();
-    if (8..=400_000).contains(&length) {
-        let padding = (4 - length % 4) % 4;
-        let candidate = format!("{stripped}{}", "=".repeat(padding));
-        if let Some(decoded) = tolerant_base64_decode(&candidate) {
-            if !decoded.is_empty() && decoded != data && printable_ratio(&decoded) > 0.65 {
-                views.push(("base64".to_string(), payload_text_bytes(&decoded)));
-            }
-        }
-        let unquoted = url_unquote(&text);
-        if unquoted != text {
-            views.push(("url".to_string(), unquoted));
+enum ViewText<'a> {
+    Borrowed(&'a str),
+    Owned(String),
+}
+
+impl ViewText<'_> {
+    fn as_str(&self) -> &str {
+        match self {
+            ViewText::Borrowed(text) => text,
+            ViewText::Owned(text) => text,
         }
     }
+
+    fn into_string(self) -> String {
+        match self {
+            ViewText::Borrowed(text) => text.to_string(),
+            ViewText::Owned(text) => text,
+        }
+    }
+}
+
+fn strip_whitespace(text: &str) -> Cow<'_, str> {
+    if text.is_ascii() {
+        let bytes = text.as_bytes();
+        let is_ws = |b: u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c);
+        if !bytes.iter().any(|&b| is_ws(b)) {
+            return Cow::Borrowed(text);
+        }
+        let mut out = String::with_capacity(text.len());
+        for &b in bytes {
+            if !is_ws(b) {
+                out.push(b as char);
+            }
+        }
+        return Cow::Owned(out);
+    }
+    if !text.chars().any(char::is_whitespace) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if !ch.is_whitespace() {
+            out.push(ch);
+        }
+    }
+    Cow::Owned(out)
+}
+
+fn has_percent_escape(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut index = 0usize;
+    while index + 2 < bytes.len() {
+        if bytes[index] == b'%'
+            && bytes[index + 1].is_ascii_hexdigit()
+            && bytes[index + 2].is_ascii_hexdigit()
+        {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
+fn decoded_views_impl(data: &[u8]) -> Vec<(&'static str, ViewText<'_>)> {
+    let text = match std::str::from_utf8(data) {
+        Ok(text) => ViewText::Borrowed(text),
+        Err(_) => ViewText::Owned(payload_text_bytes(data)),
+    };
+    let mut extras: Vec<(&'static str, ViewText<'_>)> = Vec::with_capacity(2);
+    let stripped = strip_whitespace(text.as_str());
+    let length = if stripped.is_ascii() {
+        stripped.len()
+    } else {
+        stripped.chars().count()
+    };
+    if (8..=400_000).contains(&length) {
+        if stripped.is_ascii() {
+            let padding = (4 - length % 4) % 4;
+            let candidate: Cow<'_, str> = if padding == 0 {
+                Cow::Borrowed(stripped.as_ref())
+            } else {
+                Cow::Owned(format!("{}{}", stripped.as_ref(), "=".repeat(padding)))
+            };
+            if let Some(decoded) = tolerant_base64_decode(&candidate) {
+                if !decoded.is_empty() && decoded != data && printable_ratio(&decoded) > 0.65 {
+                    extras.push(("base64", ViewText::Owned(payload_text_bytes(&decoded))));
+                }
+            }
+        }
+        if has_percent_escape(text.as_str()) {
+            let unquoted = url_unquote(text.as_str());
+            if unquoted != text.as_str() {
+                extras.push(("url", ViewText::Owned(unquoted)));
+            }
+        }
+    }
+    let mut views: Vec<(&'static str, ViewText<'_>)> = Vec::with_capacity(1 + extras.len());
+    views.push(("raw", text));
+    views.extend(extras);
     views
+}
+
+/// Cheap transforms that reveal encoded flags: raw, base64, url.
+pub fn decoded_views(data: &[u8]) -> Vec<(String, String)> {
+    decoded_views_impl(data)
+        .into_iter()
+        .map(|(label, view)| (label.to_string(), view.into_string()))
+        .collect()
 }
 
 /// Python ``repr()`` for the single-quoted rule strings used in logs.
@@ -368,24 +450,14 @@ pub fn keyword_scan(ctx: &mut FeatureContext) {
         ctx.report("仅扫描 POST 请求", "info");
     }
     if ctx.tshark.is_some() {
-        let display_filter = if post_only {
-            "http.request.method == POST"
-        } else {
-            ""
-        };
         if post_only {
-            tshark_pcap_scan(ctx, &compiled, max_hits, display_filter);
+            tshark_pcap_scan(ctx, &compiled, max_hits, "http.request.method == POST");
             return;
         }
-        let (eligible, total_frames) = native_eligible(&ctx.pcap);
-        if !eligible {
-            tshark_pcap_scan(ctx, &compiled, max_hits, display_filter);
-            return;
-        }
-        native_pcap_scan(ctx, &compiled, max_hits, post_only, total_frames, true);
+        native_pcap_scan_strict(ctx, &compiled, max_hits);
         return;
     }
-    let total_frames = count_packets(&ctx.pcap);
+    let total_frames = count_frames_fast(&ctx.pcap).unwrap_or_else(|| count_packets(&ctx.pcap));
     native_pcap_scan(ctx, &compiled, max_hits, post_only, total_frames, false);
 }
 
@@ -482,29 +554,7 @@ fn packet_exact_mode(decoded: &DecodedPacket) -> bool {
     }
 }
 
-/// One pass over the capture deciding whether the native fast path can
-/// reproduce tshark's field rows exactly; also counts frames for progress.
-fn native_eligible(path: &str) -> (bool, u64) {
-    let mut reader = match PcapReader::open(path) {
-        Ok(reader) => reader,
-        Err(_) => return (false, 0),
-    };
-    let mut total = 0u64;
-    while let Some(item) = reader.next_packet() {
-        let packet = match item {
-            Ok(packet) => packet,
-            Err(_) => return (false, total),
-        };
-        total += 1;
-        let decoded = decode_packet(&packet);
-        if !packet_exact_mode(&decoded) {
-            return (false, total);
-        }
-    }
-    (true, total)
-}
-
-enum ScanEvent {
+pub enum ScanEvent {
     Hit {
         label: String,
         pattern_index: usize,
@@ -516,70 +566,91 @@ enum ScanEvent {
     },
 }
 
-struct FrameScan {
-    frame: String,
-    proto: String,
-    events: Vec<ScanEvent>,
+impl Clone for ScanEvent {
+    fn clone(&self) -> Self {
+        match self {
+            ScanEvent::Hit {
+                label,
+                pattern_index,
+                snippet,
+            } => ScanEvent::Hit {
+                label: label.clone(),
+                pattern_index: *pattern_index,
+                snippet: snippet.clone(),
+            },
+            ScanEvent::Flag { label, flag } => ScanEvent::Flag {
+                label: label.clone(),
+                flag: flag.clone(),
+            },
+        }
+    }
 }
 
-fn scan_haystacks(
-    frame: &str,
-    proto: &str,
-    haystacks: &[(String, String)],
+pub struct FrameScan {
+    pub frame: String,
+    pub proto: String,
+    pub events: Vec<ScanEvent>,
+}
+
+fn meta_haystack(decoded: &DecodedPacket) -> String {
+    if let Some(http) = &decoded.http {
+        if http.is_request {
+            return [
+                http.uri.as_str(),
+                http.full_uri().as_str(),
+                http.cookie().as_str(),
+                http.authorization().as_str(),
+                http.user_agent().as_str(),
+            ]
+            .join("\n");
+        }
+    }
+    "\n\n\n\n".to_string()
+}
+
+fn scan_view_into(
+    haystack: &str,
+    label: &str,
     compiled: &CompiledSet,
-) -> FrameScan {
-    let mut events: Vec<ScanEvent> = Vec::new();
-    for (label, haystack) in haystacks {
-        if haystack.is_empty() {
-            continue;
-        }
-        for index in compiled.matched_indices(haystack) {
-            let pattern = &compiled.patterns()[index];
-            for (start, end) in pattern.find_matches(haystack) {
-                events.push(ScanEvent::Hit {
-                    label: label.clone(),
-                    pattern_index: index,
-                    snippet: snippet(haystack, start, end),
-                });
-            }
-        }
-        for flag in find_flags(haystack) {
-            events.push(ScanEvent::Flag {
-                label: label.clone(),
-                flag,
+    events: &mut Vec<ScanEvent>,
+) {
+    if haystack.is_empty() {
+        return;
+    }
+    for index in compiled.matched_indices(haystack) {
+        let pattern = &compiled.patterns()[index];
+        for (start, end) in pattern.find_matches(haystack) {
+            events.push(ScanEvent::Hit {
+                label: label.to_string(),
+                pattern_index: index,
+                snippet: snippet(haystack, start, end),
             });
         }
     }
-    FrameScan {
-        frame: frame.to_string(),
-        proto: proto.to_string(),
-        events,
+    for flag in find_flags(haystack) {
+        events.push(ScanEvent::Flag {
+            label: label.to_string(),
+            flag,
+        });
     }
 }
 
-/// Exact tshark-row emulation for captures accepted by `native_eligible`.
-fn scan_frame_strict(decoded: &DecodedPacket, compiled: &CompiledSet) -> FrameScan {
+fn scan_raw_events(raw: &[u8], compiled: &CompiledSet) -> Vec<ScanEvent> {
+    let mut events = Vec::new();
+    for (label, view) in decoded_views_impl(raw) {
+        scan_view_into(view.as_str(), label, compiled, &mut events);
+    }
+    events
+}
+
+/// Exact tshark-row emulation for captures accepted by the native fast path.
+pub fn scan_frame_strict(decoded: &DecodedPacket, compiled: &CompiledSet) -> FrameScan {
     let frame = decoded.frame.to_string();
     let proto = decoded.protocol.clone();
-    let mut haystacks: Vec<(String, String)> = Vec::new();
-    let meta = if let Some(http) = &decoded.http {
-        if http.is_request {
-            [
-                http.uri.clone(),
-                http.full_uri(),
-                http.cookie(),
-                http.authorization(),
-                http.user_agent(),
-            ]
-            .join("\n")
-        } else {
-            "\n\n\n\n".to_string()
-        }
-    } else {
-        "\n\n\n\n".to_string()
-    };
+    let mut events: Vec<ScanEvent> = Vec::new();
+    let meta = meta_haystack(decoded);
     if !meta.is_empty() {
-        haystacks.push(("redis".to_string(), meta));
+        scan_view_into(&meta, "redis", compiled, &mut events);
     }
     let mut payloads: Vec<&[u8]> = Vec::new();
     match decoded.protocol.as_str() {
@@ -607,62 +678,62 @@ fn scan_frame_strict(decoded: &DecodedPacket, compiled: &CompiledSet) -> FrameSc
         }
         _ => {}
     }
+    let mut last_raw: Option<(&[u8], Vec<ScanEvent>)> = None;
     for raw in payloads {
-        for (label, view) in decoded_views(raw) {
-            haystacks.push((label, view));
+        if let Some((previous, cached)) = &last_raw {
+            if *previous == raw {
+                events.extend(cached.iter().cloned());
+                continue;
+            }
         }
+        let raw_events = scan_raw_events(raw, compiled);
+        events.extend(raw_events.iter().cloned());
+        last_raw = Some((raw, raw_events));
     }
-    scan_haystacks(&frame, &proto, &haystacks, compiled)
+    FrameScan {
+        frame,
+        proto,
+        events,
+    }
 }
 
 /// Best-effort native scan used when tshark is unavailable.
 fn scan_frame_best_effort(decoded: &DecodedPacket, compiled: &CompiledSet) -> FrameScan {
     let frame = decoded.frame.to_string();
     let proto = decoded.protocol.clone();
-    let mut haystacks: Vec<(String, String)> = Vec::new();
-    let meta = if let Some(http) = &decoded.http {
-        if http.is_request {
-            [
-                http.uri.clone(),
-                http.full_uri(),
-                http.cookie(),
-                http.authorization(),
-                http.user_agent(),
-            ]
-            .join("\n")
-        } else {
-            "\n\n\n\n".to_string()
-        }
-    } else {
-        "\n\n\n\n".to_string()
-    };
+    let mut events: Vec<ScanEvent> = Vec::new();
+    let meta = meta_haystack(decoded);
     if !meta.is_empty() {
-        haystacks.push(("redis".to_string(), meta));
+        scan_view_into(&meta, "redis", compiled, &mut events);
     }
-    let mut payloads: Vec<Vec<u8>> = Vec::new();
+    let mut payloads: Vec<&[u8]> = Vec::new();
     if !decoded.tcp_payload.is_empty() {
-        payloads.push(decoded.tcp_payload.clone());
+        payloads.push(&decoded.tcp_payload);
     }
     if !decoded.udp_payload.is_empty() {
-        payloads.push(decoded.udp_payload.clone());
+        payloads.push(&decoded.udp_payload);
     }
     if !decoded.data_payload.is_empty() {
-        payloads.push(decoded.data_payload.clone());
+        payloads.push(&decoded.data_payload);
     }
     if let Some(http) = &decoded.http {
         if !http.is_request && !http.body.is_empty() {
-            payloads.push(http.body.clone());
+            payloads.push(&http.body);
         }
     }
-    for raw in &payloads {
+    for raw in payloads {
         if raw.is_empty() {
             continue;
         }
-        for (label, view) in decoded_views(raw) {
-            haystacks.push((label, view));
+        for (label, view) in decoded_views_impl(raw) {
+            scan_view_into(view.as_str(), label, compiled, &mut events);
         }
     }
-    scan_haystacks(&frame, &proto, &haystacks, compiled)
+    FrameScan {
+        frame,
+        proto,
+        events,
+    }
 }
 
 struct EmitState {
@@ -743,8 +814,156 @@ fn emit_frame_events(
     true
 }
 
-fn native_pcap_scan(
+fn finish_native_scan(
     ctx: &mut FeatureContext,
+    state: EmitState,
+    processed: usize,
+) {
+    ctx.scan_hit_total = state.hits;
+    if processed == 0 && state.hits == 0 && state.flags.is_empty() {
+        ctx.report("没有可分析的报文", "warn");
+        return;
+    }
+    ctx.set_progress(100);
+    if !state.flags.is_empty() {
+        ctx.report("===== 汇总 flag =====", "good");
+        for flag in &state.flags {
+            ctx.report(flag, "good");
+        }
+    }
+    ctx.report(
+        &format!("关键字检测完成，共 {} 处命中", state.hits),
+        if state.hits > 0 { "info" } else { "warn" },
+    );
+}
+
+/// Single-pass native scan with exact tshark parity: frames are scanned and
+/// checked for exact-mode compatibility together, buffered until the scan
+/// stops (hit limit or end of capture) and only then emitted.  A capture that
+/// needs tshark's dissectors falls back before any output is produced.
+fn native_pcap_scan_strict(ctx: &mut FeatureContext, compiled: &CompiledSet, max_hits: i64) {
+    let shard_range = ctx.shard_range();
+    let Some(total_frames) = count_frames_fast(&ctx.pcap) else {
+        tshark_pcap_scan(ctx, compiled, max_hits, "");
+        return;
+    };
+    let effective_total = match shard_range {
+        Some((start, end)) => end.saturating_sub(start).saturating_add(1),
+        None => total_frames,
+    };
+    let chunk = chunk_frames_of(ctx);
+    let chunk_report = if effective_total > chunk {
+        let ranges = (effective_total + chunk - 1) / chunk;
+        Some(format!("分块扫描：{} 个区间，每区间 {} 帧", ranges, chunk))
+    } else {
+        None
+    };
+    let mut reader = match PcapReader::open(&ctx.pcap) {
+        Ok(reader) => reader,
+        Err(_) => {
+            tshark_pcap_scan(ctx, compiled, max_hits, "");
+            return;
+        }
+    };
+    let mut frames: Vec<FrameScan> = Vec::new();
+    let mut deferred_events = 0usize;
+    let mut simulated_hits = 0usize;
+    let mut processed = 0usize;
+    let mut frame_counter = 0usize;
+    let mut cancelled = false;
+    let mut fallback = false;
+    loop {
+        let item = match reader.next_packet() {
+            Some(item) => item,
+            None => break,
+        };
+        let packet = match item {
+            Ok(packet) => packet,
+            Err(_) => {
+                fallback = true;
+                break;
+            }
+        };
+        frame_counter += 1;
+        if let Some((start, end)) = shard_range {
+            let frame = frame_counter as u64;
+            if frame > end {
+                break;
+            }
+            if frame < start {
+                if frame_counter % 200 == 1 && ctx.check_cancel().is_err() {
+                    cancelled = true;
+                    break;
+                }
+                continue;
+            }
+        }
+        if (frame_counter - 1) % 200 == 0 {
+            if effective_total > 0 {
+                let done = processed as f64 / effective_total as f64 * 90.0;
+                ctx.set_progress(done.min(90.0) as i32);
+            }
+            if ctx.check_cancel().is_err() {
+                cancelled = true;
+                break;
+            }
+        }
+        let decoded = decode_packet(&packet);
+        if !packet_exact_mode(&decoded) {
+            fallback = true;
+            break;
+        }
+        let scan = scan_frame_strict(&decoded, compiled);
+        let mut reached = false;
+        for event in &scan.events {
+            if matches!(event, ScanEvent::Hit { .. }) {
+                simulated_hits += 1;
+                if simulated_hits as i64 >= max_hits {
+                    reached = true;
+                    break;
+                }
+            }
+        }
+        if !scan.events.is_empty() {
+            deferred_events += scan.events.len();
+            if deferred_events > 500_000 || frames.len() >= 200_000 {
+                fallback = true;
+                break;
+            }
+            frames.push(scan);
+        }
+        processed += 1;
+        if reached {
+            break;
+        }
+    }
+    if fallback {
+        tshark_pcap_scan(ctx, compiled, max_hits, "");
+        return;
+    }
+    if let Some(line) = &chunk_report {
+        ctx.report(line, "debug");
+    }
+    let mut state = EmitState {
+        hits: 0,
+        flags: Vec::new(),
+        seen_flags: HashSet::new(),
+        seen_hits: HashSet::new(),
+        stopped: false,
+    };
+    for scan in frames {
+        if !emit_frame_events(ctx, &mut state, scan, max_hits, compiled) {
+            break;
+        }
+    }
+    if cancelled {
+        return;
+    }
+    let _ = state.stopped;
+    finish_native_scan(ctx, state, processed);
+}
+
+fn native_pcap_scan(    ctx: &mut FeatureContext,
     compiled: &CompiledSet,
     max_hits: i64,
     post_only: bool,
@@ -837,22 +1056,7 @@ fn native_pcap_scan(
         processed += 1;
     }
     let _ = state.stopped;
-    ctx.scan_hit_total = state.hits;
-    if processed == 0 && state.hits == 0 && state.flags.is_empty() {
-        ctx.report("没有可分析的报文", "warn");
-        return;
-    }
-    ctx.set_progress(100);
-    if !state.flags.is_empty() {
-        ctx.report("===== 汇总 flag =====", "good");
-        for flag in &state.flags {
-            ctx.report(flag, "good");
-        }
-    }
-    ctx.report(
-        &format!("关键字检测完成，共 {} 处命中", state.hits),
-        if state.hits > 0 { "info" } else { "warn" },
-    );
+    finish_native_scan(ctx, state, processed);
 }
 
 // ---------------------------------------------------------------------------
@@ -1376,5 +1580,26 @@ mod tests {
         assert!(tolerant_base64_decode("Zg=").is_none());
         assert_eq!(tolerant_base64_decode("Zg==").unwrap(), b"f");
         assert_eq!(tolerant_base64_decode("Zm9v=").unwrap(), b"foo");
+    }
+
+    #[test]
+    fn decoded_views_fast_paths_match_reference() {
+        let plain = decoded_views(b"plain text without encodings");
+        assert_eq!(plain.len(), 1);
+        assert_eq!(plain[0].0, "raw");
+        assert_eq!(plain[0].1, "plain text without encodings");
+
+        let url = decoded_views(b"x%66lag%7Burl%7D");
+        assert!(url
+            .iter()
+            .any(|(label, value)| label == "url" && value == "xflag{url}"));
+
+        let no_escape = decoded_views(b"100%zz and %2");
+        assert_eq!(no_escape.len(), 1);
+
+        let spaced = decoded_views(b"Z m x h Z 3 t 0 f Q = =");
+        assert!(spaced
+            .iter()
+            .any(|(label, value)| label == "base64" && value.contains("flag")));
     }
 }

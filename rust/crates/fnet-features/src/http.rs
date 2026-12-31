@@ -207,7 +207,40 @@ fn truncate_chars(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
 }
 
+fn skip_when_no_http(ctx: &mut FeatureContext) -> bool {
+    if ctx.tshark.is_none() {
+        return false;
+    }
+    if ctx.check_cancel().is_err() {
+        ctx.report("未发现 HTTP 流量", "warn");
+        return true;
+    }
+    let Some(scan) = fnet_core::pcap::scan_transport(&ctx.pcap) else {
+        return false;
+    };
+    if scan.any_tcp || scan.ambiguous {
+        return false;
+    }
+    if let Some(tshark) = ctx.tshark.as_ref() {
+        if tshark.protocol_prefilter {
+            let names = ["http".to_string()];
+            ctx.report(
+                &format!(
+                    "抓包中未出现 {} 协议，跳过",
+                    fnet_core::tshark::protocol_label(&names)
+                ),
+                "info",
+            );
+        }
+    }
+    ctx.report("未发现 HTTP 流量", "warn");
+    true
+}
+
 pub fn extract(ctx: &mut FeatureContext) {
+    if skip_when_no_http(ctx) {
+        return;
+    }
     let field_list: Vec<String> = FIELDS.iter().map(|s| s.to_string()).collect();
     let rows = tshark_rows(ctx, &field_list, "http", 100_000, None);
     if rows.is_empty() {
@@ -517,5 +550,69 @@ mod tests {
         let sorted = counter.most_common(None);
         assert_eq!(sorted[0], ("GET".to_string(), 2));
         assert_eq!(sorted[1], ("POST".to_string(), 1));
+    }
+
+    struct CollectLogs(std::sync::Mutex<Vec<(String, String)>>);
+
+    impl fnet_core::logger::LogSink for CollectLogs {
+        fn log(&self, text: &str, level: &str) {
+            self.0
+                .lock()
+                .unwrap()
+                .push((level.to_string(), text.to_string()));
+        }
+    }
+
+    fn write_udp_capture(path: &std::path::Path) {
+        let mut frame = vec![0u8; 12];
+        frame.extend_from_slice(&0x0800u16.to_be_bytes());
+        frame.extend_from_slice(&[0x45, 0, 0, 30, 0, 0, 0x40, 0, 64, 17, 0, 0]);
+        frame.extend_from_slice(&[10, 0, 0, 1, 10, 0, 0, 2]);
+        frame.extend_from_slice(&[0x9c, 0x40, 0x00, 0x35, 0, 10, 0, 0, b'h', b'i']);
+        let mut buf: Vec<u8> = Vec::new();
+        buf.extend_from_slice(&0xA1B2C3D4u32.to_le_bytes());
+        buf.extend_from_slice(&2u16.to_le_bytes());
+        buf.extend_from_slice(&4u16.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&65535u32.to_le_bytes());
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&frame);
+        std::fs::write(path, buf).unwrap();
+    }
+
+    #[test]
+    fn extract_skips_tshark_when_capture_has_no_tcp() {
+        let dir = tempfile::tempdir().unwrap();
+        let capture = dir.path().join("udp.pcap");
+        write_udp_capture(&capture);
+        let logs = std::sync::Arc::new(CollectLogs(std::sync::Mutex::new(Vec::new())));
+        let config = std::sync::Arc::new(fnet_core::config::Config::new(Some(
+            dir.path().join("config.ini"),
+        )));
+        let mut ctx = FeatureContext::new(
+            config,
+            logs.clone(),
+            Some(fnet_core::tshark::TShark::new("/nonexistent/tshark")),
+            capture.to_string_lossy().to_string(),
+            serde_json::Map::new(),
+            None,
+            fnet_core::context::CancelToken::new(),
+            dir.path().join("out"),
+            "pcap".to_string(),
+        );
+        extract(&mut ctx);
+        let lines = logs.0.lock().unwrap();
+        assert!(lines
+            .iter()
+            .any(|(level, text)| level == "info" && text.contains("抓包中未出现 HTTP 协议，跳过")));
+        assert!(lines
+            .iter()
+            .any(|(level, text)| level == "warn" && text == "未发现 HTTP 流量"));
+        assert!(ctx.findings.is_empty());
     }
 }

@@ -506,6 +506,7 @@ name = "fnet-bench"
 version = "2.21.3"
 dependencies = [
  "fnet-core",
+ "fnet-features",
  "serde",
  "serde_json",
 ]
