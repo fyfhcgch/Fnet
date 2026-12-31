@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -177,15 +177,28 @@ impl LogRecord {
         None
     }
 
-    /// First non-empty value among ``names`` (case/format tolerant).
-    pub fn value(&self, names: &[&str]) -> String {
-        for name in names {
+    fn lookup_name(&self, name: &str) -> Option<&str> {
+        if is_normalized_key(name) {
+            self.value_for_key(name)
+        } else {
             let key = norm_key(name);
-            if let Some(value) = self.value_for_key(&key) {
-                return value.to_string();
+            self.value_for_key(&key)
+        }
+    }
+
+    /// First non-empty trimmed value among ``names`` (borrowed).
+    pub fn value_ref(&self, names: &[&str]) -> Option<&str> {
+        for name in names {
+            if let Some(value) = self.lookup_name(name) {
+                return Some(value);
             }
         }
-        String::new()
+        None
+    }
+
+    /// First non-empty value among ``names`` (case/format tolerant).
+    pub fn value(&self, names: &[&str]) -> String {
+        self.value_ref(names).map(str::to_string).unwrap_or_default()
     }
 
     /// Source/component name used by the report (``unknown`` fallback).
@@ -211,6 +224,9 @@ pub struct LogFile {
     pub skipped: usize,
     pub truncated: bool,
     pub size: u64,
+    fields_cache: OnceLock<Vec<String>>,
+    failed_cache: OnceLock<Vec<bool>>,
+    dimensions_cache: OnceLock<Vec<String>>,
 }
 
 impl LogFile {
@@ -218,41 +234,64 @@ impl LogFile {
         format_name(&self.format)
     }
 
-    pub fn fields(&self) -> Vec<String> {
+    fn compute_fields(&self) -> Vec<String> {
         let mut seen: Vec<String> = Vec::new();
-        let mut known: HashSet<String> = HashSet::new();
+        let mut known: HashSet<&str> = HashSet::new();
         for record in &self.records {
-            for key in record.fields.keys() {
-                if known.insert(key.clone()) {
-                    seen.push(key);
+            for (key, _) in record.fields.iter() {
+                if known.insert(key) {
+                    seen.push(key.to_string());
                 }
             }
         }
         seen
     }
 
+    pub fn fields_ref(&self) -> &[String] {
+        self.fields_cache.get_or_init(|| self.compute_fields())
+    }
+
+    pub fn fields(&self) -> Vec<String> {
+        self.fields_ref().to_vec()
+    }
+
+    /// Cached failure flags shared between the log feature handlers.
+    pub fn cached_failed_flags(&self, compute: impl FnOnce(&Self) -> Vec<bool>) -> &[bool] {
+        self.failed_cache.get_or_init(|| compute(self))
+    }
+
+    /// Cached entity dimension list shared between the log feature handlers.
+    pub fn cached_entity_dimensions(
+        &self,
+        compute: impl FnOnce(&Self) -> Vec<String>,
+    ) -> &[String] {
+        self.dimensions_cache.get_or_init(|| compute(self))
+    }
+
     pub fn timespan(&self) -> (String, String, f64) {
-        let stamps: Vec<&LogRecord> = self
-            .records
-            .iter()
-            .filter(|record| record.epoch.is_some())
-            .collect();
-        if stamps.is_empty() {
-            return (String::new(), String::new(), 0.0);
+        let mut first: Option<&LogRecord> = None;
+        let mut last: Option<&LogRecord> = None;
+        for record in &self.records {
+            let Some(epoch) = record.epoch else { continue };
+            match first {
+                Some(current) if epoch < current.epoch.unwrap() => first = Some(record),
+                None => first = Some(record),
+                _ => {}
+            }
+            match last {
+                Some(current) if epoch >= current.epoch.unwrap() => last = Some(record),
+                None => last = Some(record),
+                _ => {}
+            }
         }
-        let first = stamps
-            .iter()
-            .min_by(|a, b| a.epoch.unwrap().partial_cmp(&b.epoch.unwrap()).unwrap())
-            .unwrap();
-        let last = stamps
-            .iter()
-            .max_by(|a, b| a.epoch.unwrap().partial_cmp(&b.epoch.unwrap()).unwrap())
-            .unwrap();
-        (
-            first.time.clone(),
-            last.time.clone(),
-            (last.epoch.unwrap() - first.epoch.unwrap()).max(0.0),
-        )
+        match (first, last) {
+            (Some(first), Some(last)) => (
+                first.time.clone(),
+                last.time.clone(),
+                (last.epoch.unwrap() - first.epoch.unwrap()).max(0.0),
+            ),
+            _ => (String::new(), String::new(), 0.0),
+        }
     }
 
     pub fn levels(&self) -> BTreeMap<String, usize> {
@@ -262,18 +301,18 @@ impl LogFile {
     /// Level counts in first-seen order (matches Python's dict order).
     pub fn levels_ordered(&self) -> Vec<(String, usize)> {
         let mut counts: Vec<(String, usize)> = Vec::new();
-        let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut index: HashMap<&str, usize> = HashMap::new();
         for record in &self.records {
             let name = if record.level.is_empty() {
-                "info".to_string()
+                "info"
             } else {
-                record.level.clone()
+                record.level.as_str()
             };
-            if let Some(pos) = index.get(&name) {
+            if let Some(pos) = index.get(name) {
                 counts[*pos].1 += 1;
             } else {
-                index.insert(name.clone(), counts.len());
-                counts.push((name, 1));
+                index.insert(name, counts.len());
+                counts.push((name.to_string(), 1));
             }
         }
         counts
@@ -286,14 +325,18 @@ impl LogFile {
     /// Source counts in first-seen order (matches Python's dict order).
     pub fn sources_ordered(&self) -> Vec<(String, usize)> {
         let mut counts: Vec<(String, usize)> = Vec::new();
-        let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut index: HashMap<&str, usize> = HashMap::new();
         for record in &self.records {
-            let name = record.source_name();
-            if let Some(pos) = index.get(&name) {
+            let name = if !record.source.is_empty() {
+                record.source.as_str()
+            } else {
+                record.value_ref(SOURCE_KEYS).unwrap_or("unknown")
+            };
+            if let Some(pos) = index.get(name) {
                 counts[*pos].1 += 1;
             } else {
-                index.insert(name.clone(), counts.len());
-                counts.push((name, 1));
+                index.insert(name, counts.len());
+                counts.push((name.to_string(), 1));
             }
         }
         counts
@@ -413,11 +456,6 @@ fn syslog_time_re() -> &'static Regex {
     re(&RE, r"^([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{2}:\d{2}:\d{2})")
 }
 
-fn ceph_prefix_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    re(&RE, r"^ceph:\s*")
-}
-
 fn generic_source_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     re(&RE, r"^([A-Za-z][\w.-]{0,40})(?:\[\d+\])?:\s+")
@@ -474,6 +512,16 @@ const IP_KEYS: &[&str] = &[
 // Small helpers
 // ---------------------------------------------------------------------------
 
+fn is_normalized_key(key: &str) -> bool {
+    !key.is_empty()
+        && !key.starts_with('_')
+        && !key.ends_with('_')
+        && !key.contains("__")
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
 /// ``"Client IP"`` / ``"ClientID"`` -> ``"client_ip"`` / ``"client_id"``.
 pub fn norm_key(label: &str) -> String {
     let mut text = String::new();
@@ -505,19 +553,20 @@ fn boundary_ok(text: &str, start: usize, end: usize, is_bad: impl Fn(char) -> bo
 /// Ordered, de-duplicated IP addresses found in ``text``.
 pub fn extract_ips(text: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut seen: HashSet<&str> = HashSet::new();
     if text.contains('.') {
         for mat in ipv4_re().find_iter(text) {
             let value = mat.as_str();
             if !boundary_ok(text, mat.start(), mat.end(), |ch| ch.is_ascii_digit() || ch == '.') {
                 continue;
             }
-            if value.parse::<Ipv4Addr>().is_ok() && seen.insert(value.to_string()) {
+            if value.parse::<Ipv4Addr>().is_ok() && seen.insert(value) {
                 found.push(value.to_string());
             }
         }
     }
-    if text.contains(':') {
+    let colon_count = text.bytes().filter(|&b| b == b':').count();
+    if colon_count >= 2 && (text.contains("::") || colon_count >= 6) {
         for mat in ipv6_re().find_iter(text) {
             let value = mat.as_str();
             if value.matches(':').count() < 2 {
@@ -527,7 +576,7 @@ pub fn extract_ips(text: &str) -> Vec<String> {
             if !boundary_ok(text, mat.start(), mat.end(), bad) {
                 continue;
             }
-            if value.parse::<Ipv6Addr>().is_ok() && seen.insert(value.to_string()) {
+            if value.parse::<Ipv6Addr>().is_ok() && seen.insert(value) {
                 found.push(value.to_string());
             }
         }
@@ -535,10 +584,76 @@ pub fn extract_ips(text: &str) -> Vec<String> {
     found
 }
 
+fn level_candidates(first: u8) -> &'static [usize] {
+    match first {
+        b'f' => &[0, 8, 9, 13],
+        b'c' => &[1, 2],
+        b'p' => &[3],
+        b'e' => &[4, 6, 7],
+        b'a' => &[5],
+        b'd' => &[10, 17],
+        b'i' => &[11],
+        b'u' => &[12],
+        b'w' => &[14],
+        b't' => &[15, 16, 18],
+        _ => &[],
+    }
+}
+
+fn level_from_ascii(text: &str) -> Option<&'static str> {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut best: Option<usize> = None;
+    for (index, &byte) in bytes.iter().enumerate() {
+        let lowered = byte.to_ascii_lowercase();
+        for &word_index in level_candidates(lowered) {
+            let (word, level) = LEVEL_WORDS[word_index];
+            let word_bytes = word.as_bytes();
+            if index + word_bytes.len() > len {
+                continue;
+            }
+            let matches = bytes[index..index + word_bytes.len()]
+                .iter()
+                .zip(word_bytes.iter())
+                .all(|(&b, &w)| b.to_ascii_lowercase() == w);
+            if !matches {
+                continue;
+            }
+            let before_bad = index > 0
+                && {
+                    let b = bytes[index - 1].to_ascii_lowercase();
+                    b.is_ascii_lowercase() || b.is_ascii_digit()
+                };
+            if before_bad {
+                continue;
+            }
+            let after_index = index + word_bytes.len();
+            let after_bad = after_index < len
+                && {
+                    let b = bytes[after_index].to_ascii_lowercase();
+                    b.is_ascii_lowercase() || b.is_ascii_digit()
+                };
+            if after_bad {
+                continue;
+            }
+            if best.map(|current| word_index < current).unwrap_or(true) {
+                best = Some(word_index);
+                if word_index == 0 {
+                    return Some(level);
+                }
+            }
+        }
+    }
+    best.map(|index| LEVEL_WORDS[index].1)
+}
+
 pub fn level_from_text(text: &str) -> String {
+    if text.is_ascii() {
+        return level_from_ascii(text).unwrap_or("").to_string();
+    }
     let lowered = text.to_lowercase();
     for (word, level) in LEVEL_WORDS {
-        let Some(pos) = lowered.find(word) else {
+        let Some(_pos) = lowered.find(word) else {
             continue;
         };
         let mut search_from = 0usize;
@@ -557,7 +672,6 @@ pub fn level_from_text(text: &str) -> String {
                 break;
             }
         }
-        let _ = pos;
     }
     String::new()
 }
@@ -570,12 +684,108 @@ fn epoch_of_datetime(stamp: DateTime<FixedOffset>) -> f64 {
     stamp.timestamp() as f64 + stamp.timestamp_subsec_nanos() as f64 / 1e9
 }
 
+fn digits_u32(bytes: &[u8], start: usize, len: usize) -> Option<u32> {
+    let mut value = 0u32;
+    for &byte in &bytes[start..start + len] {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        value = value * 10 + (byte - b'0') as u32;
+    }
+    Some(value)
+}
+
+fn parse_time_iso_fast(text: &str) -> Option<(String, Option<f64>)> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 19 {
+        return None;
+    }
+    if !(bytes[4] == b'-' || bytes[4] == b'/') || !(bytes[7] == b'-' || bytes[7] == b'/') {
+        return None;
+    }
+    if !(bytes[10] == b'T' || bytes[10] == b' ') || bytes[13] != b':' || bytes[16] != b':' {
+        return None;
+    }
+    let year = digits_u32(bytes, 0, 4)?;
+    if year == 0 {
+        return None;
+    }
+    let month = digits_u32(bytes, 5, 2)?;
+    let day = digits_u32(bytes, 8, 2)?;
+    let hour = digits_u32(bytes, 11, 2)?;
+    let minute = digits_u32(bytes, 14, 2)?;
+    let second = digits_u32(bytes, 17, 2)?;
+    let date = chrono::NaiveDate::from_ymd_opt(year as i32, month, day)?;
+    chrono::NaiveTime::from_hms_opt(hour, minute, second)?;
+    let mut pos = 19usize;
+    let mut nanos = 0u32;
+    if pos < bytes.len() && (bytes[pos] == b'.' || bytes[pos] == b',') {
+        let start = pos + 1;
+        let mut end = start;
+        while end < bytes.len() && end - start < 6 && bytes[end].is_ascii_digit() {
+            end += 1;
+        }
+        if end > start {
+            let mut value = 0u32;
+            for &byte in &bytes[start..end] {
+                value = value * 10 + (byte - b'0') as u32;
+            }
+            let len = (end - start) as u32;
+            nanos = value * 10u32.pow(9 - len);
+            pos = end;
+        }
+    }
+    let mut offset_secs = 0i64;
+    if pos < bytes.len() {
+        if bytes[pos] == b'Z' {
+            pos += 1;
+        } else if bytes[pos] == b'+' || bytes[pos] == b'-' {
+            let sign = if bytes[pos] == b'+' { 1i64 } else { -1i64 };
+            let mut cursor = pos + 1;
+            if cursor + 2 <= bytes.len() {
+                if let Some(hours) = digits_u32(bytes, cursor, 2) {
+                    cursor += 2;
+                    if cursor < bytes.len() && bytes[cursor] == b':' {
+                        cursor += 1;
+                    }
+                    if cursor + 2 <= bytes.len() {
+                        if let Some(minutes) = digits_u32(bytes, cursor, 2) {
+                            offset_secs = sign * (hours as i64 * 3600 + minutes as i64 * 60);
+                            pos = cursor + 2;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let _ = pos;
+    let seconds = date
+        .and_hms_opt(hour, minute, second)
+        .unwrap()
+        .and_utc()
+        .timestamp()
+        - offset_secs;
+    let display = format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        year, month, day, hour, minute, second
+    );
+    let epoch = seconds as f64 + nanos as f64 / 1e9;
+    Some((display, Some(epoch)))
+}
+
 /// Best-effort timestamp parser.  Naive times are interpreted as UTC.
 pub fn parse_time(value: &str) -> (String, Option<f64>) {
     let text = value.trim().trim_matches(|ch| ch == '[' || ch == ']');
     if text.is_empty() {
         return (String::new(), None);
     }
+    if let Some(result) = parse_time_iso_fast(text) {
+        return result;
+    }
+    parse_time_slow(text)
+}
+
+fn parse_time_slow(text: &str) -> (String, Option<f64>) {
     if let Some(caps) = iso_re().captures(text) {
         let date = caps.get(1).unwrap().as_str().replace('/', "-");
         let clock = caps.get(2).unwrap().as_str();
@@ -695,13 +905,6 @@ fn level_from_priority(pri: Option<&str>) -> String {
     .to_string()
 }
 
-fn strip_time(text: &str, match_end: Option<usize>) -> String {
-    match match_end {
-        Some(end) if end <= text.len() => text[end..].trim().to_string(),
-        _ => text.trim().to_string(),
-    }
-}
-
 fn is_label_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_' | b'.' | b'/' | b'-')
 }
@@ -777,7 +980,7 @@ fn label_colon_at(text: &str, start: usize) -> Option<(usize, usize)> {
     None
 }
 
-fn match_kv_at(text: &str, start: usize) -> Option<(usize, String, String)> {
+fn match_kv_at<'a>(text: &'a str, start: usize) -> Option<(usize, &'a str, &'a str)> {
     let (colon, label_end) = label_colon_at(text, start)?;
     let len = text.len();
     let bytes = text.as_bytes();
@@ -806,14 +1009,10 @@ fn match_kv_at(text: &str, start: usize) -> Option<(usize, String, String)> {
     }
     let trimmed = text[value_start..t].trim_end();
     let value_end = value_start + trimmed.len();
-    Some((
-        value_end,
-        text[start..label_end].to_string(),
-        trimmed.to_string(),
-    ))
+    Some((value_end, &text[start..label_end], trimmed))
 }
 
-fn find_kv_pairs(text: &str) -> Vec<(usize, usize, String, String)> {
+fn find_kv_pairs(text: &str) -> Vec<(usize, usize, &str, &str)> {
     let bytes = text.as_bytes();
     let len = bytes.len();
     let mut pairs = Vec::new();
@@ -840,76 +1039,131 @@ fn find_kv_pairs(text: &str) -> Vec<(usize, usize, String, String)> {
     pairs
 }
 
+fn is_url_label(label: &str) -> bool {
+    URL_LABELS
+        .iter()
+        .any(|item| item.eq_ignore_ascii_case(label))
+}
+
 /// Extract ``key: value`` / ``key=value`` pairs and the bare message.
 pub fn kv_fields(text: &str) -> (FieldMap, String) {
     let mut fields = FieldMap::new();
     let mut spans: Vec<(usize, usize)> = Vec::new();
     for (start, end, label, value) in find_kv_pairs(text) {
-        if value.is_empty() || URL_LABELS.contains(&label.to_lowercase().as_str()) {
-            continue;
-        }
-        let key = norm_key(&label);
-        if key.is_empty() || key.chars().all(|ch| ch.is_ascii_digit()) {
-            continue;
-        }
-        fields.setdefault(&key, &value);
-        spans.push((start, end));
-    }
-    for caps in eq_re().captures_iter(text) {
-        let whole = caps.get(0).unwrap();
-        let start = whole.start();
-        if start > 0 && text.as_bytes()[start - 1].is_ascii_alphanumeric() {
-            continue;
-        }
-        let label = caps.get(1).unwrap().as_str().trim();
-        let value = caps
-            .get(2)
-            .unwrap()
-            .as_str()
-            .trim()
-            .trim_matches(|ch| ch == '"' || ch == '\'');
-        if value.is_empty() || URL_LABELS.contains(&label.to_lowercase().as_str()) {
+        if value.is_empty() || is_url_label(label) {
             continue;
         }
         let key = norm_key(label);
-        if !key.is_empty() && !key.chars().all(|ch| ch.is_ascii_digit()) {
-            fields.setdefault(&key, value);
-            spans.push((start, whole.end()));
+        if key.is_empty() || key.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if !fields.contains_key(&key) {
+            fields.entries.push((key, value.to_string()));
+        }
+        spans.push((start, end));
+    }
+    if text.contains('=') {
+        for caps in eq_re().captures_iter(text) {
+            let whole = caps.get(0).unwrap();
+            let start = whole.start();
+            if start > 0 && text.as_bytes()[start - 1].is_ascii_alphanumeric() {
+                continue;
+            }
+            let label = caps.get(1).unwrap().as_str().trim();
+            let value = caps
+                .get(2)
+                .unwrap()
+                .as_str()
+                .trim()
+                .trim_matches(|ch| ch == '"' || ch == '\'');
+            if value.is_empty() || is_url_label(label) {
+                continue;
+            }
+            let key = norm_key(label);
+            if !key.is_empty() && !key.bytes().all(|b| b.is_ascii_digit()) {
+                if !fields.contains_key(&key) {
+                    fields.entries.push((key, value.to_string()));
+                }
+                spans.push((start, whole.end()));
+            }
         }
     }
-    spans.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
-    let mut bare = text.to_string();
-    for (start, end) in &spans {
-        let len = bare.len();
-        let s = (*start).min(len);
-        let e = (*end).min(len);
-        if s <= e {
-            let mut next = String::with_capacity(len - (e - s) + 1);
-            next.push_str(&bare[..s]);
-            next.push(' ');
-            next.push_str(&bare[e..]);
-            bare = next;
+    let bare = if spans.is_empty() {
+        text.to_string()
+    } else {
+        let mut ascending = spans.clone();
+        ascending.sort_unstable();
+        let non_overlapping = ascending.windows(2).all(|pair| pair[0].1 <= pair[1].0);
+        if non_overlapping {
+            let mut out = String::with_capacity(text.len() + ascending.len());
+            let mut cursor = 0usize;
+            for (start, end) in &ascending {
+                let s = (*start).min(text.len());
+                let e = (*end).min(text.len());
+                if cursor < s {
+                    out.push_str(&text[cursor..s]);
+                }
+                if s <= e {
+                    out.push(' ');
+                }
+                cursor = e.max(cursor);
+            }
+            if cursor < text.len() {
+                out.push_str(&text[cursor..]);
+            }
+            out
+        } else {
+            let mut bare = text.to_string();
+            let mut descending = spans.clone();
+            descending.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+            for (start, end) in &descending {
+                let len = bare.len();
+                let s = (*start).min(len);
+                let e = (*end).min(len);
+                if s <= e {
+                    let mut next = String::with_capacity(len - (e - s) + 1);
+                    next.push_str(&bare[..s]);
+                    next.push(' ');
+                    next.push_str(&bare[e..]);
+                    bare = next;
+                }
+            }
+            bare
+        }
+    };
+    let mut message = String::new();
+    for part in bare.split(|ch| matches!(ch, ',' | ';' | '|')) {
+        let trimmed = part.trim();
+        if !trimmed.is_empty() {
+            if !message.is_empty() {
+                message.push_str(", ");
+            }
+            message.push_str(trimmed);
         }
     }
-    let parts: Vec<String> = bare
-        .split(|ch| matches!(ch, ',' | ';' | '|'))
-        .map(|part| part.trim().to_string())
-        .filter(|part| !part.is_empty())
-        .collect();
-    (fields, parts.join(", "))
+    (fields, message)
 }
 
-fn finish(mut record: LogRecord, message: &str) -> LogRecord {
+fn finish(mut record: LogRecord, message: String) -> LogRecord {
     if record.raw.len() > MAX_LINE && record.raw.chars().count() > MAX_LINE {
         record.raw = record.raw.chars().take(MAX_LINE).collect();
     }
     if record.message.is_empty() {
-        let fallback = if message.is_empty() {
-            record.raw.clone()
+        if message.is_empty() {
+            let trimmed = record.raw.trim();
+            record.message = if trimmed.len() == record.raw.len() {
+                record.raw.clone()
+            } else {
+                trimmed.to_string()
+            };
         } else {
-            message.to_string()
-        };
-        record.message = fallback.trim().to_string();
+            let trimmed = message.trim();
+            record.message = if trimmed.len() == message.len() {
+                message
+            } else {
+                trimmed.to_string()
+            };
+        }
     }
     if record.level.is_empty() {
         record.level = level_from_text(&record.raw);
@@ -932,34 +1186,132 @@ fn finish(mut record: LogRecord, message: &str) -> LogRecord {
 // Format-specific parsers
 // ---------------------------------------------------------------------------
 
-fn parse_ceph(line: &str, lineno: usize) -> LogRecord {
-    let matched = iso_re().find(line);
-    let (time_text, epoch) = matched
-        .as_ref()
-        .map(|m| parse_time(m.as_str()))
-        .unwrap_or_else(|| (String::new(), None));
-    let body = strip_time(line, matched.map(|m| m.end()));
-    let body = ceph_prefix_re()
-        .replace(&body, "")
-        .to_string();
-    let (mut fields, bare) = kv_fields(&body);
-    let message = if bare.is_empty() {
-        body.clone()
-    } else {
-        bare.clone()
+fn iso_prefix_end(line: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut pos = 0usize;
+    while pos < bytes.len()
+        && matches!(bytes[pos], b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
+    {
+        pos += 1;
+    }
+    if pos < bytes.len() && bytes[pos] == b'[' {
+        pos += 1;
+    }
+    if pos + 19 > bytes.len() {
+        return None;
+    }
+    let b = &bytes[pos..];
+    if !(b[4] == b'-' || b[4] == b'/') || !(b[7] == b'-' || b[7] == b'/') {
+        return None;
+    }
+    if !(b[10] == b'T' || b[10] == b' ') || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    for &index in &[0usize, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18] {
+        if !b[index].is_ascii_digit() {
+            return None;
+        }
+    }
+    let mut end = pos + 19;
+    if end < bytes.len() && (bytes[end] == b'.' || bytes[end] == b',') {
+        let start = end + 1;
+        let mut cursor = start;
+        while cursor < bytes.len() && cursor - start < 6 && bytes[cursor].is_ascii_digit() {
+            cursor += 1;
+        }
+        if cursor > start {
+            end = cursor;
+        }
+    }
+    if end < bytes.len() {
+        if bytes[end] == b'Z' {
+            end += 1;
+        } else if bytes[end] == b'+' || bytes[end] == b'-' {
+            let mut cursor = end + 1;
+            if cursor + 2 <= bytes.len()
+                && bytes[cursor].is_ascii_digit()
+                && bytes[cursor + 1].is_ascii_digit()
+            {
+                cursor += 2;
+                if cursor < bytes.len() && bytes[cursor] == b':' {
+                    cursor += 1;
+                }
+                if cursor + 2 <= bytes.len()
+                    && bytes[cursor].is_ascii_digit()
+                    && bytes[cursor + 1].is_ascii_digit()
+                {
+                    end = cursor + 2;
+                }
+            }
+        }
+    }
+    if end < bytes.len() && bytes[end] == b']' {
+        end += 1;
+    }
+    Some(end)
+}
+
+fn find_iso_match(line: &str) -> Option<(usize, String, Option<f64>)> {
+    if let Some(end) = iso_prefix_end(line) {
+        let (time, epoch) = parse_time(&line[..end]);
+        return Some((end, time, epoch));
+    }
+    let matched = iso_re().find(line)?;
+    let (time, epoch) = parse_time(matched.as_str());
+    Some((matched.end(), time, epoch))
+}
+
+fn find_time_match(line: &str) -> Option<(usize, String, Option<f64>)> {
+    if let Some(found) = find_iso_match(line) {
+        return Some(found);
+    }
+    let matched = epoch_re().find(line)?;
+    let (time, epoch) = parse_time(matched.as_str());
+    Some((matched.end(), time, epoch))
+}
+
+fn slice_after_time<'a>(line: &'a str, time_end: Option<usize>) -> &'a str {
+    let rest = match time_end {
+        Some(end) if end <= line.len() => &line[end..],
+        _ => line,
     };
+    rest.trim()
+}
+
+fn push_default(fields: &mut FieldMap, key: &str, value: &str) {
+    if !fields.contains_key(key) {
+        fields.entries.push((key.to_string(), value.to_string()));
+    }
+}
+
+fn parse_ceph(raw: String, lineno: usize) -> LogRecord {
+    let line = raw.as_str();
+    let (time_end, time_text, epoch) = match find_iso_match(line) {
+        Some((end, time, epoch)) => (Some(end), time, epoch),
+        None => (None, String::new(), None),
+    };
+    let mut body = slice_after_time(line, time_end);
+    if let Some(rest) = body.strip_prefix("ceph:") {
+        body = rest.trim_start();
+    }
+    let (mut fields, bare) = kv_fields(body);
     if !bare.is_empty() {
         fields.setdefault("event", &bare);
     }
+    let message = if bare.is_empty() {
+        body.to_string()
+    } else {
+        bare
+    };
     if let Some(value) = fields.get("client_ip").map(str::to_string) {
-        fields.setdefault("ip", &value);
+        push_default(&mut fields, "ip", &value);
     }
     if let Some(value) = fields.get("client_id").map(str::to_string) {
-        fields.setdefault("user", &value);
+        push_default(&mut fields, "user", &value);
     }
     let record = LogRecord {
         line: lineno,
-        raw: line.to_string(),
+        raw,
         time: time_text,
         epoch,
         level: String::new(),
@@ -968,32 +1320,30 @@ fn parse_ceph(line: &str, lineno: usize) -> LogRecord {
         fields,
         ips: Vec::new(),
     };
-    finish(record, &message)
+    finish(record, message)
 }
 
-fn parse_generic(line: &str, lineno: usize) -> LogRecord {
-    let matched = iso_re().find(line).or_else(|| epoch_re().find(line));
-    let (time_text, epoch) = matched
-        .as_ref()
-        .map(|m| parse_time(m.as_str()))
-        .unwrap_or_else(|| (String::new(), None));
-    let mut body = strip_time(line, matched.map(|m| m.end()));
+fn parse_generic(raw: String, lineno: usize) -> LogRecord {
+    let line = raw.as_str();
+    let (time_end, time_text, epoch) = match find_time_match(line) {
+        Some((end, time, epoch)) => (Some(end), time, epoch),
+        None => (None, String::new(), None),
+    };
+    let mut body = slice_after_time(line, time_end);
     let mut source = String::new();
-    if let Some(caps) = generic_source_re()
-        .captures(&body)
-    {
+    if let Some(caps) = generic_source_re().captures(body) {
         source = caps.get(1).unwrap().as_str().to_string();
-        body = body[caps.get(0).unwrap().end()..].to_string();
+        body = &body[caps.get(0).unwrap().end()..];
     }
-    let (fields, bare) = kv_fields(&body);
+    let (fields, bare) = kv_fields(body);
     let message = if bare.is_empty() {
-        body.clone()
+        body.to_string()
     } else {
-        bare.clone()
+        bare
     };
     let record = LogRecord {
         line: lineno,
-        raw: line.to_string(),
+        raw,
         time: time_text,
         epoch,
         level: String::new(),
@@ -1002,10 +1352,11 @@ fn parse_generic(line: &str, lineno: usize) -> LogRecord {
         fields,
         ips: Vec::new(),
     };
-    finish(record, &message)
+    finish(record, message)
 }
 
-fn parse_syslog(line: &str, lineno: usize) -> LogRecord {
+fn parse_syslog(raw: String, lineno: usize) -> LogRecord {
+    let line = raw.as_str();
     if let Some(caps) = rfc5424_re().captures(line) {
         let ts = caps.name("ts").map(|m| m.as_str()).unwrap_or("");
         let (time_text, epoch) = parse_time(ts);
@@ -1020,21 +1371,23 @@ fn parse_syslog(line: &str, lineno: usize) -> LogRecord {
             }
         }
         let message = caps.name("msg").map(|m| m.as_str()).unwrap_or("").trim().to_string();
+        let level = level_from_priority(caps.name("pri").map(|m| m.as_str()));
+        let source = if app != "-" { app.to_string() } else { String::new() };
         let record = LogRecord {
             line: lineno,
-            raw: line.to_string(),
+            raw,
             time: time_text,
             epoch,
-            level: level_from_priority(caps.name("pri").map(|m| m.as_str())),
-            source: if app != "-" { app.to_string() } else { String::new() },
+            level,
+            source,
             message: String::new(),
             fields,
             ips: Vec::new(),
         };
-        return finish(record, &message);
+        return finish(record, message);
     }
     let Some(caps) = syslog_re().captures(line) else {
-        return parse_generic(line, lineno);
+        return parse_generic(raw, lineno);
     };
     let mon = caps.name("mon").map(|m| m.as_str()).unwrap_or("");
     let day = caps.name("day").map(|m| m.as_str()).unwrap_or("");
@@ -1054,23 +1407,25 @@ fn parse_syslog(line: &str, lineno: usize) -> LogRecord {
         fields.insert("pid", pid);
     }
     let message = caps.name("msg").map(|m| m.as_str()).unwrap_or("").trim().to_string();
+    let source = proc_name.to_string();
+    let level = level_from_priority(caps.name("pri").map(|m| m.as_str()));
     let record = LogRecord {
         line: lineno,
-        raw: line.to_string(),
+        raw,
         time: time_text,
         epoch,
-        level: level_from_priority(caps.name("pri").map(|m| m.as_str())),
-        source: proc_name.to_string(),
+        level,
+        source,
         message: String::new(),
         fields,
         ips: Vec::new(),
     };
-    finish(record, &message)
+    finish(record, message)
 }
 
-fn parse_sshd(line: &str, lineno: usize) -> LogRecord {
-    let mut record = parse_syslog(line, lineno);
-    let message = record.message.clone();
+fn parse_sshd(raw: String, lineno: usize) -> LogRecord {
+    let mut record = parse_syslog(raw, lineno);
+    let message = std::mem::take(&mut record.message);
     let failed = ssh_fail_re().captures(&message);
     let accepted = ssh_accept_re().captures(&message);
     let invalid = ssh_invalid_re().captures(&message);
@@ -1097,12 +1452,14 @@ fn parse_sshd(line: &str, lineno: usize) -> LogRecord {
     if record.source.is_empty() {
         record.source = "sshd".into();
     }
+    record.message = message;
     record
 }
 
-fn parse_apache(line: &str, lineno: usize) -> LogRecord {
+fn parse_apache(raw: String, lineno: usize) -> LogRecord {
+    let line = raw.as_str();
     let Some(caps) = apache_re().captures(line) else {
-        return parse_generic(line, lineno);
+        return parse_generic(raw, lineno);
     };
     let time_raw = caps.name("time").map(|m| m.as_str()).unwrap_or("");
     let (time_text, epoch) = parse_time(time_raw);
@@ -1141,13 +1498,17 @@ fn parse_apache(line: &str, lineno: usize) -> LogRecord {
     } else {
         "info"
     };
-    let message = if request.is_empty() { line } else { request };
+    let message = if request.is_empty() {
+        line.to_string()
+    } else {
+        request.to_string()
+    };
     if let Some(value) = fields.get("ip").map(str::to_string) {
-        fields.setdefault("client_ip", &value);
+        push_default(&mut fields, "client_ip", &value);
     }
     let record = LogRecord {
         line: lineno,
-        raw: line.to_string(),
+        raw,
         time: time_text,
         epoch,
         level: level.into(),
@@ -1207,8 +1568,8 @@ fn pick_field(fields: &FieldMap, keys: &[&str]) -> String {
     String::new()
 }
 
-fn parse_jsonl(payload: &str, lineno: usize, raw: &str) -> Option<LogRecord> {
-    let value: Value = serde_json::from_str(payload).ok()?;
+fn parse_jsonl(raw: String, lineno: usize) -> Option<LogRecord> {
+    let value: Value = serde_json::from_str(raw.as_str()).ok()?;
     let object = value.as_object()?;
     let mut fields = FieldMap::new();
     flatten_json(&Value::Object(object.clone()), "", &mut fields, 0);
@@ -1220,11 +1581,11 @@ fn parse_jsonl(payload: &str, lineno: usize, raw: &str) -> Option<LogRecord> {
     let source = pick_field(&fields, SOURCE_KEYS);
     let mut message = pick_field(&fields, MESSAGE_KEYS);
     if message.is_empty() {
-        message = raw.to_string();
+        message = raw.clone();
     }
     let record = LogRecord {
         line: lineno,
-        raw: raw.to_string(),
+        raw,
         time: time_text,
         epoch,
         level,
@@ -1233,10 +1594,10 @@ fn parse_jsonl(payload: &str, lineno: usize, raw: &str) -> Option<LogRecord> {
         fields,
         ips: Vec::new(),
     };
-    Some(finish(record, &message))
+    Some(finish(record, message))
 }
 
-fn parse_csv_row(fields: FieldMap, raw: &str, lineno: usize) -> LogRecord {
+fn parse_csv_row(fields: FieldMap, raw: String, lineno: usize) -> LogRecord {
     let (time_text, epoch) = parse_time(&pick_field(&fields, TIME_KEYS));
     let mut level = pick_field(&fields, LEVEL_KEYS).to_lowercase();
     if !matches!(level.as_str(), "debug" | "info" | "good" | "warn" | "error") {
@@ -1244,11 +1605,11 @@ fn parse_csv_row(fields: FieldMap, raw: &str, lineno: usize) -> LogRecord {
     }
     let mut message = pick_field(&fields, MESSAGE_KEYS);
     if message.is_empty() {
-        message = raw.to_string();
+        message = raw.clone();
     }
     let mut record = LogRecord {
         line: lineno,
-        raw: raw.to_string(),
+        raw,
         time: time_text,
         epoch,
         level,
@@ -1279,7 +1640,7 @@ fn parse_csv_row(fields: FieldMap, raw: &str, lineno: usize) -> LogRecord {
             }
         }
     }
-    finish(record, &message)
+    finish(record, message)
 }
 
 // ---------------------------------------------------------------------------
@@ -1414,14 +1775,27 @@ fn csv_row(line: &str, header: &[String], delimiter: char) -> Option<FieldMap> {
     Some(fields)
 }
 
+fn clean_line_in_place(raw: &mut String) {
+    while raw.starts_with('\u{feff}') {
+        raw.drain(..'\u{feff}'.len_utf8());
+    }
+    while raw.ends_with('\u{feff}') {
+        raw.pop();
+    }
+    while raw.ends_with('\r') || raw.ends_with('\n') {
+        raw.pop();
+    }
+}
+
 fn parse_lines(
-    lines: &[String],
+    lines: Vec<String>,
     name: &str,
     fmt: &str,
     size: u64,
     limit: usize,
     mut truncated: bool,
 ) -> LogFile {
+    let total_lines = lines.len();
     let mut records: Vec<LogRecord> = Vec::new();
     let mut skipped = 0usize;
     let mut header: Option<Vec<String>> = None;
@@ -1434,14 +1808,13 @@ fn parse_lines(
     } else {
         ','
     };
-    for (index, raw) in lines.iter().enumerate() {
+    for (index, mut raw) in lines.into_iter().enumerate() {
         if records.len() >= limit {
             truncated = true;
             break;
         }
-        let line = raw
-            .trim_matches('\u{feff}')
-            .trim_end_matches(['\r', '\n']);
+        clean_line_in_place(&mut raw);
+        let line = raw.as_str();
         if line.trim().is_empty() {
             skipped += 1;
             continue;
@@ -1456,22 +1829,22 @@ fn parse_lines(
                 skipped += 1;
                 continue;
             };
-            records.push(parse_csv_row(fields, line, lineno));
+            records.push(parse_csv_row(fields, raw, lineno));
             continue;
         }
         if fmt == "jsonl" {
-            match parse_jsonl(line, lineno, line) {
+            match parse_jsonl(raw, lineno) {
                 Some(record) => records.push(record),
                 None => skipped += 1,
             }
             continue;
         }
         let record = match fmt {
-            "ceph" => parse_ceph(line, lineno),
-            "syslog" => parse_syslog(line, lineno),
-            "sshd" => parse_sshd(line, lineno),
-            "apache" => parse_apache(line, lineno),
-            _ => parse_generic(line, lineno),
+            "ceph" => parse_ceph(raw, lineno),
+            "syslog" => parse_syslog(raw, lineno),
+            "sshd" => parse_sshd(raw, lineno),
+            "apache" => parse_apache(raw, lineno),
+            _ => parse_generic(raw, lineno),
         };
         records.push(record);
     }
@@ -1479,10 +1852,11 @@ fn parse_lines(
         path: name.to_string(),
         format: fmt.to_string(),
         records,
-        total_lines: lines.len(),
+        total_lines,
         skipped,
         truncated,
         size,
+        ..Default::default()
     }
 }
 
@@ -1490,7 +1864,7 @@ fn parse_lines(
 pub fn parse_text(text: &str, name: &str) -> LogFile {
     let lines: Vec<String> = text.lines().map(str::to_string).collect();
     let fmt = detect_format(&lines[..lines.len().min(200)], name);
-    parse_lines(&lines, name, &fmt, text.len() as u64, MAX_RECORDS, false)
+    parse_lines(lines, name, &fmt, text.len() as u64, MAX_RECORDS, false)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1567,8 +1941,8 @@ pub fn parse_path_shared<P: AsRef<Path>>(path: P, limit: usize) -> Arc<LogFile> 
             return entry.log.clone();
         }
     }
-    let bytes = match fs::read(&expanded_path) {
-        Ok(bytes) => bytes,
+    let file = match fs::File::open(&expanded_path) {
+        Ok(file) => file,
         Err(_) => {
             return Arc::new(LogFile {
                 path: expanded,
@@ -1578,27 +1952,47 @@ pub fn parse_path_shared<P: AsRef<Path>>(path: P, limit: usize) -> Arc<LogFile> 
             })
         }
     };
-    let text = String::from_utf8_lossy(&bytes);
+    let mut reader = BufReader::with_capacity(256 * 1024, file);
     let mut lines: Vec<String> = Vec::new();
     let mut head: Vec<String> = Vec::new();
     let mut truncated = false;
-    for (index, line) in text.lines().enumerate() {
-        let cleaned = line.trim_end_matches('\r');
-        if head.len() < 200 && !cleaned.trim().is_empty() {
-            head.push(cleaned.to_string());
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut index = 0usize;
+    loop {
+        buffer.clear();
+        let read = match reader.read_until(b'\n', &mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(_) => break,
+        };
+        let mut slice = &buffer[..read];
+        if slice.last() == Some(&b'\n') {
+            slice = &slice[..slice.len() - 1];
+        }
+        let lossy;
+        let line: &str = match std::str::from_utf8(slice) {
+            Ok(text) => text.trim_end_matches('\r'),
+            Err(_) => {
+                lossy = String::from_utf8_lossy(slice);
+                lossy.trim_end_matches('\r')
+            }
+        };
+        if head.len() < 200 && !line.trim().is_empty() {
+            head.push(line.to_string());
         }
         if index < limit {
-            lines.push(cleaned.to_string());
+            lines.push(line.to_string());
         } else {
             truncated = true;
             if head.len() >= 200 {
                 break;
             }
         }
+        index += 1;
     }
     let fmt = detect_format(&head, &expanded);
     let log = Arc::new(parse_lines(
-        &lines,
+        lines,
         &expanded,
         &fmt,
         meta.len(),
@@ -1766,5 +2160,66 @@ mod tests {
         assert!((span - 10.0).abs() < 1e-6);
         assert_eq!(log.levels().get("info"), Some(&1));
         assert_eq!(log.sources().get("unknown"), Some(&2));
+    }
+
+    #[test]
+    fn parse_time_fast_path_matches_slow_path() {
+        for sample in [
+            "2026-01-02T03:04:05.123456+0000",
+            "2026-01-02 03:04:05",
+            "2026/01/02T03:04:05Z",
+            "2026-01-02T03:04:05.1-0700",
+            "2026-01-02T03:04:05.1234567Z",
+            "2026-02-30T00:00:00Z",
+            "2026-01-02T24:00:00Z",
+            "2026-01-02T03:04:05+01:30",
+            "2026-01-02T03:04:05z",
+            "[2026-01-02T03:04:05.123]",
+        ] {
+            let trimmed = sample.trim().trim_matches(|ch| ch == '[' || ch == ']');
+            assert_eq!(
+                parse_time(sample),
+                parse_time_slow(trimmed),
+                "sample={sample}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_path_shared_streams_and_matches_parse_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.log");
+        let mut content = String::new();
+        for index in 1..=5 {
+            content.push_str(&format!(
+                "2026-01-02T03:04:0{index}Z info event: value{index}\n"
+            ));
+        }
+        fs::write(&path, &content).unwrap();
+        let shared = parse_path_shared(&path, 3);
+        assert_eq!(shared.records.len(), 3);
+        assert!(shared.truncated);
+        assert_eq!(shared.total_lines, 3);
+        let text = parse_text(&content, "x.log");
+        assert_eq!(text.records.len(), 5);
+        for (a, b) in shared.records.iter().zip(text.records.iter()) {
+            assert_eq!(a.raw, b.raw);
+            assert_eq!(a.time, b.time);
+            assert_eq!(a.epoch, b.epoch);
+            assert_eq!(a.level, b.level);
+            assert_eq!(a.source, b.source);
+            assert_eq!(a.message, b.message);
+            assert_eq!(a.fields, b.fields);
+            assert_eq!(a.ips, b.ips);
+        }
+        let again = parse_path_shared(&path, 3);
+        assert_eq!(again.records.len(), 3);
+        assert_eq!(again.records[0].raw, shared.records[0].raw);
+    }
+
+    #[test]
+    fn extract_ips_keeps_full_ipv6_addresses() {
+        let ips = extract_ips("from 1:2:3:4:5:6:7:8 to 2001:db8::1");
+        assert_eq!(ips, vec!["1:2:3:4:5:6:7:8", "2001:db8::1"]);
     }
 }

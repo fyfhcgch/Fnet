@@ -496,6 +496,313 @@ pub fn count_packets<P: AsRef<Path>>(path: P) -> u64 {
     }
 }
 
+/// Count frames without copying packet payloads.
+///
+/// Classic pcap records are skipped by their recorded length; pcapng falls
+/// back to the streaming reader.  Returns ``None`` for malformed or
+/// unsupported captures so callers can take their exact fallback path.
+pub fn count_frames_fast<P: AsRef<Path>>(path: P) -> Option<u64> {
+    let file = File::open(path.as_ref()).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    let mut reader = BufReader::with_capacity(256 * 1024, file);
+    let mut head = [0u8; 4];
+    reader.read_exact(&mut head).ok()?;
+    if head == [0x0a, 0x0d, 0x0d, 0x0a] {
+        let mut reader = PcapReader::open(path).ok()?;
+        let mut frames = 0u64;
+        while let Some(item) = reader.next_packet() {
+            item.ok()?;
+            frames += 1;
+        }
+        return Some(frames);
+    }
+    let endian = match head {
+        [0xd4, 0xc3, 0xb2, 0xa1] | [0x4d, 0x3c, 0xb2, 0xa1] => Endian::Little,
+        [0xa1, 0xb2, 0xc3, 0xd4] | [0xa1, 0xb2, 0x3c, 0x4d] => Endian::Big,
+        _ => return None,
+    };
+    let mut rest = [0u8; 20];
+    reader.read_exact(&mut rest).ok()?;
+    let mut offset = 24u64;
+    let mut frames = 0u64;
+    let mut header = [0u8; 16];
+    loop {
+        if offset == file_len {
+            break;
+        }
+        if offset + 16 > file_len {
+            return None;
+        }
+        let mut read = 0usize;
+        while read < header.len() {
+            match reader.read(&mut header[read..]) {
+                Ok(0) => return None,
+                Ok(n) => read += n,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return None,
+            }
+        }
+        let incl_len = endian.u32(&header[8..12]) as u64;
+        if incl_len > 256 * 1024 * 1024 {
+            return None;
+        }
+        offset += 16 + incl_len;
+        if offset > file_len {
+            return None;
+        }
+        reader.seek_relative(incl_len as i64).ok()?;
+        frames += 1;
+    }
+    Some(frames)
+}
+
+/// Header-only scan of the transport protocols present in a capture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransportScan {
+    /// At least one packet carries a TCP segment (HTTP can only be over TCP).
+    pub any_tcp: bool,
+    /// At least one packet could not be classified conservatively.
+    pub ambiguous: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TransportKind {
+    Other,
+    Tcp,
+    Ambiguous,
+}
+
+fn inspect_transport(data: &[u8], linktype: u32) -> TransportKind {
+    let l3_offset;
+    let mut ethertype;
+    match linktype {
+        1 => {
+            if data.len() < 14 {
+                return TransportKind::Ambiguous;
+            }
+            ethertype = u16::from_be_bytes([data[12], data[13]]);
+            let mut offset = 14usize;
+            while matches!(ethertype, 0x8100 | 0x88a8 | 0x9100) {
+                if offset + 4 > data.len() {
+                    return TransportKind::Ambiguous;
+                }
+                ethertype = u16::from_be_bytes([data[offset + 2], data[offset + 3]]);
+                offset += 4;
+            }
+            l3_offset = offset;
+        }
+        101 | 228 => {
+            l3_offset = 0;
+            if data.is_empty() {
+                return TransportKind::Ambiguous;
+            }
+            ethertype = match data[0] >> 4 {
+                4 => 0x0800,
+                6 => 0x86dd,
+                _ => return TransportKind::Ambiguous,
+            };
+        }
+        113 => {
+            if data.len() < 16 {
+                return TransportKind::Ambiguous;
+            }
+            ethertype = u16::from_be_bytes([data[14], data[15]]);
+            l3_offset = 16;
+        }
+        _ => return TransportKind::Ambiguous,
+    }
+    if l3_offset > data.len() {
+        return TransportKind::Ambiguous;
+    }
+    match ethertype {
+        0x0806 => TransportKind::Other,
+        0x0800 => inspect_ipv4_transport(&data[l3_offset..]),
+        0x86dd => inspect_ipv6_transport(&data[l3_offset..]),
+        _ => TransportKind::Ambiguous,
+    }
+}
+
+fn inspect_ipv4_transport(data: &[u8]) -> TransportKind {
+    if data.len() < 20 {
+        return TransportKind::Ambiguous;
+    }
+    let ihl = ((data[0] & 0x0f) as usize) * 4;
+    if ihl < 20 || ihl > data.len() {
+        return TransportKind::Ambiguous;
+    }
+    let frag = u16::from_be_bytes([data[6], data[7]]);
+    if frag & 0x3fff != 0 {
+        return TransportKind::Ambiguous;
+    }
+    let total_len = u16::from_be_bytes([data[2], data[3]]) as usize;
+    let end = if total_len >= ihl && total_len <= data.len() {
+        total_len
+    } else {
+        data.len()
+    };
+    let protocol = data[9];
+    match protocol {
+        6 => TransportKind::Tcp,
+        17 => {
+            if ihl + 4 > end || ihl + 4 > data.len() {
+                return TransportKind::Ambiguous;
+            }
+            let sport = u16::from_be_bytes([data[ihl], data[ihl + 1]]);
+            let dport = u16::from_be_bytes([data[ihl + 2], data[ihl + 3]]);
+            if matches!(sport, 443 | 8443) || matches!(dport, 443 | 8443) {
+                TransportKind::Ambiguous
+            } else {
+                TransportKind::Other
+            }
+        }
+        1 => TransportKind::Other,
+        _ => TransportKind::Ambiguous,
+    }
+}
+
+fn inspect_ipv6_transport(data: &[u8]) -> TransportKind {
+    if data.len() < 40 {
+        return TransportKind::Ambiguous;
+    }
+    let payload_len = u16::from_be_bytes([data[4], data[5]]) as usize;
+    let mut next_header = data[6];
+    let end = (40 + payload_len).min(data.len());
+    let mut offset = 40usize;
+    let mut hops = 0usize;
+    loop {
+        hops += 1;
+        if hops > 8 || offset >= end {
+            break;
+        }
+        match next_header {
+            0 | 43 | 60 => {
+                if offset + 2 > end {
+                    return TransportKind::Ambiguous;
+                }
+                let hdr_len = (data[offset + 1] as usize + 1) * 8;
+                next_header = data[offset];
+                offset += hdr_len;
+            }
+            44 => return TransportKind::Ambiguous,
+            51 => {
+                if offset + 2 > end {
+                    return TransportKind::Ambiguous;
+                }
+                let hdr_len = (data[offset + 1] as usize + 2) * 4;
+                next_header = data[offset];
+                offset += hdr_len;
+            }
+            _ => break,
+        }
+    }
+    if offset > end {
+        return TransportKind::Ambiguous;
+    }
+    match next_header {
+        6 => TransportKind::Tcp,
+        17 => {
+            if offset + 4 > end || offset + 4 > data.len() {
+                return TransportKind::Ambiguous;
+            }
+            let sport = u16::from_be_bytes([data[offset], data[offset + 1]]);
+            let dport = u16::from_be_bytes([data[offset + 2], data[offset + 3]]);
+            if matches!(sport, 443 | 8443) || matches!(dport, 443 | 8443) {
+                TransportKind::Ambiguous
+            } else {
+                TransportKind::Other
+            }
+        }
+        58 => TransportKind::Other,
+        _ => TransportKind::Ambiguous,
+    }
+}
+
+/// Scan capture headers to decide whether HTTP (TCP) can possibly be present.
+///
+/// Classic pcap records are inspected through their first 256 bytes only, so
+/// large non-HTTP captures are classified without copying payloads.  Returns
+/// ``None`` when the file cannot be scanned reliably.
+pub fn scan_transport<P: AsRef<Path>>(path: P) -> Option<TransportScan> {
+    let file = File::open(path.as_ref()).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    let mut reader = BufReader::with_capacity(256 * 1024, file);
+    let mut head = [0u8; 4];
+    reader.read_exact(&mut head).ok()?;
+    if head == [0x0a, 0x0d, 0x0d, 0x0a] {
+        let mut reader = PcapReader::open(path).ok()?;
+        let mut any_tcp = false;
+        let mut ambiguous = false;
+        while let Some(item) = reader.next_packet() {
+            let packet = item.ok()?;
+            match inspect_transport(&packet.data, packet.linktype) {
+                TransportKind::Tcp => any_tcp = true,
+                TransportKind::Ambiguous => ambiguous = true,
+                TransportKind::Other => {}
+            }
+            if any_tcp || ambiguous {
+                break;
+            }
+        }
+        return Some(TransportScan { any_tcp, ambiguous });
+    }
+    let endian = match head {
+        [0xd4, 0xc3, 0xb2, 0xa1] | [0x4d, 0x3c, 0xb2, 0xa1] => Endian::Little,
+        [0xa1, 0xb2, 0xc3, 0xd4] | [0xa1, 0xb2, 0x3c, 0x4d] => Endian::Big,
+        _ => return None,
+    };
+    let mut rest = [0u8; 20];
+    reader.read_exact(&mut rest).ok()?;
+    let linktype = endian.u32(&rest[16..20]);
+    let mut offset = 24u64;
+    let mut any_tcp = false;
+    let mut ambiguous = false;
+    let mut header = [0u8; 16];
+    let mut packet_head = [0u8; 256];
+    loop {
+        if offset == file_len {
+            break;
+        }
+        if offset + 16 > file_len {
+            return None;
+        }
+        let mut read = 0usize;
+        while read < header.len() {
+            match reader.read(&mut header[read..]) {
+                Ok(0) => return None,
+                Ok(n) => read += n,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return None,
+            }
+        }
+        let incl_len = endian.u32(&header[8..12]) as u64;
+        if incl_len > 256 * 1024 * 1024 {
+            return None;
+        }
+        if offset + 16 + incl_len > file_len {
+            return None;
+        }
+        let head_len = incl_len.min(packet_head.len() as u64) as usize;
+        if head_len > 0 {
+            reader.read_exact(&mut packet_head[..head_len]).ok()?;
+        }
+        if incl_len > head_len as u64 {
+            reader
+                .seek_relative((incl_len - head_len as u64) as i64)
+                .ok()?;
+        }
+        offset += 16 + incl_len;
+        match inspect_transport(&packet_head[..head_len], linktype) {
+            TransportKind::Tcp => any_tcp = true,
+            TransportKind::Ambiguous => ambiguous = true,
+            TransportKind::Other => {}
+        }
+        if any_tcp || ambiguous {
+            break;
+        }
+    }
+    Some(TransportScan { any_tcp, ambiguous })
+}
+
 // ---------------------------------------------------------------------------
 // Byte / text helpers
 // ---------------------------------------------------------------------------
@@ -1689,5 +1996,60 @@ mod tests {
         assert_eq!(decoded.dst, "10.0.0.2");
         assert_eq!(decoded.data_payload, b"flag{x}");
         assert_eq!(decoded.payload, b"flag{x}");
+    }
+
+    fn write_pcap_frames(path: &Path, frames: &[Vec<u8>]) {
+        let mut buf: Vec<u8> = Vec::new();
+        buf.extend_from_slice(&0xA1B2C3D4u32.to_le_bytes());
+        buf.extend_from_slice(&2u16.to_le_bytes());
+        buf.extend_from_slice(&4u16.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&65535u32.to_le_bytes());
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        for frame in frames {
+            buf.extend_from_slice(&1u32.to_le_bytes());
+            buf.extend_from_slice(&0u32.to_le_bytes());
+            buf.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+            buf.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+            buf.extend_from_slice(frame);
+        }
+        std::fs::write(path, buf).unwrap();
+    }
+
+    fn ethernet_ipv4(protocol: u8, transport: &[u8]) -> Vec<u8> {
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&[0u8; 12]);
+        frame.extend_from_slice(&0x0800u16.to_be_bytes());
+        let total = (20 + transport.len()) as u16;
+        frame.push(0x45);
+        frame.push(0);
+        frame.extend_from_slice(&total.to_be_bytes());
+        frame.extend_from_slice(&[0, 0, 0x40, 0, 64, protocol, 0, 0]);
+        frame.extend_from_slice(&[10, 0, 0, 1, 10, 0, 0, 2]);
+        frame.extend_from_slice(transport);
+        frame
+    }
+
+    #[test]
+    fn count_frames_fast_and_transport_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let udp = ethernet_ipv4(17, &[0x9c, 0x40, 0x9c, 0x41, 0x00, 0x0a, 0x00, 0x00, 1, 2]);
+        let tcp = ethernet_ipv4(6, &[0x00, 0x50, 0x00, 0x50, 0, 0, 0, 0, 0, 0, 0, 0, 0x50, 0x02, 0, 0, 0, 0, 0, 0]);
+        let path = dir.path().join("udp.pcap");
+        write_pcap_frames(&path, &[udp.clone(), udp.clone()]);
+        assert_eq!(count_frames_fast(&path), Some(2));
+        assert_eq!(count_packets(&path), 2);
+        let scan = scan_transport(&path).unwrap();
+        assert!(!scan.any_tcp);
+        assert!(!scan.ambiguous);
+        let tcp_path = dir.path().join("tcp.pcap");
+        write_pcap_frames(&tcp_path, &[udp, tcp]);
+        let scan = scan_transport(&tcp_path).unwrap();
+        assert!(scan.any_tcp);
+        let raw = std::fs::read(&path).unwrap();
+        std::fs::write(&path, &raw[..raw.len() - 1]).unwrap();
+        assert_eq!(count_frames_fast(&path), None);
+        assert_eq!(scan_transport(&path), None);
     }
 }
