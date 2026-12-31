@@ -78,9 +78,11 @@ pub struct FeatureContext {
     pub existing_findings: Vec<Finding>,
     /// ``"pcap"`` or ``"log"`` (same value as ``Job.kind``).
     pub input_kind: String,
-    /// Shard frame offset: original frame = local frame + offset.
+    /// Shard frame offset: original frame = local frame + offset.  Display
+    /// filter shards keep global frame numbers, so this stays 0 there.
     pub frame_offset: u64,
-    /// Set when the handler runs on a frame-range shard.
+    /// Set when the handler runs on a frame-range shard (e.g. ``1of4``);
+    /// shard queries are scoped by the ``shard_start``/``shard_end`` params.
     pub shard: String,
     findings_capped: bool,
 }
@@ -138,6 +140,36 @@ impl FeatureContext {
 
     pub fn error(&self, text: &str) {
         self.logger.log(text, "error");
+    }
+
+    /// Inclusive frame range of the current shard, when running sharded.
+    pub fn shard_range(&self) -> Option<(u64, u64)> {
+        if self.shard.is_empty() {
+            return None;
+        }
+        let start = self.param_i64("shard_start", 0);
+        let end = self.param_i64("shard_end", 0);
+        if start > 0 && end >= start {
+            Some((start as u64, end as u64))
+        } else {
+            None
+        }
+    }
+
+    /// Display filter fragment restricting queries to this shard's frames.
+    pub fn shard_display_filter(&self) -> Option<String> {
+        self.shard_range()
+            .map(|(start, end)| format!("frame.number >= {start} && frame.number <= {end}"))
+    }
+
+    /// Combine a handler display filter with the shard frame-range filter.
+    pub fn scoped_display_filter(&self, display_filter: &str) -> String {
+        let base = display_filter.trim();
+        match self.shard_display_filter() {
+            Some(bound) if base.is_empty() => bound,
+            Some(bound) => format!("({base}) && {bound}"),
+            None => base.to_string(),
+        }
     }
 
     /// Translate a shard-local frame number back to the whole capture.
@@ -342,6 +374,30 @@ mod tests {
         let path = ctx.write_output("a b/c?.txt", b"data").unwrap();
         assert_eq!(path.file_name().unwrap().to_string_lossy(), "shard_1of2_a_b_c_.txt");
         assert_eq!(fs::read(&path).unwrap(), b"data");
+    }
+
+    #[test]
+    fn shard_range_scopes_display_filter() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = context(dir.path());
+        assert_eq!(ctx.shard_range(), None);
+        assert_eq!(ctx.scoped_display_filter("http"), "http");
+        ctx.shard = "2of4".into();
+        ctx.params.insert("shard_start".into(), json!(10));
+        ctx.params.insert("shard_end".into(), json!(18));
+        assert_eq!(ctx.shard_range(), Some((10, 18)));
+        assert_eq!(
+            ctx.shard_display_filter().as_deref(),
+            Some("frame.number >= 10 && frame.number <= 18")
+        );
+        assert_eq!(
+            ctx.scoped_display_filter(""),
+            "frame.number >= 10 && frame.number <= 18"
+        );
+        assert_eq!(
+            ctx.scoped_display_filter("http"),
+            "(http) && frame.number >= 10 && frame.number <= 18"
+        );
     }
 
     #[test]

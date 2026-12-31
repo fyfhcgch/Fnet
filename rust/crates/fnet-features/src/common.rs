@@ -35,7 +35,8 @@ pub fn tshark_rows(
     if ctx.check_cancel().is_err() {
         return Vec::new();
     }
-    if let Some(missing) = missing_protocols(ctx, display_filter, extra) {
+    let scoped_filter = ctx.scoped_display_filter(display_filter);
+    if let Some(missing) = missing_protocols(ctx, &scoped_filter, extra) {
         if !missing.is_empty() {
             ctx.report(
                 &format!("抓包中未出现 {} 协议，跳过", protocol_label(&missing)),
@@ -49,7 +50,7 @@ pub fn tshark_rows(
     let mut rows = tshark.fields(
         &ctx.pcap,
         fields,
-        display_filter,
+        &scoped_filter,
         extra,
         Some(&ctx.cancel),
         false,
