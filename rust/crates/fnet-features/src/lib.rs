@@ -6,6 +6,7 @@
 
 pub mod common;
 pub mod crypto;
+pub mod flag_deep;
 pub mod http;
 pub mod http_files;
 pub mod pyutil;
@@ -53,6 +54,7 @@ pub fn handler_registry() -> HandlerRegistry {
     registry.register("sql.blind", sql::blind as HandlerFn);
     registry.register("sql.binary", sql::binary as HandlerFn);
     registry.register("sql.log_analysis", sql::log_analysis as HandlerFn);
+    registry.register("text_scan.deep", flag_deep::deep_scan as HandlerFn);
     registry
 }
 

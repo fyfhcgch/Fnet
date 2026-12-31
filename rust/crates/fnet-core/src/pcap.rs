@@ -532,16 +532,98 @@ fn latin1(data: &[u8]) -> String {
     data.iter().map(|&byte| byte as char).collect()
 }
 
+fn gbk_strict_valid(data: &[u8]) -> bool {
+    let mut index = 0usize;
+    while index < data.len() {
+        let byte = data[index];
+        if byte < 0x80 {
+            index += 1;
+            continue;
+        }
+        if (0x81..=0xFE).contains(&byte) {
+            if index + 1 >= data.len() {
+                return false;
+            }
+            let trail = data[index + 1];
+            if !((0x40..=0x7E).contains(&trail) || (0x80..=0xFE).contains(&trail)) {
+                return false;
+            }
+            index += 2;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+fn big5_strict_valid(data: &[u8]) -> bool {
+    let mut index = 0usize;
+    while index < data.len() {
+        let byte = data[index];
+        if byte < 0x80 {
+            index += 1;
+            continue;
+        }
+        if (0xA1..=0xF9).contains(&byte) {
+            if index + 1 >= data.len() {
+                return false;
+            }
+            let trail = data[index + 1];
+            if !((0x40..=0x7E).contains(&trail) || (0xA1..=0xFE).contains(&trail)) {
+                return false;
+            }
+            index += 2;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+/// Python-compatible strict GBK decode (``bytes.decode("gbk")``).
+pub fn decode_gbk_strict(data: &[u8]) -> Option<String> {
+    if !gbk_strict_valid(data) {
+        return None;
+    }
+    let text = encoding_rs::GBK
+        .decode_without_bom_handling_and_without_replacement(data)?
+        .into_owned();
+    if text
+        .chars()
+        .any(|ch| ('\u{E000}'..='\u{F8FF}').contains(&ch))
+    {
+        return None;
+    }
+    Some(text)
+}
+
+/// Python-compatible strict Big5 decode (``bytes.decode("big5")``).
+pub fn decode_big5_strict(data: &[u8]) -> Option<String> {
+    if !big5_strict_valid(data) {
+        return None;
+    }
+    let text = encoding_rs::BIG5
+        .decode_without_bom_handling_and_without_replacement(data)?
+        .into_owned();
+    if text
+        .chars()
+        .any(|ch| ('\u{E000}'..='\u{F8FF}').contains(&ch))
+    {
+        return None;
+    }
+    Some(text)
+}
+
 /// UTF-8 → GBK → Big5 → latin-1 text decoding (never fails).
 pub fn to_text(data: &[u8]) -> String {
     if let Ok(text) = std::str::from_utf8(data) {
         return text.to_string();
     }
-    if let Some(text) = encoding_rs::GBK.decode_without_bom_handling_and_without_replacement(data) {
-        return text.into_owned();
+    if let Some(text) = decode_gbk_strict(data) {
+        return text;
     }
-    if let Some(text) = encoding_rs::BIG5.decode_without_bom_handling_and_without_replacement(data) {
-        return text.into_owned();
+    if let Some(text) = decode_big5_strict(data) {
+        return text;
     }
     latin1(data)
 }

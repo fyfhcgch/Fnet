@@ -24,13 +24,14 @@ use crate::context::{CancelToken, FeatureContext};
 use crate::findings::{self, Finding};
 use crate::handler::{HandlerOutcome, HandlerRegistry};
 use crate::logger::{JobLog, LogSink};
-use crate::logfile::classify_input;
+use crate::logfile::{self, classify_input};
 use crate::paths;
 use crate::pcap;
 use crate::registry::{self, Feature};
 use crate::report::{
     self, Artifact, ReportMeta, MAX_LOG_RECORDS, REPORT_FILES,
 };
+use crate::rules;
 use crate::tshark::{TShark, TSharkMemoryCache, ToolBox};
 
 pub const CAPTURE_MAGIC: &[&[u8]] = &[
@@ -1187,6 +1188,20 @@ impl JobManager {
             }
             self.write_history(job_arc);
         }
+        let rules_path = params
+            .get("rules")
+            .map(|value| match value {
+                Value::String(text) => text.clone(),
+                Value::Null => String::new(),
+                Value::Bool(flag) => if *flag { "True" } else { "False" }.to_string(),
+                other => other.to_string(),
+            })
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if !paused && !cancel.is_set() && !rules_path.is_empty() {
+            self.apply_rules(job_arc, &rules_path, tshark.as_ref(), &log);
+        }
         let terminal = if cancel.is_set() {
             "cancelled"
         } else if paused {
@@ -1277,6 +1292,7 @@ impl JobManager {
             output_dir,
             kind,
         );
+        ctx.existing_findings = job_arc.lock().findings.clone();
         let outcome = self.inner.handlers.dispatch(&mut ctx, &feature.handler);
         let outcome = match outcome {
             HandlerOutcome::Ok if ctx.cancelled() => HandlerOutcome::Cancelled,
@@ -1284,6 +1300,125 @@ impl JobManager {
         };
         let findings = ctx.take_findings();
         FeatureRun { outcome, findings }
+    }
+
+    /// Run imported regex/YARA-subset rules and record matches as findings.
+    fn apply_rules(
+        &self,
+        job_arc: &Arc<Mutex<Job>>,
+        path: &str,
+        tshark: Option<&TShark>,
+        log: &Arc<JobLog>,
+    ) {
+        if job_arc
+            .lock()
+            .feature_status
+            .get("__rules__")
+            .map(|status| status == "done")
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let target = paths::expanduser(path);
+        if !target.is_file() {
+            log.warn(&format!("自定义规则文件不存在: {}", target.display()));
+            return;
+        }
+        let (pcap, kind, cancel) = {
+            let mut job = job_arc.lock();
+            job.feature_status
+                .insert("__rules__".to_string(), "running".to_string());
+            job.current = "自定义规则".to_string();
+            (
+                job.pcap.clone(),
+                job.kind.clone(),
+                job.cancel_event.clone(),
+            )
+        };
+        let rule_set = match rules::load_rules(&target) {
+            Ok(rule_set) => rule_set,
+            Err(exc) => {
+                job_arc
+                    .lock()
+                    .feature_status
+                    .insert("__rules__".to_string(), "error".to_string());
+                log.error(&format!("自定义规则加载失败: {exc}"));
+                return;
+            }
+        };
+        if rule_set.is_empty() {
+            job_arc
+                .lock()
+                .feature_status
+                .insert("__rules__".to_string(), "done".to_string());
+            log.warn(&format!(
+                "自定义规则文件没有有效规则: {}",
+                target.display()
+            ));
+            return;
+        }
+        log.info(&format!("===== 自定义规则（{} 条）=====", rule_set.len()));
+        let matches = if kind == "log" {
+            let parsed = logfile::parse_path(&pcap, logfile::MAX_RECORDS);
+            let mut matches = Vec::new();
+            for record in &parsed.records {
+                if cancel.is_set() {
+                    break;
+                }
+                let hits = rules::match_text(
+                    &rule_set,
+                    &record.raw,
+                    "",
+                    &record.time,
+                    &record.source,
+                );
+                for mut hit in hits {
+                    hit.detail = format!("第 {} 行；{}", record.line, hit.detail);
+                    matches.push(hit);
+                }
+                if matches.len() >= rules::MAX_MATCHES {
+                    break;
+                }
+            }
+            matches.truncate(rules::MAX_MATCHES);
+            matches
+        } else {
+            rules::scan_pcap(
+                &rule_set,
+                &pcap,
+                tshark,
+                Some(&cancel),
+                rules::MAX_MATCHES,
+            )
+        };
+        let mut job = job_arc.lock();
+        for item in &matches {
+            let mut extra = BTreeMap::new();
+            extra.insert("rule".to_string(), item.rule.clone());
+            extra.insert("tags".to_string(), rules::py_list_repr(&item.tags));
+            let finding = findings::make(
+                "rule",
+                &item.summary,
+                &item.frame,
+                &item.detail,
+                &item.level,
+                "自定义规则",
+                "rules",
+                "",
+                Some(extra),
+            );
+            job.findings.push(finding);
+        }
+        job.feature_status
+            .insert("__rules__".to_string(), "done".to_string());
+        if matches.is_empty() {
+            log.info("自定义规则未命中");
+        } else {
+            log.good(&format!("自定义规则命中 {} 条", matches.len()));
+        }
+        job.progress = 100;
+        drop(job);
+        self.write_history(job_arc);
     }
 
     // -- findings / reports ------------------------------------------------
@@ -2015,6 +2150,68 @@ mod tests {
         assert_eq!(job_json["succeeded"], 1);
         assert_eq!(job_json["failed"], 1);
         assert_eq!(job_json["completed"], json!(["demo.ok"]));
+    }
+
+    #[test]
+    fn rules_apply_after_features_for_log_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_manager(dir.path());
+        let capture = dir.path().join("access.log");
+        fs::write(&capture, "2026-01-15 09:00:01 app: password=hunter2\n").unwrap();
+        let rules_path = dir.path().join("rules.txt");
+        fs::write(&rules_path, "cred = password=\\w+\n").unwrap();
+        let mut params = Map::new();
+        params.insert("rules".into(), json!(rules_path.to_string_lossy()));
+        let job = manager
+            .create(&capture.to_string_lossy(), &["demo.ok".into()], params, 1)
+            .unwrap();
+        manager.run_job(job.clone());
+        let guard = job.lock();
+        assert_eq!(guard.status, "done");
+        assert_eq!(guard.findings.len(), 2);
+        let rule_finding = guard
+            .findings
+            .iter()
+            .find(|item| item.kind == "rule")
+            .expect("rule finding recorded");
+        assert_eq!(rule_finding.feature, "自定义规则");
+        assert_eq!(rule_finding.checkbox, "rules");
+        assert!(rule_finding.summary.contains("cred"));
+        assert!(rule_finding.detail.starts_with("第 1 行；"));
+        assert_eq!(
+            rule_finding.extra.as_ref().unwrap().get("rule").unwrap(),
+            "cred"
+        );
+        assert_eq!(
+            rule_finding.extra.as_ref().unwrap().get("tags").unwrap(),
+            "[]"
+        );
+        assert_eq!(
+            guard.feature_status.get("__rules__").map(String::as_str),
+            Some("done")
+        );
+        let report = fs::read_to_string(guard.output_dir.join("report.txt")).unwrap();
+        assert!(report.contains("===== 自定义规则（1 条）====="));
+        assert!(report.contains("自定义规则命中 1 条"));
+    }
+
+    #[test]
+    fn missing_rules_file_warns_and_continues() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_manager(dir.path());
+        let capture = dir.path().join("cap.log");
+        fs::write(&capture, "hello log\n").unwrap();
+        let mut params = Map::new();
+        params.insert("rules".into(), json!(dir.path().join("missing.yar").to_string_lossy()));
+        let job = manager
+            .create(&capture.to_string_lossy(), &["demo.ok".into()], params, 1)
+            .unwrap();
+        manager.run_job(job.clone());
+        let guard = job.lock();
+        assert_eq!(guard.status, "done");
+        assert_eq!(guard.findings.len(), 1);
+        let report = fs::read_to_string(guard.output_dir.join("report.txt")).unwrap();
+        assert!(report.contains("自定义规则文件不存在:"));
     }
 
     #[test]

@@ -458,6 +458,7 @@ dependencies = [
  "encoding_rs",
  "fancy-regex",
  "fnet-core",
+ "hex",
  "md-5",
  "parking_lot",
  "regex",

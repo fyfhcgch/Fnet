@@ -72,6 +72,10 @@ pub struct FeatureContext {
     pub cancel: CancelToken,
     pub output_dir: PathBuf,
     pub findings: Vec<Finding>,
+    /// Findings recorded by earlier features of the same job (Python's
+    /// ``ctx.findings`` is the shared job list; Rust handlers get their own
+    /// accumulator, so prior records are exposed separately).
+    pub existing_findings: Vec<Finding>,
     /// ``"pcap"`` or ``"log"`` (same value as ``Job.kind``).
     pub input_kind: String,
     /// Shard frame offset: original frame = local frame + offset.
@@ -104,6 +108,7 @@ impl FeatureContext {
             cancel,
             output_dir,
             findings: Vec::new(),
+            existing_findings: Vec::new(),
             input_kind,
             frame_offset: 0,
             shard: String::new(),

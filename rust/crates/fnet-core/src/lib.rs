@@ -3,6 +3,7 @@
 //! Modules mirror the Python package layout:
 //! paths/config/registry/findings/report/tshark/pcap/logfile/context/job.
 
+pub mod codec;
 pub mod config;
 pub mod context;
 pub mod findings;
@@ -15,6 +16,7 @@ pub mod paths;
 pub mod pcap;
 pub mod registry;
 pub mod report;
+pub mod rules;
 pub mod tshark;
 
 pub const VERSION: &str = "2.21.3";
