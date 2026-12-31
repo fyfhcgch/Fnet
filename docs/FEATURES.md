@@ -173,14 +173,14 @@ hashcat -m 5500 ntlm_hashes.txt wordlist.txt   # NetNTLMv1
 
 | Handler | 功能 | 说明 |
 | --- | --- | --- |
-| `protocols.credentials` | 多协议凭据提取 | 依次运行 Redis、MongoDB、PostgreSQL、LDAP、SMB2、WebSocket、HTTP/2 提取器，输出命令、查询、认证信息与 flag |
-| `protocols.redis` | Redis 深度解析 | RESP2/RESP3 命令、AUTH/HELLO/requirepass、ACL、集群 MOVED/ASK、Pub/Sub、EVAL/EVALSHA 脚本与键值，输出 `redis_commands.txt` |
-| `protocols.mongodb` | MongoDB 深度解析 | OP_MSG/OP_QUERY/OP_REPLY 等消息、BSON 文档、SCRAM 认证、GridFS 分块还原，输出 `mongodb_queries.txt` 与 `gridfs_*` |
-| `protocols.postgres` | PostgreSQL 深度解析 | 启动包/SSLRequest、简单与扩展查询（Parse/Bind/Execute）、MD5/SASL 认证、二进制参数、COPY 数据，输出 `postgres_queries.txt` 与 `postgres_copy_*` |
-| `protocols.detect` | 端口/协议自动识别 | 对非默认端口做特征探测（Redis/MongoDB/PostgreSQL/LDAP/SMB2/HTTP2），输出 `protocol_detection.csv`；后续提取器自动复用探测结果，并支持置信度阈值与忽略列表 |
+| `protocols.credentials` | 多协议凭据提取 | 依次运行 Redis、MongoDB、PostgreSQL、LDAP、WebSocket、HTTP/2 提取器，输出命令、查询、认证信息与 flag（与对应独立复选框处理器共用实现与工件） |
+| `protocols.redis` | Redis 深度解析 | RESP2/RESP3 命令、AUTH/HELLO/requirepass、ACL、集群 MOVED/ASK、Pub/Sub、EVAL/EVALSHA 脚本与键值，输出 `redis_session.txt` |
+| `protocols.mongodb` | MongoDB 深度解析 | OP_MSG/OP_QUERY/OP_REPLY 等消息、BSON 文档、SCRAM 认证、GridFS 分块还原，输出 `mongodb_commands.txt` 与 `gridfs_*` |
+| `protocols.postgres` | PostgreSQL 深度解析 | 启动包/SSLRequest、简单与扩展查询（Parse/Bind/Execute）、MD5/SASL 认证、二进制参数、COPY 数据，输出 `pg_queries.txt` 与 `pg_copy_*` |
+| `protocols.detect` | 端口/协议自动识别 | 对非默认端口做特征探测（Redis/MongoDB/PostgreSQL/LDAP/SMB2/HTTP2），输出 `protocol_detection.csv`；支持置信度阈值与忽略列表，独立提取器同样按载荷特征识别非默认端口流量 |
 | `protocols.http2` | HTTP/2 深度解析 | 帧解析、HPACK 静态/动态表还原、流与优先级、gRPC/Protobuf 识别、DATA 正文重组；输出 `http2_streams.txt` 与 `http2_body_*` |
-| `protocols.ldap` | LDAP 深度解析 | BER 解码、StartTLS、SASL/简单绑定、AD 属性、批量查询与 DN/过滤器结果；输出 `ldap_queries.txt` 与 `ldap_objects.txt` |
-| `protocols.smb2` | SMB2/3 文件访问与认证 | 还原共享/文件名、读写操作与状态码、DFS 路径与命名管道，关联 NTLM 账号，导出文件内容与 `smb2_files.txt`/`smb2_pipes.txt`/`smb2_dfs.txt` |
+| `protocols.ldap` | LDAP 深度解析 | BER 解码、StartTLS、SASL/简单绑定、AD 属性、批量查询与 DN/过滤器结果；输出 `ldap_searches.txt` 与 `ldap_entries.txt` |
+| `protocols.smb2` | SMB2/3 文件访问与认证 | 还原共享/文件名、读写操作与状态码、DFS 路径与命名管道，关联 NTLM 账号，导出文件内容与 `smb_shared_files.txt`/`smb_pipes.txt`/`smb_file_*.bin` |
 | `text_scan.deep` | 深度 flag 扫描 | 对重组流、解密正文、导出文件与二进制载荷统一扫描 flag/编码，抑制占位符并保留来源帧与置信度 |
 | `forensics.correlate` | 跨协议凭据关联 | 汇总 NTLM、LDAP、Basic、FTP、Redis、数据库等来源，按账号/主机聚合去重，输出 `credentials_correlated.csv`，支持白名单与最短密钥过滤 |
 | `forensics.timeline` | 认证时间线 | 输出登录成功/失败、文件读写、提权与横向移动事件的时间线，写入 `auth_timeline.txt` |
@@ -198,11 +198,13 @@ python3 -m fnet -C capture.pcapng --features text_scan.deep
 
 Redis/MongoDB/PostgreSQL/HTTP/2/LDAP/SMB2 会先用 `tcp.seq` 把每个方向重组为完整
 字节流，再解析协议消息，因此跨包、乱序和重传的命令不会被截断；重组结果保留帧号
-映射，丢包或截断会在日志中告警。Redis 直接解析 RESP，MongoDB/PostgreSQL/LDAP/
-SMB2 在自有解析未取得消息时回退到 `tshark` 字段；HTTP/2 使用内置帧解析与 HPACK
-表，WebSocket 会按流/方向增量解析帧，支持分片与续帧重组、`permessage-deflate`
-解压、掩码与二进制帧导出。非默认端口由 `protocols.detect` 先探测再交给对应提取器，
-探测结果带有置信度，可用 `protocol_min_confidence` 与 `protocol_ignore` 调整。
+映射，丢包或截断会在日志中告警。`protocols.redis`/`protocols.postgres`/
+`protocols.mongodb`/`protocols.ldap`/`protocols.smb2` 委托给对应独立处理器，
+与 `checkBox_48`–`checkBox_52` 等复选框共用解析实现和工件文件名；HTTP/2 使用
+内置帧解析与 HPACK 表，WebSocket 会按流/方向增量解析帧，支持分片与续帧重组、
+`permessage-deflate` 解压、掩码与二进制帧导出。非默认端口可由 `protocols.detect`
+先行探测，探测结果带有置信度，可用 `protocol_min_confidence` 与 `protocol_ignore`
+调整。
 
 ## 工控协议
 

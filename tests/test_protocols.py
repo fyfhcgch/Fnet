@@ -1,6 +1,7 @@
 """Unit tests for the extra protocol extractors (no tshark needed)."""
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,41 +10,48 @@ from fnet.config import Config
 from fnet.features import protocols
 from fnet.features.registry import FeatureContext
 from fnet.logger import Logger
+from fnet.utils import mongodb as mongo_util
+from fnet.utils import redis as redis_util
+from fnet.utils import smb as smb_util
+
+
+def _redis_commands(payload: bytes) -> list[list[str]]:
+    return [item.args for item in redis_util.commands(
+        redis_util.parse_messages(payload))]
 
 
 class RedisParserTest(unittest.TestCase):
     def test_resp_array_commands(self):
         payload = (b"*2\r\n$4\r\nAUTH\r\n$8\r\npassword\r\n"
                    b"*1\r\n$4\r\nPING\r\n")
-        self.assertEqual(protocols.redis_commands(payload),
+        self.assertEqual(_redis_commands(payload),
                          [["AUTH", "password"], ["PING"]])
 
     def test_inline_commands(self):
         payload = b"PING\r\nSET foo bar\r\n"
-        self.assertEqual(protocols.redis_commands(payload),
+        self.assertEqual(_redis_commands(payload),
                          [["PING"], ["SET", "foo", "bar"]])
 
     def test_truncated_array_is_ignored(self):
-        self.assertEqual(protocols.redis_commands(b"*2\r\n$3\r\nGET\r\n$5\r\nab"),
-                         [])
+        self.assertEqual(_redis_commands(b"*2\r\n$3\r\nGET\r\n$5\r\nab"), [])
 
     def test_empty_payload(self):
-        self.assertEqual(protocols.redis_commands(b""), [])
+        self.assertEqual(_redis_commands(b""), [])
 
 
 class Smb2CommandTest(unittest.TestCase):
     def test_numeric_and_text_commands(self):
-        self.assertEqual(protocols.smb2_command_name("5"), "CREATE")
-        self.assertEqual(protocols.smb2_command_name("9"), "WRITE")
-        self.assertEqual(protocols.smb2_command_name("create"), "CREATE")
-        self.assertEqual(protocols.smb2_command_name("99"), "CMD_99")
-        self.assertEqual(protocols.smb2_command_name(""), "")
+        self.assertEqual(smb_util.command_name("5"), "CREATE")
+        self.assertEqual(smb_util.command_name("9"), "WRITE")
+        self.assertEqual(smb_util.command_name("create"), "CREATE")
+        self.assertEqual(smb_util.command_name("99"), "CMD_99")
+        self.assertEqual(smb_util.command_name(""), "")
 
 
 class HelperTest(unittest.TestCase):
     def test_interesting_tokens(self):
         text = '{"username": "admin", "password": "s3cr3t", "n": 1}'
-        tokens = protocols._interesting_tokens(text)
+        tokens = mongo_util.sensitive_tokens(json.loads(text))
         self.assertIn("username=admin", tokens)
         self.assertIn("password=s3cr3t", tokens)
 

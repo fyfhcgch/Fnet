@@ -154,8 +154,8 @@ class SampleCaptureTest(unittest.TestCase):
         self.assertTrue((job.output_dir / "gridfs_flag.txt").is_file())
         self.assertEqual((job.output_dir / "gridfs_flag.txt").read_bytes(),
                          b"flag{mongo_gridfs}")
-        self.assertTrue((job.output_dir / "postgres_queries.txt").is_file())
-        self.assertTrue(list(job.output_dir.glob("postgres_copy_*_in.txt")))
+        self.assertTrue((job.output_dir / "pg_queries.txt").is_file())
+        self.assertTrue(list(job.output_dir.glob("pg_copy_in_*.bin")))
 
     def test_cross_protocol_credential_correlation(self):
         log = self.run_job(
@@ -187,8 +187,8 @@ class SampleCaptureTest(unittest.TestCase):
         self.assertIn("P@ssw0rd", log)
         self.assertIn("flag{ldap_entry}", log)
         self.assertIn("非默认端口 1389", log)
-        self.assertTrue((job.output_dir / "ldap_objects.txt").is_file())
-        self.assertTrue((job.output_dir / "ldap_queries.txt").is_file())
+        self.assertTrue((job.output_dir / "ldap_entries.txt").is_file())
+        self.assertTrue((job.output_dir / "ldap_searches.txt").is_file())
 
     def test_smb2_share_ntlm_and_file_roundtrip(self):
         job, log = self.run_job_object("smb2_deep.pcap",
@@ -198,8 +198,8 @@ class SampleCaptureTest(unittest.TestCase):
         self.assertIn("SMB 文件 \\\\FS01\\share\\flag.txt", log)
         self.assertIn("flag{smb2_file}", log)
         self.assertIn("SMB 3.1.1", log)
-        self.assertTrue((job.output_dir / "smb2_files.txt").is_file())
-        exported = list(job.output_dir.glob("smb2_file_*_读取_flag.txt.bin"))
+        self.assertTrue((job.output_dir / "smb_shared_files.txt").is_file())
+        exported = list(job.output_dir.glob("smb_file_*_flag.txt.bin"))
         self.assertTrue(exported)
         self.assertEqual(exported[0].read_bytes(), b"flag{smb2_file}")
 

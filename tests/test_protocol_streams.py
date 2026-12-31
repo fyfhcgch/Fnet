@@ -91,7 +91,7 @@ class _FakeTshark:
     def fields(self, pcap, fields, display_filter="", extra=None, cancel=None):
         self.calls.append((display_filter, list(fields), extra))
         if display_filter == "tcp.len > 0":
-            return self.detect_rows
+            return self.stream_rows or self.detect_rows
         if "tcp.port ==" in display_filter or "tcp.stream ==" in display_filter:
             return self.stream_rows
         return []
@@ -418,7 +418,7 @@ class HandlerIntegrationTest(unittest.TestCase):
             log = "\n".join(ctx.logger.history())
             self.assertIn("Redis AUTH admin:password", log)
             self.assertIn("flag{redis_pkt}", log)
-            self.assertTrue((root / "out" / "redis_commands.txt").is_file())
+            self.assertTrue((root / "out" / "redis_session.txt").is_file())
             kinds = [item["kind"] for item in ctx.findings]
             self.assertIn("credential", kinds)
             self.assertIn("flag", kinds)
@@ -441,7 +441,7 @@ class HandlerIntegrationTest(unittest.TestCase):
             self.assertIn("SELECT 1 FROM t WHERE id=$1", log)
             self.assertIn("$1=7(int4,binary)", log)
             self.assertIn("PostgreSQL 用户 alice", log)
-            self.assertTrue((root / "out" / "postgres_queries.txt").is_file())
+            self.assertTrue((root / "out" / "pg_queries.txt").is_file())
 
     def test_mongodb_handler_writes_gridfs_file(self):
         identifier = mongodb.ObjectId("00112233445566778899aabb")
