@@ -6,9 +6,9 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
-use fnet_core::context::FeatureContext;
-use fnet_core::flag::find_flags;
-use fnet_core::pcap::payload_text_bytes;
+use fnet_core::context::{CancelToken, FeatureContext};
+use fnet_core::tshark::TShark;
+use serde_json::{json, Value};
 
 use crate::crypto_w1e::{
     aes_gcm_decrypt, ccm_decrypt, hmac_md5, hmac_sha256, md4, rc4, sha512, utf16le,
@@ -18,6 +18,7 @@ use crate::proto_smb::{
     Smb2Message,
 };
 use crate::streams::{reassemble_rows, STREAM_FIELDS};
+use crate::tunnel::find_flags_bytes;
 
 pub const MAX_TRANSFORMS: usize = 4000;
 pub const MAX_EXPORT_BYTES: usize = 16 * 1024 * 1024;
@@ -73,6 +74,50 @@ pub struct WrittenFile {
     pub size: usize,
 }
 
+impl Smb3Session {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "stream": self.stream,
+            "client": self.client,
+            "server": self.server,
+            "user": self.user,
+            "domain": self.domain,
+            "workstation": self.workstation,
+            "session_id": self.session_id,
+            "dialect": self.dialect,
+            "cipher": self.cipher,
+            "preauth": self.preauth,
+            "preauth_frames": self.preauth_frames,
+            "session_key": self.session_key,
+            "nt_session_key": self.nt_session_key,
+            "key_source": self.key_source,
+            "decrypted": self.decrypted,
+        })
+    }
+}
+
+impl KeyRecord {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "stream": self.stream,
+            "session_id": self.session_id,
+            "cipher": self.cipher,
+            "key_source": self.key_source,
+            "session_key": self.session_key,
+            "cipher_key": self.cipher_key,
+            "user": self.user,
+            "domain": self.domain,
+            "decrypted": self.decrypted,
+        })
+    }
+}
+
+impl WrittenFile {
+    pub fn to_json(&self) -> Value {
+        json!({"name": self.name, "size": self.size})
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct DecryptResult {
     pub ok: bool,
@@ -84,6 +129,22 @@ pub struct DecryptResult {
     pub flags: Vec<String>,
     pub decrypted: usize,
     pub error: String,
+}
+
+impl DecryptResult {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "ok": self.ok,
+            "text": self.text,
+            "log": self.log,
+            "sessions": self.sessions.iter().map(Smb3Session::to_json).collect::<Vec<_>>(),
+            "keys": self.keys.iter().map(KeyRecord::to_json).collect::<Vec<_>>(),
+            "files": self.files.iter().map(WrittenFile::to_json).collect::<Vec<_>>(),
+            "flags": self.flags,
+            "decrypted": self.decrypted,
+            "error": self.error,
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -337,7 +398,7 @@ fn find_type3(messages: &[(i64, String, String, Smb2Message)]) -> Option<crate::
 }
 
 fn flags_in(data: &[u8]) -> Vec<String> {
-    find_flags(&payload_text_bytes(data))
+    find_flags_bytes(data)
 }
 
 #[derive(Debug, Clone)]
@@ -584,6 +645,48 @@ pub fn keys_file_text(keys: &[KeyRecord]) -> String {
     format!("{}\n", lines.join("\n"))
 }
 
+/// Read ``smb3_keys.txt`` back into key records; never fails.
+///
+/// Returns an empty list when the file is missing, unreadable or not valid
+/// UTF-8, and skips blank, commented and unparsable lines.
+pub fn read_keys_file(path: &Path) -> Vec<KeyRecord> {
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut rows: Vec<KeyRecord> = Vec::new();
+    for line in text.lines() {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() < 2 {
+            continue;
+        }
+        let head = parts[0].trim();
+        if head.is_empty() || head.starts_with('#') {
+            continue;
+        }
+        if !head.chars().all(|ch| ch.is_ascii_digit()) {
+            continue;
+        }
+        let cell = |index: usize| -> String {
+            parts
+                .get(index)
+                .map(|value| value.trim().to_string())
+                .unwrap_or_default()
+        };
+        rows.push(KeyRecord {
+            stream: cell(0),
+            session_id: cell(1),
+            cipher: cell(2),
+            key_source: cell(3),
+            session_key: cell(4),
+            cipher_key: cell(5),
+            user: cell(6),
+            domain: cell(7),
+            decrypted: 0,
+        });
+    }
+    rows
+}
+
 fn unique_sorted(values: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for value in values {
@@ -593,6 +696,30 @@ fn unique_sorted(values: &[String]) -> Vec<String> {
     }
     out.sort();
     out
+}
+
+/// Abstraction over the tshark field query so tests can inject rows without
+/// a real capture (mirrors Python's ``FakeTshark``).
+pub trait FieldsSource {
+    fn fields(
+        &self,
+        pcap: &str,
+        fields: &[String],
+        display_filter: &str,
+        cancel: Option<&CancelToken>,
+    ) -> Vec<Vec<String>>;
+}
+
+impl FieldsSource for TShark {
+    fn fields(
+        &self,
+        pcap: &str,
+        fields: &[String],
+        display_filter: &str,
+        cancel: Option<&CancelToken>,
+    ) -> Vec<Vec<String>> {
+        TShark::fields(self, pcap, fields, display_filter, None, cancel, false)
+    }
 }
 
 pub fn decrypt_capture(
@@ -605,8 +732,36 @@ pub fn decrypt_capture(
     stream: &str,
     output_dir: Option<&Path>,
 ) -> DecryptResult {
+    let source = ctx.tshark.as_ref().map(|tshark| tshark as &dyn FieldsSource);
+    decrypt_capture_with(
+        source,
+        &ctx.pcap,
+        Some(&ctx.cancel),
+        password,
+        nt_hash,
+        session_key,
+        user,
+        domain,
+        stream,
+        output_dir,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn decrypt_capture_with(
+    source: Option<&dyn FieldsSource>,
+    pcap: &str,
+    cancel: Option<&CancelToken>,
+    password: &str,
+    nt_hash: &str,
+    session_key: &str,
+    user: &str,
+    domain: &str,
+    stream: &str,
+    output_dir: Option<&Path>,
+) -> DecryptResult {
     let mut empty = DecryptResult::default();
-    let Some(tshark) = ctx.tshark.as_ref() else {
+    let Some(source) = source else {
         empty.error = "未找到 tshark，无法读取流量包".into();
         return empty;
     };
@@ -622,15 +777,32 @@ pub fn decrypt_capture(
         "tcp.len > 0".to_string()
     };
     let fields: Vec<String> = STREAM_FIELDS.iter().map(|name| name.to_string()).collect();
-    let rows = tshark.fields(
-        &ctx.pcap,
-        &fields,
-        &filter_text,
-        None,
-        Some(&ctx.cancel),
-        false,
-    );
-    let streams = reassemble_rows(&rows);
+    let rows = source.fields(pcap, &fields, &filter_text, cancel);
+    decrypt_rows(
+        &rows,
+        password,
+        nt_hash,
+        session_key,
+        user,
+        domain,
+        output_dir,
+        cancel,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn decrypt_rows(
+    rows: &[Vec<String>],
+    password: &str,
+    nt_hash: &str,
+    session_key: &str,
+    user: &str,
+    domain: &str,
+    output_dir: Option<&Path>,
+    cancel: Option<&CancelToken>,
+) -> DecryptResult {
+    let mut empty = DecryptResult::default();
+    let streams = reassemble_rows(rows);
     if streams.is_empty() {
         empty.error = "流量包中没有 TCP 载荷".into();
         return empty;
@@ -674,7 +846,7 @@ pub fn decrypt_capture(
     stream_ids.sort_by(|a, b| (a.chars().count(), a).cmp(&(b.chars().count(), b)));
 
     for stream_id in stream_ids {
-        if ctx.cancelled() {
+        if cancel.map(|token| token.is_set()).unwrap_or(false) {
             let mut result = DecryptResult::default();
             result.error = "解密已取消".into();
             return result;
@@ -1018,6 +1190,404 @@ pub fn decrypt_capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crypto_w1e::{aes_gcm_encrypt, ccm_encrypt};
+    use crate::proto_smb::NtlmType3;
+
+    const USER: &str = "alice";
+    const DOMAIN: &str = "LAB";
+    const PASSWORD: &str = "Password123";
+
+    fn session_key() -> Vec<u8> {
+        hex::decode("00112233445566778899aabbccddeeff").unwrap()
+    }
+
+    fn push_u16(out: &mut Vec<u8>, value: u16) {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn push_u32(out: &mut Vec<u8>, value: u32) {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn push_u64(out: &mut Vec<u8>, value: u64) {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn smb2_header(
+        command: u16,
+        status: u32,
+        flags: u32,
+        message_id: u64,
+        tree_id: u32,
+        session_id: u64,
+        next_command: u32,
+    ) -> Vec<u8> {
+        let mut out = Vec::with_capacity(64);
+        out.extend_from_slice(b"\xfeSMB");
+        push_u16(&mut out, 64);
+        push_u16(&mut out, 1);
+        push_u32(&mut out, status);
+        push_u16(&mut out, command);
+        push_u16(&mut out, 1);
+        push_u32(&mut out, flags);
+        push_u32(&mut out, next_command);
+        push_u64(&mut out, message_id);
+        push_u32(&mut out, 0);
+        push_u32(&mut out, tree_id);
+        push_u64(&mut out, session_id);
+        out.extend_from_slice(&[0u8; 16]);
+        out
+    }
+
+    fn nbss(payload: &[u8]) -> Vec<u8> {
+        let mut out = vec![
+            0u8,
+            (payload.len() >> 16) as u8,
+            (payload.len() >> 8) as u8,
+            payload.len() as u8,
+        ];
+        out.extend_from_slice(payload);
+        out
+    }
+
+    fn negotiate_request() -> Vec<u8> {
+        let mut body = Vec::new();
+        push_u16(&mut body, 36);
+        push_u16(&mut body, 1);
+        push_u16(&mut body, 0x03);
+        push_u16(&mut body, 0);
+        push_u32(&mut body, 0x40);
+        body.extend_from_slice(&[0u8; 16]);
+        push_u32(&mut body, 0);
+        push_u32(&mut body, 0);
+        push_u16(&mut body, 0x0311);
+        let mut message = smb2_header(0, 0, 0, 1, 0, 1, 0);
+        message.extend_from_slice(&body);
+        message
+    }
+
+    fn negotiate_response() -> Vec<u8> {
+        let mut body = Vec::new();
+        push_u16(&mut body, 65);
+        push_u16(&mut body, 0x03);
+        push_u16(&mut body, 0x0311);
+        push_u16(&mut body, 0);
+        body.extend_from_slice(&[0u8; 16]);
+        push_u32(&mut body, 0x40);
+        push_u32(&mut body, 0);
+        let mut message = smb2_header(0, 0, 0x1, 1, 0, 1, 0);
+        message.extend_from_slice(&body);
+        message
+    }
+
+    fn put_ntlm_field(
+        blob: &mut [u8],
+        payload: &mut Vec<u8>,
+        offset: &mut usize,
+        length_at: usize,
+        offset_at: usize,
+        value: &[u8],
+    ) {
+        let length = value.len() as u16;
+        blob[length_at..length_at + 2].copy_from_slice(&length.to_le_bytes());
+        blob[length_at + 2..length_at + 4].copy_from_slice(&length.to_le_bytes());
+        blob[offset_at..offset_at + 4].copy_from_slice(&(*offset as u32).to_le_bytes());
+        payload.extend_from_slice(value);
+        *offset += value.len();
+    }
+
+    fn type3_blob(nt_response: &[u8], encrypted_key: &[u8]) -> Vec<u8> {
+        let domain = utf16le(DOMAIN);
+        let user = utf16le(USER);
+        let workstation: Vec<u8> = Vec::new();
+        let mut blob = vec![0u8; 64];
+        blob[0..8].copy_from_slice(b"NTLMSSP\0");
+        blob[8..12].copy_from_slice(&3u32.to_le_bytes());
+        let mut offset = 64usize;
+        let mut payload: Vec<u8> = Vec::new();
+        put_ntlm_field(&mut blob, &mut payload, &mut offset, 28, 32, &domain);
+        put_ntlm_field(&mut blob, &mut payload, &mut offset, 36, 40, &user);
+        put_ntlm_field(&mut blob, &mut payload, &mut offset, 44, 48, &workstation);
+        put_ntlm_field(&mut blob, &mut payload, &mut offset, 20, 24, nt_response);
+        put_ntlm_field(&mut blob, &mut payload, &mut offset, 52, 56, encrypted_key);
+        blob[60..64].copy_from_slice(&(0x00088235u32 | 0x40000000).to_le_bytes());
+        let mut out = blob;
+        out.extend_from_slice(&payload);
+        out
+    }
+
+    fn session_setup_request(blob: &[u8]) -> Vec<u8> {
+        let mut body = Vec::new();
+        push_u16(&mut body, 25);
+        body.push(0);
+        body.push(1);
+        push_u32(&mut body, 0);
+        push_u32(&mut body, 0);
+        push_u16(&mut body, 64 + 24);
+        push_u16(&mut body, blob.len() as u16);
+        push_u64(&mut body, 0);
+        body.extend_from_slice(blob);
+        let mut message = smb2_header(1, 0, 0, 2, 0, 1, 0);
+        message.extend_from_slice(&body);
+        message
+    }
+
+    fn session_setup_response() -> Vec<u8> {
+        let mut body = Vec::new();
+        push_u16(&mut body, 9);
+        body.push(0);
+        body.push(0);
+        push_u32(&mut body, 0);
+        push_u32(&mut body, 0);
+        push_u16(&mut body, 64);
+        push_u16(&mut body, 0);
+        push_u64(&mut body, 0);
+        let mut message = smb2_header(1, 0, 0x1, 2, 0, 0x41, 0);
+        message.extend_from_slice(&body);
+        message
+    }
+
+    fn preauth_hash(messages: &[&[u8]]) -> Vec<u8> {
+        let mut digest = vec![0u8; 64];
+        for raw in messages {
+            let mut raw = raw.to_vec();
+            if raw.len() >= 64 {
+                for byte in &mut raw[48..64] {
+                    *byte = 0;
+                }
+            }
+            let mut input = digest.clone();
+            input.extend_from_slice(&raw);
+            digest = sha512(&input).to_vec();
+        }
+        digest
+    }
+
+    fn transform(key: &[u8], cipher: &str, plaintext: &[u8], session_id: u64) -> Vec<u8> {
+        let nonce: [u8; 16] = [
+            1, 0, 0, 0, 0, 0, 0, 0, 0x11, 0x11, 0x11, 0x11, 0, 0, 0, 0,
+        ];
+        let mut header = Vec::with_capacity(52);
+        header.extend_from_slice(b"\xfdSMB");
+        header.extend_from_slice(&[0u8; 16]);
+        header.extend_from_slice(&nonce);
+        header.extend_from_slice(&(plaintext.len() as u32).to_le_bytes());
+        header.extend_from_slice(&[0u8, 0u8]);
+        header.extend_from_slice(&1u16.to_le_bytes());
+        header.extend_from_slice(&session_id.to_le_bytes());
+        assert_eq!(header.len(), 52);
+        let aad = header[20..52].to_vec();
+        let sealed = if cipher == "AES-GCM" {
+            aes_gcm_encrypt(plaintext, key, &nonce[..12], &aad, 16)
+        } else {
+            ccm_encrypt(key, &nonce[..11], &aad, plaintext, 16)
+        };
+        let split = sealed.len() - 16;
+        header[4..20].copy_from_slice(&sealed[split..]);
+        let mut out = header;
+        out.extend_from_slice(&sealed[..split]);
+        out
+    }
+
+    fn create_request(name: &str, message_id: u64) -> Vec<u8> {
+        let raw = utf16le(name);
+        let mut body = Vec::new();
+        push_u16(&mut body, 57);
+        body.push(0);
+        body.push(0);
+        push_u32(&mut body, 2);
+        push_u64(&mut body, 0);
+        push_u64(&mut body, 0);
+        for _ in 0..5 {
+            push_u32(&mut body, 0);
+        }
+        push_u16(&mut body, 64 + 56);
+        push_u16(&mut body, raw.len() as u16);
+        push_u32(&mut body, 0);
+        push_u32(&mut body, 0);
+        assert_eq!(body.len(), 56);
+        body.extend_from_slice(&raw);
+        let mut message = smb2_header(5, 0, 0, message_id, 0, 1, 0);
+        message.extend_from_slice(&body);
+        message
+    }
+
+    fn create_response(file_id: &[u8], message_id: u64) -> Vec<u8> {
+        let mut body = Vec::new();
+        push_u16(&mut body, 89);
+        body.push(0);
+        body.push(0);
+        push_u32(&mut body, 1);
+        for _ in 0..6 {
+            push_u64(&mut body, 0);
+        }
+        push_u32(&mut body, 0x20);
+        push_u32(&mut body, 0);
+        body.extend_from_slice(file_id);
+        push_u32(&mut body, 0);
+        push_u32(&mut body, 0);
+        assert_eq!(body.len(), 88);
+        let mut message = smb2_header(5, 0, 0x1, message_id, 0, 1, 0);
+        message.extend_from_slice(&body);
+        message
+    }
+
+    fn read_request(file_id: &[u8], offset: u64, length: u32, message_id: u64) -> Vec<u8> {
+        let mut body = Vec::new();
+        push_u16(&mut body, 49);
+        body.push(0);
+        body.push(0);
+        push_u32(&mut body, length);
+        push_u64(&mut body, offset);
+        body.extend_from_slice(file_id);
+        push_u32(&mut body, 0);
+        push_u32(&mut body, 0);
+        push_u16(&mut body, 0);
+        push_u16(&mut body, 0);
+        push_u32(&mut body, 0);
+        assert_eq!(body.len(), 48);
+        let mut message = smb2_header(8, 0, 0, message_id, 0, 1, 0);
+        message.extend_from_slice(&body);
+        message
+    }
+
+    fn read_response(data: &[u8], message_id: u64) -> Vec<u8> {
+        let mut body = Vec::new();
+        push_u16(&mut body, 17);
+        body.push(64 + 16);
+        body.push(0);
+        push_u32(&mut body, data.len() as u32);
+        push_u32(&mut body, 0);
+        push_u32(&mut body, 0);
+        body.extend_from_slice(data);
+        let mut message = smb2_header(8, 0, 0x1, message_id, 0, 1, 0);
+        message.extend_from_slice(&body);
+        message
+    }
+
+    fn build_capture_rows(cipher: &str) -> Vec<Vec<String>> {
+        let nt_hash = nt_hash_from_password(PASSWORD);
+        let response_key = hmac_md5(&nt_hash, &utf16le(&(USER.to_uppercase() + DOMAIN)));
+        let challenge = hex::decode("1122334455667788").unwrap();
+        let mut nt_blob = hex::decode("0101000000000000").unwrap();
+        nt_blob.extend_from_slice(&[0x22u8; 8]);
+        let mut challenge_blob = challenge;
+        challenge_blob.extend_from_slice(&nt_blob);
+        let proof = hmac_md5(&response_key, &challenge_blob);
+        let mut nt_response = proof.clone();
+        nt_response.extend_from_slice(&nt_blob);
+        let session_base = hmac_md5(&response_key, &proof);
+        let exchange = hmac_md5(&session_base, b"session key exchange");
+        let encrypted_key = rc4(&exchange, &session_key());
+        let blob = type3_blob(&nt_response, &encrypted_key);
+
+        let neg_req = negotiate_request();
+        let neg_resp = negotiate_response();
+        let ses_req = session_setup_request(&blob);
+        let ses_resp = session_setup_response();
+        let preauth = preauth_hash(&[&neg_req, &neg_resp, &ses_req, &ses_resp]);
+        let c2s_key = kdf(&session_key(), "SMBC2SCipherKey", &preauth, 16);
+        let s2c_key = kdf(&session_key(), "SMBS2CCipherKey", &preauth, 16);
+
+        let file_id: Vec<u8> = (0u8..16).collect();
+        let payload = b"flag{smb3_decrypted}";
+        let client_plain = [
+            create_request("docs\\secret.txt", 3),
+            read_request(&file_id, 0, payload.len() as u32, 4),
+        ];
+        let server_plain = [
+            create_response(&file_id, 3),
+            read_response(payload, 4),
+        ];
+        let mut client = vec![neg_req, ses_req];
+        for plain in &client_plain {
+            client.push(transform(&c2s_key, cipher, plain, 0x41));
+        }
+        let mut server = vec![neg_resp, ses_resp];
+        for plain in &server_plain {
+            server.push(transform(&s2c_key, cipher, plain, 0x41));
+        }
+
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        let mut seq = 0usize;
+        for (index, payload) in client.iter().enumerate() {
+            let framed = nbss(payload);
+            rows.push(vec![
+                (index * 2 + 1).to_string(),
+                "0".into(),
+                "10.0.0.1".into(),
+                "50000".into(),
+                "10.0.0.2".into(),
+                "445".into(),
+                seq.to_string(),
+                hex::encode(&framed),
+            ]);
+            seq += framed.len();
+        }
+        let mut seq = 0usize;
+        for (index, payload) in server.iter().enumerate() {
+            let framed = nbss(payload);
+            rows.push(vec![
+                (index * 2 + 2).to_string(),
+                "0".into(),
+                "10.0.0.2".into(),
+                "445".into(),
+                "10.0.0.1".into(),
+                "50000".into(),
+                seq.to_string(),
+                hex::encode(&framed),
+            ]);
+            seq += framed.len();
+        }
+        rows
+    }
+
+    struct FakeFields {
+        rows: Vec<Vec<String>>,
+    }
+
+    impl FieldsSource for FakeFields {
+        fn fields(
+            &self,
+            _pcap: &str,
+            _fields: &[String],
+            _display_filter: &str,
+            _cancel: Option<&CancelToken>,
+        ) -> Vec<Vec<String>> {
+            self.rows.clone()
+        }
+    }
+
+    #[test]
+    fn flags_in_uses_tunnel_flag_policy() {
+        let long_body = "a".repeat(150);
+        let text = format!("x qwb{{{long_body}}} y");
+        assert_eq!(flags_in(text.as_bytes()), vec![format!("qwb{{{long_body}}}")]);
+        let mut binary = vec![0u8, 0xff, 0x01];
+        binary.extend_from_slice(b"flag{bin}");
+        assert_eq!(flags_in(&binary), vec!["flag{bin}".to_string()]);
+        assert!(flags_in(b"no flag here").is_empty());
+    }
+
+    #[test]
+    fn nt_hash_vectors() {
+        assert_eq!(
+            hex::encode(md4(&utf16le("password"))),
+            "8846f7eaee8fb117ad06bdd830b7586c"
+        );
+        assert_eq!(
+            hex::encode(nt_hash_from_password("password")),
+            "8846f7eaee8fb117ad06bdd830b7586c"
+        );
+        assert_eq!(
+            nt_hash_from_hex("8846F7EA-EE8F-B117-AD06-BDD830B7586C"),
+            Some(hex::decode("8846f7eaee8fb117ad06bdd830b7586c").unwrap())
+        );
+        assert!(nt_hash_from_hex(
+            "alice::LAB:1122334455667788:aabbccddeeff00112233445566778899:01010000"
+        )
+        .is_none());
+    }
 
     #[test]
     fn kdf_matches_reference_vector() {
@@ -1031,6 +1601,115 @@ mod tests {
         data.extend_from_slice(&[0u8; 64]);
         data.extend_from_slice(&(16 * 8u32).to_be_bytes());
         assert_eq!(out, hmac_sha256(&key, &data)[..16].to_vec());
+
+        // Microsoft SMB 3.1.1 test vector.
+        let session_key = hex::decode("419FDDF34C1E001909D362AE7FB6AF79").unwrap();
+        let context = hex::decode(
+            "B23F3CBFD69487D9832B79B1594A367C\
+             DD950909B774C3A4C412B4FCEA9EDDDB\
+             A7DB256BA2EA30E977F11F9B11324757\
+             8E0E915C6D2A513B8F2FCA5707DC8770",
+        )
+        .unwrap();
+        assert_eq!(
+            hex::encode(kdf(&session_key, "SMBC2SCipherKey", &context, 16)),
+            "a2f5e80e5d59103034f32e52f698e5ec"
+        );
+    }
+
+    #[test]
+    fn session_key_candidates_recover_exported_key() {
+        let nt_hash = nt_hash_from_password(PASSWORD);
+        let response_key = hmac_md5(&nt_hash, &utf16le(&(USER.to_uppercase() + DOMAIN)));
+        let challenge = hex::decode("1122334455667788").unwrap();
+        let mut nt_blob = hex::decode("0101000000000000").unwrap();
+        nt_blob.extend_from_slice(&[0x22u8; 8]);
+        let mut challenge_blob = challenge;
+        challenge_blob.extend_from_slice(&nt_blob);
+        let proof = hmac_md5(&response_key, &challenge_blob);
+        let session_base = hmac_md5(&response_key, &proof);
+        let exchange = hmac_md5(&session_base, b"session key exchange");
+        let encrypted = rc4(&exchange, &session_key());
+        let auth = NtlmType3 {
+            user: USER.into(),
+            domain: DOMAIN.into(),
+            nt_proof: proof,
+            session_key: encrypted,
+            ..Default::default()
+        };
+        let candidates = session_key_candidates(&auth, &nt_hash);
+        let find = |name: &str| {
+            candidates
+                .iter()
+                .find(|(source, _)| source == name)
+                .map(|(_, key)| key.clone())
+                .unwrap()
+        };
+        assert_eq!(find("ntlmv2+key-exchange"), session_key());
+        assert_eq!(find("ntlmv2-base"), session_base);
+    }
+
+    #[test]
+    fn preauth_candidates_include_every_prefix() {
+        let request = negotiate_request();
+        let response = negotiate_response();
+        let request_message = parse_messages(&nbss(&request)).remove(0);
+        let response_message = parse_messages(&nbss(&response)).remove(0);
+        let messages = vec![
+            (1i64, "1".to_string(), "a".to_string(), request_message),
+            (2i64, "2".to_string(), "b".to_string(), response_message),
+        ];
+        let candidates = preauth_candidates(&messages);
+        let frames: Vec<Vec<String>> = candidates
+            .iter()
+            .map(|(_, frames)| frames.clone())
+            .collect();
+        assert_eq!(
+            frames,
+            vec![
+                vec!["1".to_string(), "2".to_string()],
+                vec!["1".to_string()]
+            ]
+        );
+        assert_eq!(candidates[0].0, preauth_hash(&[&request, &response]));
+    }
+
+    #[test]
+    fn transform_roundtrip_gcm_and_ccm() {
+        let key = hex::decode("0f0e0d0c0b0a09080706050403020100").unwrap();
+        let mut plaintext = smb2_header(3, 0, 0, 1, 0, 1, 0);
+        plaintext.extend_from_slice(&[0x09, 0, 0, 0, 0, 0, 0, 0]);
+        for cipher in CIPHERS {
+            let raw = transform(&key, cipher, &plaintext, 0x41);
+            let message = parse_messages(&nbss(&raw)).remove(0);
+            let (decrypted, ok) = decrypt_transform(&key, cipher, &message);
+            assert!(ok, "{cipher}");
+            assert_eq!(decrypted, plaintext, "{cipher}");
+            let (_, ok) = decrypt_transform(&[0u8; 16], cipher, &message);
+            assert!(!ok, "{cipher}");
+        }
+    }
+
+    #[test]
+    fn cipher_keys_yields_base_session_key() {
+        let base = session_key();
+        let preauth = (vec![0xabu8; 64], vec!["7".to_string(), "9".to_string()]);
+        let schemes = cipher_keys(
+            &[("ntlmv2-base".to_string(), base.clone())],
+            &[preauth],
+        );
+        assert!(!schemes.is_empty());
+        for scheme in &schemes {
+            assert_eq!(scheme.base, base, "{}", scheme.source);
+        }
+        let direct: Vec<&Scheme> = schemes
+            .iter()
+            .filter(|scheme| scheme.source.ends_with(":direct"))
+            .collect();
+        assert!(!direct.is_empty());
+        for scheme in direct {
+            assert_eq!(scheme.key, base);
+        }
     }
 
     #[test]
@@ -1052,8 +1731,293 @@ mod tests {
     }
 
     #[test]
+    fn keys_file_text_orders_numerically() {
+        let keys = vec![
+            KeyRecord {
+                stream: "10".into(),
+                session_id: "0x2".into(),
+                cipher: "AES-GCM".into(),
+                key_source: "会话密钥:direct".into(),
+                session_key: "bb".into(),
+                cipher_key: "cc".into(),
+                user: "bob".into(),
+                domain: "LAB".into(),
+                decrypted: 1,
+            },
+            KeyRecord {
+                stream: "3".into(),
+                session_id: "0x1".into(),
+                cipher: "AES-CCM".into(),
+                key_source: "ntlmv2-base:direct".into(),
+                session_key: "aa".into(),
+                cipher_key: "dd".into(),
+                user: "alice".into(),
+                domain: "CORP".into(),
+                decrypted: 1,
+            },
+        ];
+        let text = keys_file_text(&keys);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(lines[0].starts_with("# stream\t"));
+        assert!(lines[1].starts_with("3\t0x1\t"), "{lines:?}");
+        assert!(lines[2].starts_with("10\t0x2\t"), "{lines:?}");
+        assert_eq!(lines[1].split('\t').nth(6), Some("alice"));
+    }
+
+    #[test]
     fn nt_hash_from_hex_validates() {
         assert!(nt_hash_from_hex("00 11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff").is_some());
         assert!(nt_hash_from_hex("zz").is_none());
+    }
+
+    #[test]
+    fn decrypt_rows_recovers_files_flags_and_keys() {
+        for cipher in CIPHERS {
+            let rows = build_capture_rows(cipher);
+            let tmp = tempfile::tempdir().unwrap();
+            let result = decrypt_rows(&rows, PASSWORD, "", "", "", "", Some(tmp.path()), None);
+            assert!(result.ok, "{cipher}: {}", result.error);
+            assert_eq!(result.decrypted, 4, "{cipher}");
+            assert_eq!(result.flags, vec!["flag{smb3_decrypted}".to_string()]);
+            assert_eq!(result.sessions.len(), 1, "{cipher}");
+            let session = &result.sessions[0];
+            assert_eq!(session.user, USER);
+            assert_eq!(session.domain, DOMAIN);
+            assert_eq!(session.dialect, "SMB 3.1.1");
+            assert_eq!(session.cipher, *cipher);
+            assert_eq!(session.nt_session_key, hex::encode(session_key()));
+            assert_ne!(session.session_key, hex::encode(session_key()));
+            let names: Vec<&str> = result.files.iter().map(|file| file.name.as_str()).collect();
+            assert!(names.contains(&"smb3_files.txt"), "{names:?}");
+            assert!(names.contains(&"smb3_keys.txt"), "{names:?}");
+            let exported = tmp.path().join("smb3_file_1_secret.txt.bin");
+            assert_eq!(fs::read(&exported).unwrap(), b"flag{smb3_decrypted}");
+            let summary = fs::read_to_string(tmp.path().join("smb3_files.txt")).unwrap();
+            assert!(summary.contains("secret.txt"));
+
+            assert_eq!(result.keys.len(), 1, "{:?}", result.keys);
+            let record = &result.keys[0];
+            assert_eq!(record.session_key, hex::encode(session_key()));
+            assert_eq!(record.cipher_key, session.session_key);
+            assert_eq!(record.cipher, *cipher);
+            assert_eq!(record.user, USER);
+            assert_eq!(record.domain, DOMAIN);
+            assert_eq!(record.stream, session.stream);
+            assert!(
+                record.key_source.starts_with("ntlmv2+key-exchange"),
+                "{}",
+                record.key_source
+            );
+            assert!(record.decrypted > 0);
+
+            let key_path = tmp.path().join("smb3_keys.txt");
+            assert!(key_path.is_file());
+            let key_text = fs::read_to_string(&key_path).unwrap();
+            assert!(key_text.starts_with(
+                "# stream\tsession_id\tcipher\tkey_source\tsession_key\tcipher_key\tuser\tdomain\n"
+            ));
+            let reread = read_keys_file(&key_path);
+            assert_eq!(reread.len(), 1, "{reread:?}");
+            assert_eq!(reread[0].stream, record.stream);
+            assert_eq!(reread[0].session_key, record.session_key);
+            assert_eq!(reread[0].cipher_key, record.cipher_key);
+            assert_eq!(reread[0].user, record.user);
+            assert_eq!(reread[0].domain, record.domain);
+            let key_entry = result
+                .files
+                .iter()
+                .find(|file| file.name == "smb3_keys.txt")
+                .unwrap();
+            assert_eq!(key_entry.size, key_text.len());
+
+            assert!(result.text.contains("流 0:"), "{}", result.text);
+            assert!(result.text.contains("解密 4 条"), "{}", result.text);
+            assert!(
+                result.text.contains("flag: flag{smb3_decrypted}"),
+                "{}",
+                result.text
+            );
+            assert!(
+                result.log.iter().any(|line| line.contains("解密成功")),
+                "{:?}",
+                result.log
+            );
+
+            let payload = result.to_json();
+            assert_eq!(payload["ok"], true);
+            assert_eq!(payload["decrypted"], 4);
+            assert_eq!(payload["error"], "");
+            assert_eq!(payload["keys"][0]["session_key"], hex::encode(session_key()));
+            assert_eq!(payload["sessions"][0]["dialect"], "SMB 3.1.1");
+            assert!(payload["files"][0]["name"].is_string());
+            assert!(payload["sessions"][0]["preauth_frames"].is_array());
+        }
+    }
+
+    #[test]
+    fn decrypt_rows_accepts_nt_hash_and_session_key() {
+        let rows = build_capture_rows("AES-GCM");
+        let nt_hash = hex::encode(nt_hash_from_password(PASSWORD));
+        let result = decrypt_rows(&rows, "", &nt_hash, "", "", "", None, None);
+        assert!(result.ok, "{}", result.error);
+        assert_eq!(result.decrypted, 4);
+
+        let key = hex::encode(session_key());
+        let formatted: String = key
+            .as_bytes()
+            .chunks(2)
+            .map(|chunk| std::str::from_utf8(chunk).unwrap())
+            .collect::<Vec<_>>()
+            .join(":");
+        let result = decrypt_rows(&rows, "", "", &formatted.to_uppercase(), "", "", None, None);
+        assert!(result.ok, "{}", result.error);
+        assert_eq!(result.decrypted, 4);
+        assert_eq!(result.keys.len(), 1);
+        assert_eq!(result.keys[0].session_key, key);
+    }
+
+    #[test]
+    fn wrong_password_reports_failure() {
+        let rows = build_capture_rows("AES-GCM");
+        let tmp = tempfile::tempdir().unwrap();
+        let result = decrypt_rows(&rows, "wrong", "", "", "", "", Some(tmp.path()), None);
+        assert!(!result.ok);
+        assert_eq!(result.decrypted, 0);
+        assert!(result.keys.is_empty());
+        assert!(result.flags.is_empty());
+        assert!(result.sessions.is_empty());
+        assert!(!result.files.iter().any(|file| file.name == "smb3_keys.txt"));
+        assert_eq!(
+            result.error,
+            "没有解密任何消息（密钥不匹配或流量未加密）"
+        );
+        assert_eq!(result.text, "没有解密任何 SMB3 加密消息");
+        assert!(
+            result.log.iter().any(|line| line.contains("未能解密")),
+            "{:?}",
+            result.log
+        );
+    }
+
+    #[test]
+    fn capture_entry_reports_tshark_and_stream_errors() {
+        let missing = decrypt_capture_with(
+            None,
+            "fake.pcap",
+            None,
+            PASSWORD,
+            "",
+            "",
+            "",
+            "",
+            "",
+            None,
+        );
+        assert!(!missing.ok);
+        assert_eq!(missing.error, "未找到 tshark，无法读取流量包");
+
+        let fake = FakeFields {
+            rows: build_capture_rows("AES-GCM"),
+        };
+        let bad_stream = decrypt_capture_with(
+            Some(&fake),
+            "fake.pcap",
+            None,
+            PASSWORD,
+            "",
+            "",
+            "",
+            "",
+            "abc",
+            None,
+        );
+        assert!(!bad_stream.ok);
+        assert_eq!(bad_stream.error, "TCP 流编号必须是数字");
+
+        let empty = FakeFields { rows: Vec::new() };
+        let no_payload = decrypt_capture_with(
+            Some(&empty),
+            "fake.pcap",
+            None,
+            PASSWORD,
+            "",
+            "",
+            "",
+            "",
+            "",
+            None,
+        );
+        assert!(!no_payload.ok);
+        assert_eq!(no_payload.error, "流量包中没有 TCP 载荷");
+
+        let ok = decrypt_capture_with(
+            Some(&fake),
+            "fake.pcap",
+            None,
+            PASSWORD,
+            "",
+            "",
+            "",
+            "",
+            "0",
+            None,
+        );
+        assert!(ok.ok, "{}", ok.error);
+        assert_eq!(ok.decrypted, 4);
+    }
+
+    #[test]
+    fn read_keys_file_missing_and_garbage() {
+        assert!(read_keys_file(Path::new("/nonexistent-job/smb3_keys.txt")).is_empty());
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("smb3_keys.txt");
+        fs::write(&path, b"\xff\xfe\x00\x01 not utf-8 at all").unwrap();
+        assert!(read_keys_file(&path).is_empty());
+        let key_hex = hex::encode(session_key());
+        fs::write(
+            &path,
+            format!(
+                "# stream\tsession_id\tcipher\tkey_source\tsession_key\tcipher_key\tuser\tdomain\n\
+                 \n\
+                 # 注释行\t也跳过\n\
+                 这不是表格\n\
+                 3\t0x4000\tAES-GCM\t会话密钥:direct\t{key_hex}\t{key_hex}\talice\tCORP\n\
+                 7\t0x41\tAES-CCM\n"
+            ),
+        )
+        .unwrap();
+        let rows = read_keys_file(&path);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(rows[0].stream, "3");
+        assert_eq!(rows[0].session_key, key_hex);
+        assert_eq!(rows[0].user, "alice");
+        assert_eq!(rows[0].domain, "CORP");
+        assert_eq!(rows[1].cipher, "AES-CCM");
+        assert_eq!(rows[1].session_key, "");
+        assert_eq!(rows[1].domain, "");
+    }
+
+    #[test]
+    fn decrypt_capture_wrapper_reports_missing_tshark() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = std::sync::Arc::new(fnet_core::config::Config::new(Some(
+            dir.path().join("config.ini"),
+        )));
+        let log = std::sync::Arc::new(fnet_core::logger::JobLog::new("t", 100));
+        let ctx = FeatureContext::new(
+            config,
+            log,
+            None,
+            "fake.pcap".into(),
+            serde_json::Map::new(),
+            None,
+            CancelToken::new(),
+            dir.path().to_path_buf(),
+            "pcap".into(),
+        );
+        let result = decrypt_capture(&ctx, PASSWORD, "", "", "", "", "", None);
+        assert!(!result.ok);
+        assert_eq!(result.error, "未找到 tshark，无法读取流量包");
     }
 }
