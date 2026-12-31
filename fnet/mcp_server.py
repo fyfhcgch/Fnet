@@ -13,7 +13,11 @@ stdout 只承载协议消息；所有日志一律写到 stderr。
 * ``analyze``       —— 同步运行一次分析任务并等待结束，返回 findings 摘要
   与报告路径；
 * ``get_findings``  —— 按任务 id（缺省为最近一次任务）查询结构化结果；
-* ``get_packet``    —— 返回某帧及其前后帧的上下文（复用 ``fnet.services``）。
+* ``get_packet``    —— 返回某帧及其前后帧的上下文（复用 ``fnet.services``）；
+* ``compare_jobs``  —— 对比两个任务的 findings（复用 ``JobManager.compare``）；
+* ``get_report``    —— 返回任务报告文本（复用 ``JobManager.export_report``）；
+* ``resume_job``    —— 恢复已暂停/中断的任务并等待结束（复用 ``JobManager.resume``）；
+* ``list_jobs``     —— 列出任务历史（复用 ``JobManager.history``）。
 
 pcap 路径只来自调用方参数或 CLI 预载参数，不写死任何绝对路径；输出目录走
 ``fnet.paths`` / ``JobManager`` 的既有机制。
@@ -28,6 +32,7 @@ from fnet import __version__
 from fnet.features.registry import (
     CATEGORIES, FEATURES, default_features_for,
 )
+from fnet.report import DEFAULT_SECTIONS, MAX_REPORT_CHARS, SECTION_KEYS
 from fnet.utils.logfile import classify_input
 
 #: MCP protocol version advertised during the ``initialize`` handshake.
@@ -35,6 +40,11 @@ PROTOCOL_VERSION = "2024-11-05"
 #: ``analyze`` 同步等待任务的超时（秒）。超时后返回 running 状态，
 #: 客户端仍可用 ``get_findings`` 轮询，而不是把整条 stdio 连接卡死。
 MCP_JOB_TIMEOUT = 900
+#: ``get_report`` 默认返回的最大字符数；超出时截断并给出完整报告路径。
+MCP_REPORT_MAX_CHARS = 200_000
+#: ``list_jobs`` 默认/最大返回条数。
+MCP_LIST_JOBS_DEFAULT = 20
+MCP_LIST_JOBS_MAX = 200
 
 JSONRPC_VERSION = "2.0"
 
@@ -122,11 +132,87 @@ def tool_definitions() -> list[dict]:
                 "required": ["frame"],
             },
         },
+        {
+            "name": "compare_jobs",
+            "description": (
+                "对比两个任务的 findings（target 相对 base），返回新增、消失、"
+                "共有的条目与按类别统计；字段与 GET /api/compare 一致。"
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "base": {"type": "string", "description": "基准任务 id"},
+                    "target": {"type": "string", "description": "对比目标任务 id"},
+                    "limit": {"type": "integer",
+                              "description": "每类最多返回条数（默认 5000）"},
+                },
+                "required": ["base", "target"],
+            },
+        },
+        {
+            "name": "get_report",
+            "description": (
+                "返回一个任务（缺省为最近一次任务）的报告文本，支持 "
+                "markdown/html/txt 与自选章节；超大报告会截断并给出完整路径。"
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "job_id": {"type": "string", "description": "任务 id；缺省为最近一次任务"},
+                    "format": {
+                        "type": "string",
+                        "enum": ["markdown", "html", "txt"],
+                        "description": "报告格式（默认 markdown）",
+                    },
+                    "sections": {
+                        "type": ["string", "array"],
+                        "items": {"type": "string"},
+                        "description": "报告章节，逗号分隔字符串或数组；缺省为默认章节",
+                    },
+                    "max_chars": {
+                        "type": "integer",
+                        "description": (
+                            f"返回文本的最大字符数（默认 {MCP_REPORT_MAX_CHARS}，"
+                            f"上限 {MAX_REPORT_CHARS}）"
+                        ),
+                    },
+                },
+            },
+        },
+        {
+            "name": "resume_job",
+            "description": (
+                "恢复一个已暂停/中断的任务并同步等待完成（与 analyze 相同的超时"
+                "语义：超时返回 running 状态）；不可恢复或不存在时返回错误。"
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "job_id": {"type": "string", "description": "任务 id；缺省为最近一次任务"},
+                },
+            },
+        },
+        {
+            "name": "list_jobs",
+            "description": "列出任务历史（按创建时间倒序，包含已完成与磁盘恢复的任务）。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "limit": {
+                        "type": "integer",
+                        "description": (
+                            f"最多返回条数（默认 {MCP_LIST_JOBS_DEFAULT}，"
+                            f"最大 {MCP_LIST_JOBS_MAX}）"
+                        ),
+                    },
+                },
+            },
+        },
     ]
 
 
 class MCPServer:
-    """Line-delimited JSON-RPC 2.0 dispatcher plus the four tools."""
+    """Line-delimited JSON-RPC 2.0 dispatcher plus the MCP tools."""
 
     def __init__(self, runtime=None, default_pcap: str = "",
                  default_features: list[str] | None = None) -> None:
@@ -198,7 +284,9 @@ class MCPServer:
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": {"name": "fnet", "version": __version__},
                     "instructions": "Fnet 流量分析：先 list_features 选择功能，"
-                                    "再用 analyze 分析流量包，get_findings/get_packet 查看结果。",
+                                    "再用 analyze 分析流量包，get_findings/get_packet/"
+                                    "get_report 查看结果，compare_jobs 对比任务，"
+                                    "resume_job 续跑暂停/中断任务，list_jobs 查看任务历史。",
                 })
             if method == "ping":
                 return self._result(msg_id, {})
@@ -229,6 +317,10 @@ class MCPServer:
             "analyze": self._tool_analyze,
             "get_findings": self._tool_get_findings,
             "get_packet": self._tool_get_packet,
+            "compare_jobs": self._tool_compare_jobs,
+            "get_report": self._tool_get_report,
+            "resume_job": self._tool_resume_job,
+            "list_jobs": self._tool_list_jobs,
         }.get(name)
         if handler is None:
             raise ValueError(f"未知工具: {name}")
@@ -300,9 +392,16 @@ class MCPServer:
         # 避免一个卡死的 tshark 让整个 MCP 连接永久阻塞。
         if job.thread is not None:
             job.thread.join(timeout=MCP_JOB_TIMEOUT)
+        summary = self._job_summary(job)
+        log(f"任务 {job.id} 结束: {job.status}，findings {summary['findings_count']} 条")
+        return summary
+
+    def _job_summary(self, job) -> dict:
+        """Shared ``analyze``/``resume_job`` result payload for one job."""
+        runtime = self.runtime
         found = runtime.jobs.findings_for(job.id, limit=50_000) or {}
         findings = found.get("findings") or []
-        summary = {
+        return {
             "ok": job.status == "done",
             "job_id": job.id,
             "status": job.status,
@@ -323,8 +422,6 @@ class MCPServer:
             "findings_json": job.findings_path,
             "output_dir": str(job.output_dir),
         }
-        log(f"任务 {job.id} 结束: {job.status}，findings {summary['findings_count']} 条")
-        return summary
 
     def _resolve_job_id(self, arguments: dict) -> str:
         job_id = str(arguments.get("job_id") or "").strip() or self.last_job_id
@@ -364,6 +461,237 @@ class MCPServer:
                               context=arguments.get("context", 2))
         result["job_id"] = job_id
         return result
+
+    @staticmethod
+    def _positive_int(value, default: int, maximum: int | None = None) -> int:
+        if value is None or value == "":
+            return default
+        try:
+            number = int(str(value).strip())
+        except (TypeError, ValueError):
+            return default
+        number = max(1, number)
+        if maximum is not None:
+            number = min(number, maximum)
+        return number
+
+    @staticmethod
+    def _report_format(value) -> str | None:
+        if value is None or value == "":
+            return "markdown"
+        raw = str(value).strip().lower()
+        if not raw:
+            return "markdown"
+        if raw in ("markdown", "md", "text/markdown"):
+            return "markdown"
+        if raw in ("html", "htm", "text/html"):
+            return "html"
+        if raw in ("txt", "text", "plain", "text/plain"):
+            return "txt"
+        return None
+
+    @staticmethod
+    def _report_sections(value) -> tuple[list[str] | None, str]:
+        """Validate ``sections`` against the report catalogue.
+
+        Accepts a comma separated string or an array of section keys; unknown
+        keys are rejected instead of silently falling back to all sections.
+        """
+        if value is None or value == "":
+            return list(DEFAULT_SECTIONS), ""
+        if isinstance(value, str):
+            parts = [part.strip() for part in value.split(",") if part.strip()]
+        elif isinstance(value, (list, tuple)):
+            parts = []
+            for part in value:
+                if not isinstance(part, str):
+                    return None, "sections 必须是逗号分隔字符串或字符串数组"
+                if part.strip():
+                    parts.append(part.strip())
+        else:
+            return None, "sections 必须是逗号分隔字符串或字符串数组"
+        if not parts:
+            return list(DEFAULT_SECTIONS), ""
+        unknown = [part for part in parts if part not in SECTION_KEYS]
+        if unknown:
+            return None, (f"未知报告章节: {', '.join(unknown)}；"
+                          f"可选章节: {', '.join(SECTION_KEYS)}")
+        selected = [key for key in SECTION_KEYS if key in parts]
+        return selected, ""
+
+    def _tool_compare_jobs(self, arguments: dict) -> dict:
+        base = str(arguments.get("base") or arguments.get("base_job_id")
+                   or arguments.get("base_id") or "").strip()
+        target = str(arguments.get("target") or arguments.get("target_job_id")
+                     or arguments.get("target_id") or "").strip()
+        if not base or not target:
+            return {"ok": False, "error": "需要 base 和 target 任务 ID"}
+        limit = self._positive_int(arguments.get("limit"), 5000)
+        runtime = self.runtime
+        result = runtime.jobs.compare(base, target, limit=limit)
+        if result is None:
+            missing = []
+            for label, job_id in (("base", base), ("target", target)):
+                if (runtime.jobs.get(job_id) is None
+                        and runtime.jobs.output_dir_for(job_id) is None):
+                    missing.append(f"{label}={job_id}")
+            detail = ("、".join(missing) if missing
+                      else f"base={base}、target={target}")
+            return {"ok": False, "error": f"任务不存在: {detail}"}
+        return {"ok": True, **result}
+
+    def _tool_get_report(self, arguments: dict) -> dict:
+        raw_format = arguments.get("format")
+        fmt = self._report_format(raw_format)
+        if fmt is None:
+            return {"ok": False,
+                    "error": (f"不支持的报告格式: {raw_format}"
+                              "（支持 markdown / html / txt）")}
+        sections, error = self._report_sections(arguments.get("sections"))
+        if error:
+            return {"ok": False, "error": error}
+        max_chars = MCP_REPORT_MAX_CHARS
+        raw_max = arguments.get("max_chars")
+        if raw_max is not None and raw_max != "":
+            try:
+                max_chars = int(str(raw_max).strip())
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "max_chars 必须是正整数"}
+            if max_chars <= 0:
+                return {"ok": False, "error": "max_chars 必须是正整数"}
+            max_chars = min(max_chars, MAX_REPORT_CHARS)
+        job_id = self._resolve_job_id(arguments)
+        if not job_id:
+            return {"ok": False, "error": "没有可用任务（先调用 analyze）"}
+        runtime = self.runtime
+        note = ""
+        sections_applied = True
+        if fmt == "txt":
+            output = runtime.jobs.output_dir_for(job_id)
+            live = runtime.jobs.get(job_id)
+            if output is None or (live is None
+                                  and not (output / "job.json").is_file()):
+                return {"ok": False, "error": f"任务不存在: {job_id}"}
+            path = output / "report.txt"
+            if not path.is_file():
+                status = live.status if live is not None else "unknown"
+                if live is None:
+                    try:
+                        data = json.loads(
+                            (output / "job.json").read_text(encoding="utf-8"))
+                        status = str(data.get("status") or status)
+                    except (OSError, ValueError):
+                        pass
+                return {"ok": False,
+                        "error": f"任务尚未生成 txt 报告（状态: {status}）: {job_id}"}
+            content = path.read_text(encoding="utf-8", errors="replace")
+            filename = path.name
+            content_type = "text/plain; charset=utf-8"
+            report_path = str(path)
+            sections_out: list[str] = []
+            sections_applied = False
+            raw_sections = arguments.get("sections")
+            if raw_sections not in (None, "", []):
+                note = "txt 报告为原始 report.txt，不支持按章节筛选，sections 已忽略"
+        else:
+            exported = runtime.jobs.export_report(job_id, fmt, sections)
+            if exported is None:
+                return {"ok": False, "error": f"任务不存在: {job_id}"}
+            content = str(exported.get("content") or "")
+            filename = str(exported.get("filename") or "")
+            content_type = str(exported.get("content_type") or "")
+            sections_out = list(exported.get("sections") or [])
+            output = runtime.jobs.output_dir_for(job_id)
+            suffix = "md" if fmt == "markdown" else "html"
+            candidate = (output / f"report.{suffix}"
+                         if output is not None else None)
+            report_path = (str(candidate) if candidate is not None
+                           and candidate.is_file() else "")
+        total_chars = len(content)
+        truncated = total_chars > max_chars
+        returned = content[:max_chars] if truncated else content
+        truncation_note = ""
+        if truncated:
+            if report_path:
+                where = f"完整报告见 {report_path}"
+            elif output is not None:
+                where = f"完整报告位于任务输出目录 {output}"
+            else:
+                where = "可改用文件形式导出完整报告"
+            truncation_note = (
+                f"报告共 {total_chars} 字符，已截断为前 {len(returned)} 字符"
+                f"（max_chars={max_chars}）；{where}，也可调大 max_chars"
+                f"（上限 {MAX_REPORT_CHARS}）")
+        return {
+            "ok": True,
+            "job_id": job_id,
+            "format": fmt,
+            "sections": sections_out,
+            "sections_applied": sections_applied,
+            "filename": filename,
+            "content_type": content_type,
+            "content": returned,
+            "total_chars": total_chars,
+            "returned_chars": len(returned),
+            "truncated": truncated,
+            "max_chars": max_chars,
+            "truncation_note": truncation_note,
+            "report_path": report_path,
+            "output_dir": str(output) if output is not None else "",
+            "note": note,
+        }
+
+    def _tool_resume_job(self, arguments: dict) -> dict:
+        job_id = self._resolve_job_id(arguments)
+        if not job_id:
+            return {"ok": False, "error": "没有可用任务（先调用 analyze）"}
+        runtime = self.runtime
+        job = runtime.jobs.resume(job_id)
+        if job is None:
+            return self._resume_error(job_id)
+        self.last_job_id = job.id
+        log(f"任务 {job.id} 继续（已完成 {len(job.completed)}/"
+            f"{len(job.features)} 个功能）")
+        if job.thread is not None:
+            job.thread.join(timeout=MCP_JOB_TIMEOUT)
+        summary = self._job_summary(job)
+        log(f"任务 {job.id} 结束: {summary['status']}，"
+            f"findings {summary['findings_count']} 条")
+        return summary
+
+    def _resume_error(self, job_id: str) -> dict:
+        runtime = self.runtime
+        live = runtime.jobs.get(job_id)
+        if live is not None:
+            return {"ok": False, "error": (
+                f"任务不可恢复（当前状态: {live.status}，"
+                f"仅 paused/interrupted 可恢复）: {job_id}")}
+        output = runtime.jobs.output_dir_for(job_id)
+        if output is None:
+            return {"ok": False,
+                    "error": f"任务不可恢复或不存在: {job_id}"}
+        detail = runtime.jobs.history_detail(job_id)
+        status = str(((detail or {}).get("job") or {}).get("status")
+                     or "unknown")
+        pcap = runtime.jobs.pcap_for(job_id)
+        if pcap and not Path(pcap).is_file():
+            return {"ok": False,
+                    "error": f"任务不可恢复：原始输入文件不存在: {pcap}"}
+        if status in ("paused", "interrupted"):
+            return {"ok": False, "error": (
+                "任务不可恢复：无法从任务记录恢复（功能或输入不可用）: "
+                f"{job_id}")}
+        return {"ok": False, "error": (
+            f"任务不可恢复（当前状态: {status}，"
+            f"仅 paused/interrupted 可恢复）: {job_id}")}
+
+    def _tool_list_jobs(self, arguments: dict) -> dict:
+        limit = self._positive_int(arguments.get("limit"),
+                                   MCP_LIST_JOBS_DEFAULT,
+                                   MCP_LIST_JOBS_MAX)
+        entries = self.runtime.jobs.history(limit)
+        return {"ok": True, "count": len(entries), "limit": limit,
+                "jobs": entries}
 
     # -- serve loop ----------------------------------------------------
     def serve(self, stdin=None, stdout=None) -> None:

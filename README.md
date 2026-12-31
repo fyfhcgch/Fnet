@@ -100,7 +100,7 @@ python3 -m fnet -C capture.pcapng --features checkBox_30 --rules rules.yar
 python3 -m fnet --resume <job-id>
 python3 -m fnet --compare <base-job-id> <target-job-id> --json
 
-# MCP stdio 服务器：把功能列表/分析/findings/帧上下文暴露为 MCP 工具（JSON-RPC 2.0）
+# MCP stdio 服务器：把功能列表/分析/findings/帧上下文/报告/对比/续跑/历史暴露为 MCP 工具（JSON-RPC 2.0）
 python3 -m fnet --mcp
 # 预载默认抓包或日志，analyze 工具可省略 pcap_path
 python3 -m fnet --mcp capture.pcapng
