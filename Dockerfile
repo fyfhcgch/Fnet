@@ -6,7 +6,7 @@ FROM rust:1-slim-bookworm AS build
 WORKDIR /src
 COPY rust ./rust
 WORKDIR /src/rust
-RUN cargo build --release --locked -p fnet-cli --bin fnet-rs
+RUN cargo build --release --locked -p fnet-cli --bin fnet
 
 FROM debian:bookworm-slim
 
@@ -20,11 +20,11 @@ RUN apt-get update \
     && useradd --system --gid fnet --home-dir /data --create-home fnet \
     && setcap cap_net_raw,cap_net_admin+eip /usr/bin/dumpcap || true
 
-COPY --from=build /src/rust/target/release/fnet-rs /app/fnet-rs
+COPY --from=build /src/rust/target/release/fnet /app/fnet
 COPY rust/assets /app/assets
 COPY rust/webui/static /app/webui/static
 COPY docker/entrypoint.sh /entrypoint.sh
-RUN chmod 0755 /entrypoint.sh /app/fnet-rs \
+RUN chmod 0755 /entrypoint.sh /app/fnet \
     && mkdir -p /data /captures \
     && chown -R fnet:fnet /data /captures
 

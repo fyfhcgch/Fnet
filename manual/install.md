@@ -2,16 +2,16 @@
 layout: page
 title: 安装与启动
 permalink: /manual/install/
-description: 安装 Fnet：构建 Rust 版 fnet-rs、tshark 依赖、可选工具、启动 WebUI、配置目录与第一次分析。
+description: 安装 Fnet：构建 Rust 版 fnet、tshark 依赖、可选工具、启动 WebUI、配置目录与第一次分析。
 ---
 
 ## 系统要求
 
-Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet-rs`）。
+Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet`）。
 
 | 项目 | 要求 |
 | --- | --- |
-| Rust | stable 工具链（edition 2021，用于构建 `fnet-rs`） |
+| Rust | stable 工具链（edition 2021，用于构建 `fnet`） |
 | 协议解析 | `tshark`（Wireshark 自带；抓包功能必需，纯日志分析不需要） |
 | 磁盘 | 约 10 MB 程序文件 + Rust 构建产物；分析产出写入用户缓存目录 |
 
@@ -49,27 +49,27 @@ tshark = C:\Program Files\Wireshark\tshark.exe
 ```bash
 git clone https://github.com/fyfhcgch/Fnet
 cd Fnet
-cd rust && cargo build --release && cd ..    # 产物：rust/target/release/fnet-rs
-./rust/target/release/fnet-rs
+cd rust && cargo build --release && cd ..    # 产物：rust/target/release/fnet
+./rust/target/release/fnet
 ```
 
-默认监听 `127.0.0.1:8765` 并自动打开浏览器。请从仓库根目录运行 `fnet-rs`（或设置
+默认监听 `127.0.0.1:8765` 并自动打开浏览器。请从仓库根目录运行 `fnet`（或设置
 `FNET_ASSETS=$PWD/rust/assets`），以便找到 WebUI 静态页面、字典与默认配置。
 常用参数：
 
 ```bash
-./rust/target/release/fnet-rs --no-browser     # 不自动打开浏览器
-./rust/target/release/fnet-rs --port 9000      # 换端口
-./rust/target/release/fnet-rs --host 0.0.0.0   # 监听所有网卡（注意安全）
-./rust/target/release/fnet-rs capture.pcapng   # 启动后预选抓包
+./rust/target/release/fnet --no-browser     # 不自动打开浏览器
+./rust/target/release/fnet --port 9000      # 换端口
+./rust/target/release/fnet --host 0.0.0.0   # 监听所有网卡（注意安全）
+./rust/target/release/fnet capture.pcapng   # 启动后预选抓包
 ```
 
-也可以把二进制装进 `PATH`（之后示例可简写为 `fnet-rs`）：
+也可以把二进制装进 `PATH`（之后示例可简写为 `fnet`）：
 
 ```bash
 cargo install --path rust/crates/fnet-cli
 # 或
-alias fnet-rs=$PWD/rust/target/release/fnet-rs
+alias fnet=$PWD/rust/target/release/fnet
 ```
 
 <p class="note">
@@ -107,10 +107,10 @@ Rust 版的完整说明、功能覆盖、测试与已知差异见
 同一次分析也可以完全在终端完成：
 
 ```bash
-fnet-rs -C capture.pcapng                       # 只跑默认勾选项
-fnet-rs -C ceph.log                             # 日志默认 5 项
-fnet-rs -C capture.pcapng --all                 # 跑全部 57 个功能
-fnet-rs -C capture.pcapng --features checkBox_10,webshell.decrypt
+fnet -C capture.pcapng                       # 只跑默认勾选项
+fnet -C ceph.log                             # 日志默认 5 项
+fnet -C capture.pcapng --all                 # 跑全部 57 个功能
+fnet -C capture.pcapng --features checkBox_10,webshell.decrypt
 ```
 
 ## 输出与配置在哪
@@ -126,7 +126,7 @@ fnet-rs -C capture.pcapng --features checkBox_10,webshell.decrypt
 用环境变量隔离：
 
 ```bash
-FNET_HOME=/tmp/fnet-scratch fnet-rs --no-browser
+FNET_HOME=/tmp/fnet-scratch fnet --no-browser
 ```
 
 ## 常用配置项
@@ -160,6 +160,6 @@ FNET_HOME=/tmp/fnet-scratch fnet-rs --no-browser
 用下面的命令查看本机检测结果：
 
 ```bash
-fnet-rs --doctor
-fnet-rs --list-tools
+fnet --doctor
+fnet --list-tools
 ```

@@ -2,17 +2,17 @@
 
 Fnet 启动后在本地开一个 HTTP 服务（默认 `http://127.0.0.1:8765`），浏览器
 加载单页应用（`rust/webui/static`），所有分析通过 JSON API 驱动。后端为 Rust
-`fnet-web`（`axum`），下文命令写作 `fnet-rs`。
+`fnet-web`（`axum`），下文命令写作 `fnet`。
 
 ## 启动
 
 ```bash
-fnet-rs                     # 自动打开浏览器
-fnet-rs --no-browser        # 只启动服务
-fnet-rs --host 0.0.0.0      # 明确允许局域网访问（默认不允许）
-fnet-rs --port 9000
-fnet-rs capture.pcapng --features checkBox_10,http.extract
-fnet-rs access.log --features checkBox_61,checkBox_64
+fnet                     # 自动打开浏览器
+fnet --no-browser        # 只启动服务
+fnet --host 0.0.0.0      # 明确允许局域网访问（默认不允许）
+fnet --port 9000
+fnet capture.pcapng --features checkBox_10,http.extract
+fnet access.log --features checkBox_61,checkBox_64
 ```
 
 `--host`/`--port` 也可写在配置文件的 `[config]` 段（`host`、`port`）。

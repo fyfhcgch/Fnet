@@ -1,6 +1,6 @@
 # Fnet Rust workspace
 
-Cargo workspace for Fnet (`fnet-rs`), the only implementation in this repository.
+Cargo workspace for Fnet (`fnet`), the only implementation in this repository.
 
 ## Crates
 
@@ -11,7 +11,7 @@ Cargo workspace for Fnet (`fnet-rs`), the only implementation in this repository
   snapshot tests in `tests/oracle_parity.rs` / `tests/w1f_parity.rs`.
 - `fnet-web` — axum WebUI HTTP API, MCP stdio server, PCAP-over-IP, live
   capture, crack/ntlmcrack and analysis helpers. 19 tests.
-- `fnet-cli` — binary `fnet-rs`: headless analysis (`-C`), `--json`,
+- `fnet-cli` — binary `fnet`: headless analysis (`-C`), `--json`,
   `--features`/`--all`/`--param`, `--rules`, `--shards`, `--resume`,
   `--compare`, `--list-features`, `--list-tools`, `--doctor`, `--clean-cache`,
   `--version`, `--mcp`, `--pcap-over-ip`, and WebUI serving. 3 tests.
@@ -35,9 +35,9 @@ found automatically, or set `FNET_ASSETS=/path/to/Fnet/rust/assets`.
 cd rust
 cargo build --release
 cargo test --workspace
-./target/release/fnet-rs --list-features
-FNET_HOME=/tmp/fnet-rs-dev ./target/release/fnet-rs -C ../tests/data/dns_arp_icmp.pcap --features checkBox_10 --json
-FNET_HOME=/tmp/fnet-rs-dev ./target/release/fnet-rs -C ../tests/data/http_ntlm.pcap --features checkBox_30 --json
+./target/release/fnet --list-features
+FNET_HOME=/tmp/fnet-dev ./target/release/fnet -C ../tests/data/dns_arp_icmp.pcap --features checkBox_10 --json
+FNET_HOME=/tmp/fnet-dev ./target/release/fnet -C ../tests/data/http_ntlm.pcap --features checkBox_30 --json
 ```
 
 See `docs/RUST.md` for coverage, known differences and CI notes, and

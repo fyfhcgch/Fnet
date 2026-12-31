@@ -1,6 +1,6 @@
 # 发布说明
 
-Fnet 使用 Rust 实现，发布产物是 `fnet-rs` 二进制、配套资源（`rust/assets`、
+Fnet 使用 Rust 实现，发布产物是 `fnet` 二进制、配套资源（`rust/assets`、
 `rust/webui/static`）以及可选的容器镜像 `ghcr.io/fyfhcgch/fnet`。
 
 ## 版本号
@@ -20,20 +20,20 @@ cargo test --workspace --locked
 cargo build --release --workspace --locked
 cd ..
 node --check rust/webui/static/app.js
-FNET_HOME=/tmp/fnet-release ./rust/target/release/fnet-rs --version
-FNET_HOME=/tmp/fnet-release ./rust/target/release/fnet-rs --list-features
-FNET_HOME=/tmp/fnet-release ./rust/target/release/fnet-rs --doctor
-FNET_HOME=/tmp/fnet-release ./rust/target/release/fnet-rs \
+FNET_HOME=/tmp/fnet-release ./rust/target/release/fnet --version
+FNET_HOME=/tmp/fnet-release ./rust/target/release/fnet --list-features
+FNET_HOME=/tmp/fnet-release ./rust/target/release/fnet --doctor
+FNET_HOME=/tmp/fnet-release ./rust/target/release/fnet \
   -C tests/data/http_ntlm.pcap --features checkBox_10,checkBox_30 --json
 ```
 
 ## 打包
 
-- **二进制包**：`rust/target/release/fnet-rs` + `rust/assets/` +
+- **二进制包**：`rust/target/release/fnet` + `rust/assets/` +
   `rust/webui/static/`。运行时从仓库/安装根目录启动（或设置
   `FNET_ASSETS=/path/to/assets`）；`rust/assets` 与 `rust/webui/static` 保持同级。
 - **容器镜像**：`docker build -t fnet:latest .`，或使用
-  `docker compose up -d`。镜像内 `/app/fnet-rs` + `/app/assets` +
+  `docker compose up -d`。镜像内 `/app/fnet` + `/app/assets` +
   `/app/webui/static`，WebUI 监听容器内 `0.0.0.0:8765`，请只映射到本机回环。
 
 ## GitHub Actions 发布
@@ -61,4 +61,4 @@ git push origin v2.21.3
 - [ ] 版本号在 `rust/Cargo.toml` 与 `_config.yml` 一致
 - [ ] 功能计数与文档一致（57 功能 / 14 分类；`docs/FEATURES.md`、README、
       `manual/features.md` 分类标题与首页 `index.md` 徽章）
-- [ ] 干净环境或容器内 `fnet-rs --version`、CLI 冒烟与 WebUI `/api/health` 正常
+- [ ] 干净环境或容器内 `fnet --version`、CLI 冒烟与 WebUI `/api/health` 正常

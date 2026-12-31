@@ -1,6 +1,6 @@
 # Rust 性能基准
 
-本页记录 `fnet-rs` 在合成输入上的实测耗时与峰值 RSS（迁移阶段基准数据；合成
+本页记录 `fnet` 在合成输入上的实测耗时与峰值 RSS（迁移阶段基准数据；合成
 输入生成脚本已随重构清理）。
 
 ## 运行环境
@@ -18,7 +18,7 @@
 
 - 合成抓包为 1200 字节 UDP 包（含 DNS、明文与二进制载荷）；合成日志为确定性
   auth/ceph 风格文本日志。
-- 每次测量在独立子进程与独立 `FNET_HOME` 中运行 `fnet-rs`，`config.ini` 写入
+- 每次测量在独立子进程与独立 `FNET_HOME` 中运行 `fnet`，`config.ini` 写入
   `tshark_cache = 0`。
 - 计时为整个 CLI 调用的墙钟时间（含 tshark 解析、报告与结果落盘）；峰值 RSS 取
   `resource.getrusage` 的 `RUSAGE_CHILDREN`/`RUSAGE_SELF` 最大值。

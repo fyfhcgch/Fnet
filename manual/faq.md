@@ -7,7 +7,7 @@ description: Fnet 常见问题：tshark、上传与内存、TLS/Webshell 解密�
 
 ## 启动与环境
 
-下文命令使用 `fnet-rs`（即 `rust/target/release/fnet-rs`，构建见
+下文命令使用 `fnet`（即 `rust/target/release/fnet`，构建见
 [安装与启动]({{ '/manual/install/' | relative_url }})）。
 
 ### 提示“未找到 tshark”，功能都不可用
@@ -16,7 +16,7 @@ Fnet 不自己解析协议，必须能找到 `tshark`：
 
 ```bash
 tshark -v                 # 确认已安装且在 PATH
-fnet-rs --doctor  # 查看各外部工具的检测结果
+fnet --doctor  # 查看各外部工具的检测结果
 ```
 
 Windows 把 `C:\Program Files\Wireshark` 加入 `PATH`；或在 `config.ini` 里写绝对路径：
@@ -26,13 +26,13 @@ Windows 把 `C:\Program Files\Wireshark` 加入 `PATH`；或在 `config.ini` 里
 tshark = /usr/bin/tshark
 ```
 
-### 怎么构建并运行 Rust 版 `fnet-rs`？
+### 怎么构建并运行 Rust 版 `fnet`？
 
 需要 Rust stable 与 `tshark`：
 
 ```bash
 cd rust && cargo build --release && cd ..
-FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs \
+FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet \
   -C capture.pcapng --features checkBox_10,checkBox_30 --json
 ```
 
@@ -43,7 +43,7 @@ FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs \
 ### 端口 8765 被占用
 
 ```bash
-fnet-rs --port 9000
+fnet --port 9000
 ```
 
 或在 `config.ini` 里修改 `port`。启动失败时终端会直接给出换端口的提示。
@@ -163,7 +163,7 @@ GFM 表格的渲染器。报告内容来自抓包，分享前请先脱敏。
 
 欢迎在 [GitHub Issues](https://github.com/fyfhcgch/Fnet/issues) 提问或提交功能建议。提问时请附上：
 
-- Fnet 版本（`fnet-rs --version`）
+- Fnet 版本（`fnet --version`）
 - 操作系统与 `tshark -v` 输出
 - 出错的功能、关键日志行或脱敏后的截图
 

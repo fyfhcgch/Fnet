@@ -8,8 +8,8 @@ description: 跟着做一遍完整流量分析：找 flag、还原 Web 与 Websh
 这一页按真实分析顺序走一遍：**准备抓包 → 选择功能 → 查看结果 → 定位数据包 → 导出报告**。
 每一步都说明要勾哪些功能、填什么、在哪里看结果，可以直接对着自己的赛题操作。
 
-第一次使用请先看[安装与启动]({{ '/manual/install/' | relative_url }})，确认 `fnet-rs`
-已构建且 `tshark` 已就绪。下文命令使用 `fnet-rs`（即 `rust/target/release/fnet-rs`）。
+第一次使用请先看[安装与启动]({{ '/manual/install/' | relative_url }})，确认 `fnet`
+已构建且 `tshark` 已就绪。下文命令使用 `fnet`（即 `rust/target/release/fnet`）。
 
 ## 0. 开始之前
 
@@ -88,7 +88,7 @@ description: 跟着做一遍完整流量分析：找 flag、还原 Web 与 Websh
 4. 命令行等价写法：
 
 ```bash
-fnet-rs -C capture.pcapng --features checkBox_24 \
+fnet -C capture.pcapng --features checkBox_24 \
   --param tls_keylog=/path/to/sslkeys.log
 ```
 
@@ -108,8 +108,8 @@ fnet-rs -C capture.pcapng --features checkBox_24 \
 | **WINRM流量解密**（`checkBox_43`） | 用 NTLM hash 或密码还原 WinRM 认证与命令 |
 
 ```bash
-fnet-rs -C krb5.pcap --features checkBox_45 --keytab /etc/krb5.keytab
-fnet-rs -C krb5.pcap --features checkBox_45 \
+fnet -C krb5.pcap --features checkBox_45 --keytab /etc/krb5.keytab
+fnet -C krb5.pcap --features checkBox_45 \
   --kerberos-password 'P@ssw0rd'
 ```
 
@@ -133,8 +133,8 @@ fnet-rs -C krb5.pcap --features checkBox_45 \
 Ceph、syslog、sshd、Apache、JSON Lines、CSV 等文本日志可以直接作为输入：
 
 ```bash
-fnet-rs -C ceph.log
-fnet-rs -C /var/log/auth.log --features checkBox_61,checkBox_63
+fnet -C ceph.log
+fnet -C /var/log/auth.log --features checkBox_61,checkBox_63
 ```
 
 1. 命令行或 WebUI 选择 `.log` / `.txt` / `.jsonl` / `.csv` 文件；检测到日志后

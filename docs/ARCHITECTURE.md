@@ -10,12 +10,12 @@ Fnet 是纯 Rust 实现的 CTF/流量取证工具（`rust/` Cargo workspace）�
 | `fnet-core` | 路径与配置（`FNET_HOME` / XDG / AppData）、功能注册表（57 功能 / 14 分类）、findings、报告渲染、tshark 封装与缓存、原生 pcap 解析、日志解析、任务调度/暂停/续跑/对比、规则引擎、编解码、WebUI 服务层 |
 | `fnet-features` | 73 个 handler：57 个复选框功能 + 9 个 `protocols.*` + 7 个额外处理器 |
 | `fnet-web` | axum HTTP 服务：静态 SPA、`/api/*`、MCP stdio、PCAP-over-IP、实时抓包、破解服务 |
-| `fnet-cli` | `fnet-rs` 二进制：参数解析、无界面运行、WebUI 启动、退出码 |
+| `fnet-cli` | `fnet` 二进制：参数解析、无界面运行、WebUI 启动、退出码 |
 | `fnet-bench` | 原生 pcap 读取/解码微基准 |
 
 ## 数据流
 
-1. **输入**：`fnet-rs -C <pcap|log>` 或 WebUI 上传/路径/批量队列创建任务。
+1. **输入**：`fnet -C <pcap|log>` 或 WebUI 上传/路径/批量队列创建任务。
 2. **任务**：`fnet-core::job::JobManager` 为每个任务创建独立输出目录
    `<FNET_HOME>/cache/jobs/<id>/`，按功能顺序执行并写 `job.json`（断点状态）、
    `findings.json`/`findings.csv`、`report.txt`/`.md`/`.html` 与各功能产出。

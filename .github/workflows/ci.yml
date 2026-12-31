@@ -37,8 +37,8 @@ jobs:
         run: cargo build --release --workspace --locked
       - name: CLI smoke
         run: |
-          FNET_HOME="$(mktemp -d)" rust/target/release/fnet-rs --list-features
-          FNET_HOME="$(mktemp -d)" rust/target/release/fnet-rs \
+          FNET_HOME="$(mktemp -d)" rust/target/release/fnet --list-features
+          FNET_HOME="$(mktemp -d)" rust/target/release/fnet \
             -C tests/data/http_ntlm.pcap --features checkBox_10,checkBox_30 --json >/dev/null
 
   docker:

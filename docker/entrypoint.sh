@@ -7,7 +7,7 @@ HOST="${FNET_HOST:-0.0.0.0}"
 PORT="${FNET_PORT:-8765}"
 
 if [ "$#" -gt 0 ]; then
-    exec /app/fnet-rs "$@"
+    exec /app/fnet "$@"
 fi
 
-exec /app/fnet-rs --host "$HOST" --port "$PORT" --no-browser
+exec /app/fnet --host "$HOST" --port "$PORT" --no-browser

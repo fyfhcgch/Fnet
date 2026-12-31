@@ -6,7 +6,7 @@ license.workspace = true
 authors.workspace = true
 
 [[bin]]
-name = "fnet-rs"
+name = "fnet"
 path = "src/main.rs"
 
 [dependencies]

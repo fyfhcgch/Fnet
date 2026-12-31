@@ -2,10 +2,10 @@
 layout: page
 title: Rust 加速版
 permalink: /manual/rust/
-description: Fnet Rust 实现 fnet-rs：构建、命令行与 WebUI 用法、功能覆盖、测试、性能基准与已知差异。
+description: Fnet Rust 实现 fnet：构建、命令行与 WebUI 用法、功能覆盖、测试、性能基准与已知差异。
 ---
 
-Fnet 使用 **Rust** 实现（`rust/` Cargo workspace，二进制 **`fnet-rs`**）：提供统一的
+Fnet 使用 **Rust** 实现（`rust/` Cargo workspace，二进制 **`fnet`**）：提供统一的
 无界面 CLI、WebUI 页面与输出目录结构，适合大抓包、大批量日志和需要更高吞吐的场景。
 
 - 57 个复选框功能**全部**实现，另有 9 个 `protocols.*` 处理器与 7 个额外处理器
@@ -30,18 +30,18 @@ Fnet 使用 **Rust** 实现（`rust/` Cargo workspace，二进制 **`fnet-rs`**�
 git clone https://github.com/fyfhcgch/Fnet
 cd Fnet/rust
 cargo build --release
-# 产物：rust/target/release/fnet-rs
+# 产物：rust/target/release/fnet
 
 cargo test --workspace     # 可选：运行 365 项单元/契约/快照测试
 ```
 
-从仓库根目录运行 `fnet-rs`，程序会自动找到 `rust/assets` 与 `rust/webui/static`；
+从仓库根目录运行 `fnet`，程序会自动找到 `rust/assets` 与 `rust/webui/static`；
 也可以用 `FNET_ASSETS=$PWD/rust/assets` 显式指定资源目录。与 WebUI 一样，建议用
 独立的 `FNET_HOME` 隔离配置、缓存与日志：
 
 ```bash
-FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs --doctor
-FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs --list-features
+FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet --doctor
+FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet --list-features
 ```
 
 ## 命令行用法
@@ -49,16 +49,16 @@ FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs --list-features
 完整参数见[命令行手册]({{ '/manual/cli/' | relative_url }})：
 
 ```bash
-FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs \
+FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet \
   -C capture.pcapng --features checkBox_10,checkBox_30 --json
 
-FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs \
+FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet \
   -C access.log --features checkBox_61,checkBox_62,checkBox_63,checkBox_64
 
-FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs \
+FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet \
   -C capture.pcapng --all --param tls_keylog=/path/sslkeys.log
 
-FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs \
+FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet \
   -C capture.pcapng --features checkBox_30 --rules rules.yar
 ```
 
@@ -75,13 +75,13 @@ FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs \
 
 ```bash
 # WebUI：默认 127.0.0.1:8765，前端位于 rust/webui/static
-FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs --no-browser
+FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet --no-browser
 
 # MCP stdio（8 个工具：功能列表、分析、findings、帧、报告、对比、续跑、历史）
-FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs --mcp
+FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet --mcp
 
 # PCAP-over-IP：监听 18000 接收 pcap 字节流并自动创建分析任务
-FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs --pcap-over-ip 18000
+FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet --pcap-over-ip 18000
 ```
 
 WebUI 的界面、上传/批量、分析结果表格、帧定位、报告、历史、设置、实时抓包、
@@ -137,17 +137,17 @@ node --check rust/webui/static/app.js
 
 ## 常见问题
 
-### 运行 `fnet-rs` 提示找不到静态资源或字典？
+### 运行 `fnet` 提示找不到静态资源或字典？
 
-从仓库根目录运行（`./rust/target/release/fnet-rs ...`），或设置
+从仓库根目录运行（`./rust/target/release/fnet ...`），或设置
 `FNET_ASSETS=/path/to/Fnet/rust/assets`。静态前端应与 `assets` 同级的
 `webui/static` 放在一起。
 
 ### 需要其他运行时吗？
 
-不需要。`fnet-rs` 是独立 Rust 二进制，只依赖 `tshark`（仅抓包功能）。
+不需要。`fnet` 是独立 Rust 二进制，只依赖 `tshark`（仅抓包功能）。
 
 ### 为什么 WebUI 或 CLI 报 tshark 不可用？
 
-确认 `tshark` 在 `PATH` 中，或运行 `fnet-rs --doctor` 查看检测结果；纯日志分析
+确认 `tshark` 在 `PATH` 中，或运行 `fnet --doctor` 查看检测结果；纯日志分析
 不需要 `tshark`。
