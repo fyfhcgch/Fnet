@@ -4,19 +4,30 @@
 //! [`handler_registry`]; unported handlers are handled by the registry itself
 //! (warn + continue).
 
+pub mod arp;
 pub mod audit;
+pub mod codec;
 pub mod common;
 pub mod crypto;
 pub mod evidence;
 pub mod flag_deep;
+pub mod flows;
+pub mod flows_mail;
+pub mod flows_mysql;
 pub mod forensics;
 pub mod http;
 pub mod http_files;
 pub mod logs;
+pub mod mail;
+pub mod mysql;
+pub mod payload_bin;
 pub mod pyutil;
 pub mod sql;
+pub mod stream;
 pub mod text_decode;
 pub mod text_scan;
+pub mod tunnel;
+pub mod util;
 pub mod webshell;
 pub mod webshell_rules;
 
@@ -67,6 +78,17 @@ pub fn handler_registry() -> HandlerRegistry {
     registry.register("forensics.log_import", evidence::log_import as HandlerFn);
     registry.register("forensics.correlate", forensics::correlate as HandlerFn);
     registry.register("forensics.timeline", forensics::timeline as HandlerFn);
+    registry.register("flows.tcp", flows::tcp as HandlerFn);
+    registry.register("flows.udp", flows::udp as HandlerFn);
+    registry.register("flows.dns", flows::dns as HandlerFn);
+    registry.register("flows.icmp", flows::icmp as HandlerFn);
+    registry.register("flows.telnet", flows::telnet as HandlerFn);
+    registry.register("flows.ftp", flows::ftp as HandlerFn);
+    registry.register("flows.smtp", flows_mail::smtp as HandlerFn);
+    registry.register("flows.mysql", flows_mysql::mysql as HandlerFn);
+    registry.register("flows.gtp", flows::gtp as HandlerFn);
+    registry.register("flows.scan", flows::scan as HandlerFn);
+    registry.register("arp.analyze", arp::analyze as HandlerFn);
     registry
 }
 
