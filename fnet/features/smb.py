@@ -24,7 +24,10 @@ from pathlib import Path
 
 from fnet.features.common import clean_cell, protocol_streams
 from fnet.features.registry import FeatureContext
+from fnet.utils import codec
+from fnet.utils import protocol_detect
 from fnet.utils import smb as smb_util
+from fnet.utils.pcap import payload_text
 from fnet.utils.smb import DIALECTS, SHAREFLAG_ENCRYPT_DATA
 
 SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
@@ -64,11 +67,72 @@ def _ntlmv2_hash_line(blob: bytes, challenge: bytes) -> str:
             f"{challenge.hex()}:{nt[:16].hex()}:{nt[16:].hex()}")
 
 
+def _report_non_default(ctx: FeatureContext, streams) -> None:
+    ports = set(protocol_detect.default_ports("smb2"))
+    first_by_stream: dict[str, tuple[int, object]] = {}
+    for stream in streams:
+        sid = str(getattr(stream, "stream", ""))
+        try:
+            frame = int(str(stream.frame_at(0)).split(",", 1)[0])
+        except (TypeError, ValueError):
+            frame = 10 ** 12
+        current = first_by_stream.get(sid)
+        if current is None or frame < current[0]:
+            first_by_stream[sid] = (frame, stream)
+    for _frame, stream in first_by_stream.values():
+        try:
+            sport = int(getattr(stream, "sport", 0) or 0)
+            dport = int(getattr(stream, "dport", 0) or 0)
+        except (TypeError, ValueError):
+            continue
+        if sport in ports or dport in ports:
+            continue
+        port = dport or sport
+        if not port:
+            continue
+        ctx.report(f"SMB2: 在非默认端口 {port} 识别到协议"
+                   f"（stream {stream.stream}，帧 {stream.frame_at(0)}）",
+                   "good")
+
+
+def _matched_streams(ctx: FeatureContext, protocol: str):
+    """Reassemble TCP streams and keep both directions of protocol streams.
+
+    ``protocol_streams`` filters each direction by payload on its own; server
+    replies (Redis ``+OK``, PostgreSQL authentication/row messages, ...) do
+    not always look like the client request.  Once one direction matches a
+    default port or payload signature, include every direction of that TCP
+    stream so the parser sees the full conversation.
+    """
+    streams = protocol_streams(ctx, "", matcher=lambda _data: True)
+    default_ports = set(protocol_detect.default_ports(protocol))
+    keep: set[str] = set()
+    for stream in streams:
+        sid = str(getattr(stream, "stream", ""))
+        if sid in keep:
+            continue
+        try:
+            sport = int(getattr(stream, "sport", 0) or 0)
+            dport = int(getattr(stream, "dport", 0) or 0)
+        except (TypeError, ValueError):
+            sport = dport = 0
+        if sport in default_ports or dport in default_ports:
+            keep.add(sid)
+            continue
+        data = getattr(stream, "data", b"") or b""
+        detected, score = protocol_detect.detect_protocol_scored(data)
+        if detected == protocol and score >= protocol_detect.MIN_CONFIDENCE:
+            keep.add(sid)
+    return [stream for stream in streams
+            if str(getattr(stream, "stream", "")) in keep]
+
+
 def analyze(ctx: FeatureContext) -> None:
-    streams = protocol_streams(ctx, "smb2")
+    streams = _matched_streams(ctx, "smb2")
     if not streams:
         ctx.report("没有发现 SMB 流量", "warn")
         return
+    _report_non_default(ctx, streams)
 
     shares: dict[int, str] = {}
     share_types: dict[int, str] = {}
@@ -85,6 +149,17 @@ def analyze(ctx: FeatureContext) -> None:
     #: Per-stream NTLM identity, so the SMB3 加密流量 finding can hand the
     #: account (and its NetNTLMv2 hash) to the SMB3 解密 dialog as a hint.
     identities: dict[str, dict] = {}
+    seen_flags: set[tuple[str, str]] = set()
+
+    def scan_flags(data: bytes, frame: str, detail: str) -> None:
+        for flag in codec.find_flags(payload_text(data)):
+            key = (str(frame), flag)
+            if key in seen_flags:
+                continue
+            seen_flags.add(key)
+            ctx.report(f"发现 flag: {flag}", "good")
+            ctx.add_finding("flag", flag, frame=frame, detail=detail,
+                            level="good")
 
     def _file_entry(key: tuple) -> dict:
         return files.setdefault(
@@ -437,6 +512,8 @@ def analyze(ctx: FeatureContext) -> None:
                                "md5": hashlib.md5(data).hexdigest(),
                                "stream": entry.get("stream", ""),
                                "artifact": Path(path).name})
+        scan_flags(data, entry["frame"],
+                   f"SMB 文件 {entry['share'] or ''}\\{entry['name']}")
     if pipes:
         ctx.write_output("smb_pipes.txt", "\n".join(pipes) + "\n")
     if exported:

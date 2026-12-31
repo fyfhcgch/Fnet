@@ -150,8 +150,14 @@ class Smb2Message:
         return f"{self.status:#010x}" if self.status else "0"
 
 
-def command_name(value: int) -> str:
-    return SMB2_COMMANDS.get(int(value), f"CMD_{value}")
+def command_name(value) -> str:
+    """Map an SMB2 command number or textual name to its canonical name."""
+    text = str(value if value is not None else "").strip()
+    if not text:
+        return ""
+    if text.isdigit():
+        return SMB2_COMMANDS.get(int(text), f"CMD_{text}")
+    return text.upper()
 
 
 def _u16(data: bytes, offset: int) -> int:
