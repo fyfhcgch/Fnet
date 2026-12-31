@@ -1,7 +1,7 @@
 ---
 layout: default
 title: Fnet — 面向 CTF 与流量取证的流量分析工具箱
-description: 把 pcap 或文本日志拖进浏览器，勾选需要的检查项，得到 flag、凭据、还原文件与解密流量。本地运行、纯标准库、抓包解析交给 tshark。
+description: Rust 重写的 CTF 与流量取证工具箱：把 pcap 或文本日志拖进浏览器，勾选需要的检查项，得到 flag、凭据、还原文件与解密流量。本地运行、抓包解析交给 tshark。
 ---
 
 <div class="hero">
@@ -9,12 +9,14 @@ description: 把 pcap 或文本日志拖进浏览器，勾选需要的检查项�
   <p class="tagline">面向 CTF 与流量取证的开源流量分析工具箱</p>
   <p class="lead">
     把 pcap / pcapng 或文本日志拖进浏览器，勾选要查的项，就能拿到 flag、凭据、
-    还原的文件和解密后的流量。全部在本机运行，不需要第三方 Python 包，抓包解析
-    交给 tshark，日志分析则由内置解析器完成。
+    还原的文件和解密后的流量。主实现为 <strong>Rust 重写版 <code>fnet-rs</code></strong>，
+    全部在本机运行；抓包解析交给 tshark，日志分析由内置解析器完成，Python 版保留为
+    差分测试 oracle。
   </p>
   <p class="cta-row">
     <a class="btn" href="{{ '/manual/tutorial/' | relative_url }}">开始实战</a>
     <a class="btn ghost" href="{{ '/manual/install/' | relative_url }}">安装与启动</a>
+    <a class="btn ghost" href="{{ '/manual/rust/' | relative_url }}">Rust 加速版</a>
     <a class="btn ghost" href="{{ '/manual/features/' | relative_url }}">浏览 57 项功能</a>
     <a class="btn ghost" href="https://github.com/fyfhcgch/Fnet">GitHub 仓库</a>
     {%- if site.version %}
@@ -22,6 +24,20 @@ description: 把 pcap 或文本日志拖进浏览器，勾选需要的检查项�
     {%- endif %}
   </p>
 </div>
+
+## Rust 重写版 `fnet-rs`
+
+- **主实现切换为 Rust**：`rust/` Cargo workspace 实现 `fnet-rs`，覆盖全部
+  **57 个复选框功能**、9 个 `protocols.*` 处理器与 7 个额外处理器（共 73 个已注册
+  handler），WebUI、CLI、MCP、PCAP-over-IP 与实时抓包均与 Python 版契约对齐。
+- **更快**：10 MB 抓包 2.73 s → 462 ms（**5.92x**，峰值 RSS 406 MB → 161 MB），
+  64 MB 日志 4 项功能 1.6 min → 1.70 s（**58.1x**）；100 MB 抓包上 Rust 原生流式
+  扫描返回 210 findings（Python 侧受 tshark 5.0.1 大文件分块问题影响返回 0）。
+- **差分对齐**：`scripts/rust_parity.py --compare-report` 默认矩阵 **21/21 PASS**，
+  `cargo test --workspace` 365 项通过；Python 版继续保留为 oracle。
+- **怎么用**：见 [Rust 加速版]({{ '/manual/rust/' | relative_url }}) 与
+  [安装与启动]({{ '/manual/install/' | relative_url }})；已知差异（如 SMB3 解密
+  端点、规则正则限制）也在教程中列出。
 
 ## 2.21.3 更新
 
@@ -101,7 +117,7 @@ description: 把 pcap 或文本日志拖进浏览器，勾选需要的检查项�
 <div class="feature-grid why-grid">
   <div class="card">
     <h3>一条命令，本地可用</h3>
-    <p>Python 3.10+ 与 tshark 就够，无数据库、无云端、无第三方依赖，断网也能分析。</p>
+    <p>Rust 版 <code>fnet-rs</code> 构建后即可运行（Python 版保留为差分 oracle），无数据库、无云端，断网也能分析。</p>
   </div>
   <div class="card">
     <h3>按赛题组织功能</h3>
@@ -113,7 +129,7 @@ description: 把 pcap 或文本日志拖进浏览器，勾选需要的检查项�
   </div>
   <div class="card">
     <h3>大包与长任务</h3>
-    <p>分块扫描与流式上传控制内存；任务可暂停/续跑，无状态功能按帧区间分片。</p>
+    <p>Rust 原生流式 pcap 扫描与日志解析缓存提速大文件，流式上传控制内存；任务可暂停/续跑。</p>
   </div>
   <div class="card">
     <h3>可复盘、可对比</h3>
@@ -130,16 +146,20 @@ description: 把 pcap 或文本日志拖进浏览器，勾选需要的检查项�
 
 <ol class="steps">
   <li>
-    <strong>装依赖</strong>：Python 3.10+ 与 <code>tshark</code>。
+    <strong>装依赖</strong>：Rust stable 工具链与 <code>tshark</code>（Python 3.10+ 仅
+    Python 版/差分脚本需要）。
     <pre><code>sudo apt install tshark        # Debian / Ubuntu
-brew install wireshark         # macOS</code></pre>
+brew install wireshark         # macOS
+# 另需 Rust stable：https://rustup.rs</code></pre>
   </li>
   <li>
-    <strong>启动 WebUI</strong>：
+    <strong>构建并启动 Rust 版 WebUI</strong>：
     <pre><code>git clone https://github.com/fyfhcgch/Fnet
 cd Fnet
-python3 -m fnet</code></pre>
-    浏览器会自动打开 <code>http://127.0.0.1:8765</code>。
+cd rust &amp;&amp; cargo build --release &amp;&amp; cd ..
+./rust/target/release/fnet-rs</code></pre>
+    浏览器会自动打开 <code>http://127.0.0.1:8765</code>。请从仓库根目录运行
+    <code>fnet-rs</code>（或设置 <code>FNET_ASSETS</code>）以找到内置静态资源。
   </li>
   <li>
     <strong>上传抓包或日志并运行</strong>：拖入 pcap / pcapng / 日志文件 →
@@ -153,8 +173,9 @@ python3 -m fnet</code></pre>
 
 <p class="note">
   <strong>无界面也能用：</strong>
-  <code>python3 -m fnet -C capture.pcapng --features checkBox_10,webshell.decrypt</code>，
-  结果与报告路径会直接打印在终端。详见<a href="{{ '/manual/cli/' | relative_url }}">命令行手册</a>。
+  <code>./rust/target/release/fnet-rs -C capture.pcapng --features checkBox_10,webshell.decrypt</code>，
+  结果与报告路径会直接打印在终端。Python 版等价命令为
+  <code>python3 -m fnet</code>，参数完全相同。详见<a href="{{ '/manual/cli/' | relative_url }}">命令行手册</a>。
 </p>
 
 ## 跟着实战走
@@ -290,6 +311,12 @@ python3 -m fnet</code></pre>
     <a href="{{ '/manual/cli/' | relative_url }}">
       <strong>命令行</strong>
       <span>JSON 输出、规则、分片、续跑、任务对比与批处理</span>
+    </a>
+  </li>
+  <li>
+    <a href="{{ '/manual/rust/' | relative_url }}">
+      <strong>Rust 加速版</strong>
+      <span>构建 fnet-rs、功能覆盖、差分测试、性能基准与已知差异</span>
     </a>
   </li>
   <li>

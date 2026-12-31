@@ -7,13 +7,17 @@ description: Fnet 常见问题：tshark、上传与内存、TLS/Webshell 解密�
 
 ## 启动与环境
 
+下文命令默认使用 Rust 主实现 `fnet-rs`（即 `rust/target/release/fnet-rs`，构建见
+[安装与启动]({{ '/manual/install/' | relative_url }})）；Python 版保留为差分 oracle，
+等价命令把 `fnet-rs` 换成 `python3 -m fnet` 即可。
+
 ### 提示“未找到 tshark”，功能都不可用
 
 Fnet 不自己解析协议，必须能找到 `tshark`：
 
 ```bash
 tshark -v                 # 确认已安装且在 PATH
-python3 -m fnet --doctor  # 查看各外部工具的检测结果
+fnet-rs --doctor  # 查看各外部工具的检测结果
 ```
 
 Windows 把 `C:\Program Files\Wireshark` 加入 `PATH`；或在 `config.ini` 里写绝对路径：
@@ -23,10 +27,30 @@ Windows 把 `C:\Program Files\Wireshark` 加入 `PATH`；或在 `config.ini` 里
 tshark = /usr/bin/tshark
 ```
 
+### 怎么构建并运行 Rust 版 `fnet-rs`？
+
+需要 Rust stable 与 `tshark`：
+
+```bash
+cd rust && cargo build --release && cd ..
+FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs \
+  -C capture.pcapng --features checkBox_10,checkBox_30 --json
+```
+
+请从仓库根目录运行（或设置 `FNET_ASSETS`）以找到内置静态资源；运行二进制不需要
+Python。构建、功能覆盖、性能基准与已知差异见
+[Rust 加速版]({{ '/manual/rust/' | relative_url }})。
+
+### Python 版本还能用吗？
+
+可以。`fnet/` 保留为 Python 3.10+ 标准库实现与差分测试 oracle，参数、WebUI 与输出
+目录与 Rust 版一致：`python3 -m fnet -C capture.pcapng --all`。日常使用推荐
+`fnet-rs`，大文件更快（10 MB 抓包约 5.9x、64 MB 日志 4 项功能约 58x）。
+
 ### 端口 8765 被占用
 
 ```bash
-python3 -m fnet --port 9000
+fnet-rs --port 9000
 ```
 
 或在 `config.ini` 里修改 `port`。启动失败时终端会直接给出换端口的提示。
@@ -60,6 +84,8 @@ editcap -c 200000 big.pcapng part.pcapng   # 也可以先按包数切分
 - 批量队列的并发数不要超过机器核数
 - 参考 [`docs/PERFORMANCE.md`](https://github.com/fyfhcgch/Fnet/blob/master/docs/PERFORMANCE.md)
   的 10 MB / 100 MB / 1 GB 基准数据
+- 使用 Rust 主实现 [fnet-rs]({{ '/manual/rust/' | relative_url }})：10 MB 抓包约
+  5.9x、64 MB 日志 4 项功能约 58x，findings 与 Python 版一致
 
 ### 想清空历史与缓存
 
@@ -114,6 +140,14 @@ WebUI 在“设置”菜单上传 keylog 或私钥；命令行用
 “打开 Wireshark”需要本机可执行的 `wireshark`；没有安装时仍可导出 pcapng 片段，
 用任意工具打开。路径可在 `config.ini` 的 `[paths]` 中指定。
 
+### Rust 版和 Python 版结果不一致？
+
+小夹具上两者的 findings、报告日志行与产出文件已做差分对齐（默认矩阵 21/21 PASS）；
+已知差异包括 `POST /api/smb/decrypt` 尚未实现 SMB3 解密、规则正则不支持前后向断言、
+`/api/config` 的 tshark 设置需重启生效等。另外 100 MB 抓包上 Python `checkBox_10`
+在 tshark 5.0.1 下会返回 0 findings，而 Rust 原生扫描能正确得到 210 条。完整列表见
+[Rust 加速版]({{ '/manual/rust/' | relative_url }})。
+
 ### 报告里的中文或表格错乱
 
 HTML 报告是自包含的，直接用浏览器打开或打印成 PDF；Markdown 报告建议用支持
@@ -136,7 +170,7 @@ GFM 表格的渲染器。报告内容来自抓包，分享前请先脱敏。
 
 欢迎在 [GitHub Issues](https://github.com/fyfhcgch/Fnet/issues) 提问或提交功能建议。提问时请附上：
 
-- Fnet 版本（`python3 -m fnet --version`）
+- Fnet 版本（`fnet-rs --version`）
 - 操作系统与 `tshark -v` 输出
 - 出错的功能、关键日志行或脱敏后的截图
 

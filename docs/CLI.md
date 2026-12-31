@@ -1,24 +1,27 @@
 # CLI 使用说明
 
+Fnet 的主实现是 Rust 版 `fnet-rs`（`rust/target/release/fnet-rs`），Python 版
+（`python3 -m fnet`）保留为差分 oracle；两者参数、输出目录与报告格式一致。下文命令
+默认写作 `fnet-rs`，Python 版等价替换即可。
+
 Fnet 除了本地 WebUI（见 [docs/WEBUI.md](WEBUI.md)），还提供三种命令行运行
-模式：无界面分析、PCAP-over-IP 接入与 MCP server。三种模式与 WebUI、测试
-共用 `fnet/app.py:build()` 装配出的同一套对象图，功能目录、任务管线与报告
-渲染完全一致。
+模式：无界面分析、PCAP-over-IP 接入与 MCP server。Rust 版与 Python 版共用
+同一套功能目录、任务管线与报告渲染契约。
 
 ## 无界面分析（`-C`）
 
 ```bash
-python3 -m fnet -C capture.pcapng                          # 默认勾选项
-python3 -m fnet -C access.log                              # 日志默认 5 项
-python3 -m fnet -C capture.pcapng --features checkBox_10,http.extract
-python3 -m fnet -C capture.pcapng --json                   # 机器可读输出
+fnet-rs -C capture.pcapng                          # 默认勾选项
+fnet-rs -C access.log                              # 日志默认 5 项
+fnet-rs -C capture.pcapng --features checkBox_10,http.extract
+fnet-rs -C capture.pcapng --json                   # 机器可读输出
 ```
 
 `-C` 的输入既可以是 pcap/pcapng 抓包，也可以是 `.log`/`.txt`/`.out`/`.jsonl`/
 `.ndjson`/`.json`/`.csv`/`.tsv` 文本日志。日志任务使用内置解析器并默认选中
 “日志分析”分类的 5 项功能，不依赖 `tshark`。
 
-完整参数见 `python3 -m fnet --help` 与 README 的「无界面分析」一节；
+完整参数见 `fnet-rs --help` 与 README 的「无界面分析」一节；
 `--shards` 分片与 `--resume` 断点续跑见 [docs/ARCHITECTURE.md](ARCHITECTURE.md)。
 
 ## tshark 结果缓存
@@ -29,7 +32,7 @@ tshark 字段提取按「命令 + 抓包大小/mtime」缓存成 TSV，默认上
 填 `0` 关闭对应限制；也可以随时手动清理：
 
 ```bash
-python3 -m fnet --clean-cache
+fnet-rs --clean-cache
 ```
 
 缓存只影响速度，删掉不会丢任何分析结果。
@@ -66,9 +69,9 @@ WebUI 工具栏的「实时抓包」由 tshark 直接抓网卡并写入 `<cache>
 ### 启动监听
 
 ```bash
-python3 -m fnet --pcap-over-ip 18000                       # 监听 127.0.0.1:18000
-python3 -m fnet --pcap-over-ip 18000 --features checkBox_10,webshell.decrypt
-python3 -m fnet --pcap-over-ip 18000 --host 0.0.0.0        # 明确放开监听地址
+fnet-rs --pcap-over-ip 18000                       # 监听 127.0.0.1:18000
+fnet-rs --pcap-over-ip 18000 --features checkBox_10,webshell.decrypt
+fnet-rs --pcap-over-ip 18000 --host 0.0.0.0        # 明确放开监听地址
 ```
 
 * 第一个位置参数之外的 `PORT` 是必填的端口号；监听地址默认
@@ -115,7 +118,7 @@ with socket.create_connection(("127.0.0.1", 18000)) as sock:
 创建分析任务——与 WebUI 上传、CLI `-C` 走完全相同的管线：日志、
 `findings.json` / `findings.csv` 与三份报告都写入该任务的输出目录。
 Ctrl+C 退出监听时会逐个打印已完成任务的状态与输出目录；被中断的任务可以
-用 `python3 -m fnet --resume <job-id>` 继续跑。
+用 `fnet-rs --resume <job-id>` 继续跑。
 
 ### 安全默认
 
@@ -137,9 +140,9 @@ Claude Desktop、Claude Code 或任何支持 stdio transport 的 LLM 客户端�
 ### 启动
 
 ```bash
-python3 -m fnet --mcp                  # 纯 stdio 服务，等待 JSON-RPC
-python3 -m fnet --mcp capture.pcapng   # 预载默认抓包或日志，analyze 可省略 pcap_path
-python3 -m fnet --mcp --features checkBox_10,webshell.decrypt   # 预设默认功能集
+fnet-rs --mcp                  # 纯 stdio 服务，等待 JSON-RPC
+fnet-rs --mcp capture.pcapng   # 预载默认抓包或日志，analyze 可省略 pcap_path
+fnet-rs --mcp --features checkBox_10,webshell.decrypt   # 预设默认功能集
 ```
 
 协议要点（与主流 MCP 客户端的 stdio transport 一致）：

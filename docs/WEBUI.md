@@ -1,17 +1,19 @@
 # WebUI 使用与接口
 
 Fnet 启动后在本地开一个 HTTP 服务（默认 `http://127.0.0.1:8765`），浏览器
-加载单页应用，所有分析通过 JSON API 驱动。
+加载单页应用，所有分析通过 JSON API 驱动。主实现为 Rust 版 `fnet-rs`（`axum`），
+Python 版（`python3 -m fnet`）保留为差分 oracle，两者复用同一静态前端与 `/api/*`
+契约；下文命令默认写作 `fnet-rs`。
 
 ## 启动
 
 ```bash
-python3 -m fnet                     # 自动打开浏览器
-python3 -m fnet --no-browser        # 只启动服务
-python3 -m fnet --host 0.0.0.0      # 明确允许局域网访问（默认不允许）
-python3 -m fnet --port 9000
-python3 -m fnet capture.pcapng --features checkBox_10,http.extract
-python3 -m fnet access.log --features checkBox_61,checkBox_64
+fnet-rs                     # 自动打开浏览器
+fnet-rs --no-browser        # 只启动服务
+fnet-rs --host 0.0.0.0      # 明确允许局域网访问（默认不允许）
+fnet-rs --port 9000
+fnet-rs capture.pcapng --features checkBox_10,http.extract
+fnet-rs access.log --features checkBox_61,checkBox_64
 ```
 
 `--host`/`--port` 也可写在配置文件的 `[config]` 段（`host`、`port`）。
