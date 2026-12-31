@@ -8,7 +8,6 @@ use fnet_core::context::FeatureContext;
 use fnet_core::flag::find_flags;
 use fnet_core::pcap::{hex_to_bytes, payload_text_bytes};
 use regex::Regex;
-use serde_json::Value;
 
 use crate::auth_ntlm::{b64_loose, extract_messages, parse_type2, parse_type3};
 use crate::common::{clean_cell, tshark_rows};
@@ -43,30 +42,11 @@ fn long_b64_re() -> &'static Regex {
 }
 
 fn param_truthy_string(ctx: &FeatureContext, name: &str, fallback: &str) -> String {
-    match ctx.param(name) {
-        None | Some(Value::Null) => fallback.to_string(),
-        Some(Value::String(text)) if text.is_empty() => fallback.to_string(),
-        Some(Value::Bool(false)) => fallback.to_string(),
-        Some(Value::Number(number)) if number.as_f64().unwrap_or(0.0) == 0.0 => {
-            fallback.to_string()
-        }
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Bool(true)) => "True".to_string(),
-        Some(Value::Number(number)) => number.to_string(),
-        Some(other) => other.to_string(),
-    }
+    crate::pyutil::param_or_str(&ctx.params, name, fallback)
 }
 
 fn param_empty_string(ctx: &FeatureContext, name: &str) -> String {
-    match ctx.param(name) {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Bool(false)) => String::new(),
-        Some(Value::Bool(true)) => "True".to_string(),
-        Some(Value::Number(number)) if number.as_f64().unwrap_or(0.0) == 0.0 => String::new(),
-        Some(Value::Number(number)) => number.to_string(),
-        Some(other) => other.to_string(),
-    }
+    crate::pyutil::param_or_str(&ctx.params, name, "")
 }
 
 /// Derive the NTLM session base key; returns ``(key, source_or_error)``.
@@ -426,5 +406,40 @@ mod tests {
         let blobs = extract_ciphertexts(body, "application/soap+xml");
         assert!(!blobs.is_empty());
         assert!(blobs[0].len() > 48);
+    }
+
+    #[test]
+    fn params_follow_python_truthiness_and_repr() {
+        use fnet_core::config::Config;
+        use fnet_core::context::CancelToken;
+        use fnet_core::logger::JobLog;
+        use serde_json::{json, Map};
+        use std::sync::Arc;
+
+        let mut params = Map::new();
+        params.insert("winrm_auth".into(), json!("password"));
+        params.insert("winrm_password".into(), json!(["pw"]));
+        params.insert("winrm_ntlm".into(), json!(42));
+        params.insert("false_flag".into(), json!(false));
+        let config = Arc::new(Config::new(Some(
+            std::env::temp_dir().join("fnet-b4-winrm-config.ini"),
+        )));
+        let log = Arc::new(JobLog::new("test", 100));
+        let ctx = FeatureContext::new(
+            config,
+            log,
+            None,
+            String::new(),
+            params,
+            None,
+            CancelToken::new(),
+            std::env::temp_dir(),
+            "pcap".into(),
+        );
+        assert_eq!(param_truthy_string(&ctx, "winrm_auth", "hash"), "password");
+        assert_eq!(param_truthy_string(&ctx, "false_flag", "hash"), "hash");
+        assert_eq!(param_empty_string(&ctx, "winrm_password"), "['pw']");
+        assert_eq!(param_empty_string(&ctx, "winrm_ntlm"), "42");
+        assert_eq!(param_empty_string(&ctx, "false_flag"), "");
     }
 }

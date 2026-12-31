@@ -8,7 +8,6 @@ use std::sync::OnceLock;
 
 use fnet_core::context::FeatureContext;
 use regex::Regex;
-use serde_json::Value;
 
 use crate::common::{clean_cell, tshark_rows};
 use crate::crypto_w1e::{
@@ -959,6 +958,25 @@ pub struct DecryptResult {
     pub error: String,
 }
 
+pub fn encrypt_encrypted_part(
+    etype: i64,
+    key: &[u8],
+    usage: i64,
+    plaintext: &[u8],
+    confounder: Option<&[u8]>,
+) -> Option<EncryptedPart> {
+    let cipher = match etype {
+        23 | 24 => rc4_hmac_encrypt(key, usage, plaintext, confounder),
+        17 | 18 => aes_hmac_sha1_encrypt(key, usage, plaintext, confounder),
+        _ => return None,
+    };
+    Some(EncryptedPart {
+        etype: Some(etype),
+        kvno: Some(0),
+        cipher,
+    })
+}
+
 pub fn decrypt_encrypted_part(etype: Option<i64>, cipher: &[u8], key: &[u8], usage: i64) -> DecryptResult {
     let mut result = DecryptResult {
         etype,
@@ -1081,7 +1099,7 @@ pub fn parse_keytab(data: &[u8]) -> Vec<KeytabEntry> {
         return entries;
     }
     let mut offset = 2usize;
-    while offset + 4 <= data.len() {
+    while offset <= data.len().saturating_sub(4) {
         let size = i32::from_be_bytes([
             data[offset],
             data[offset + 1],
@@ -1090,7 +1108,7 @@ pub fn parse_keytab(data: &[u8]) -> Vec<KeytabEntry> {
         ]);
         offset += 4;
         if size < 0 {
-            offset = offset.saturating_add((-size) as usize);
+            offset = offset.saturating_add(size.unsigned_abs() as usize);
             continue;
         }
         if size == 0 {
@@ -1196,7 +1214,7 @@ fn pac_buffers(data: &[u8]) -> Vec<PacBuffer> {
 }
 
 fn is_printable_char(ch: char) -> bool {
-    !ch.is_control()
+    crate::pyutil::is_printable_char(ch)
 }
 
 fn plausible_unicode(raw: &[u8]) -> String {
@@ -1274,7 +1292,7 @@ fn parse_sid(data: &[u8], offset: usize) -> (String, usize) {
     let revision = data[offset];
     let count = data[offset + 1] as usize;
     let mut authority_bytes = [0u8; 8];
-    authority_bytes.copy_from_slice(&data[offset + 2..offset + 8]);
+    authority_bytes[2..8].copy_from_slice(&data[offset + 2..offset + 8]);
     let authority = u64::from_be_bytes(authority_bytes);
     let end = offset + 8 + 4 * count;
     if count > 15 || end > data.len() {
@@ -1310,10 +1328,13 @@ pub struct LogonInfo {
     pub sids: Vec<String>,
 }
 
-fn parse_logon_info(blob: &[u8], pac_data: &[u8], blob_offset: usize) -> LogonInfo {
+fn parse_logon_info(blob: &[u8], pac_data: &[u8], blob_offset: usize) -> Option<LogonInfo> {
     let mut info = LogonInfo::default();
     if blob.len() < 96 {
-        return info;
+        return Some(info);
+    }
+    if blob.len() < 100 {
+        return None;
     }
     info.user = read_unicode_field(blob, 48, pac_data, blob_offset);
     info.full_name = read_unicode_field(blob, 56, pac_data, blob_offset);
@@ -1322,7 +1343,7 @@ fn parse_logon_info(blob: &[u8], pac_data: &[u8], blob_offset: usize) -> LogonIn
     info.bad_password_count = u16::from_le_bytes([blob[offset + 2], blob[offset + 3]]);
     offset += 4;
     if offset + 12 > blob.len() {
-        return info;
+        return Some(info);
     }
     info.user_id = u32::from_le_bytes([
         blob[offset],
@@ -1380,7 +1401,7 @@ fn parse_logon_info(blob: &[u8], pac_data: &[u8], blob_offset: usize) -> LogonIn
         }
     }
     info.sids = sids;
-    info
+    Some(info)
 }
 
 fn ntlm_from_credential_data(data: &[u8]) -> (Vec<u8>, Vec<u8>) {
@@ -1560,14 +1581,18 @@ pub fn parse_pac(data: &[u8]) -> Pac {
     let buffers = pac_buffers(data);
     result.buffers = buffers.clone();
     for buffer in &buffers {
-        let start = buffer.offset;
-        let end = start.saturating_add(buffer.length).min(data.len());
-        if start > data.len() {
-            continue;
-        }
+        let start = buffer.offset.min(data.len());
+        let end = buffer
+            .offset
+            .saturating_add(buffer.length)
+            .min(data.len())
+            .max(start);
         let blob = &data[start..end];
         match buffer.kind {
-            1 => result.logon_info = Some(parse_logon_info(blob, data, start)),
+            1 => match parse_logon_info(blob, data, buffer.offset) {
+                Some(info) => result.logon_info = Some(info),
+                None => break,
+            },
             2 => result.credential_info = Some(parse_credential_info(blob)),
             6 => result.server_checksum = Some(parse_server_checksum(blob)),
             10 => result.client_info = Some(parse_client_info(blob)),
@@ -1838,15 +1863,7 @@ fn keytab_keys_cached(ctx: &FeatureContext, cache: &mut KeytabCache) -> KeytabMa
 }
 
 fn param_truthy_string(ctx: &FeatureContext, name: &str) -> String {
-    match ctx.param(name) {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Bool(false)) => String::new(),
-        Some(Value::Bool(true)) => "True".to_string(),
-        Some(Value::Number(number)) if number.as_f64().unwrap_or(0.0) == 0.0 => String::new(),
-        Some(Value::Number(number)) => number.to_string(),
-        Some(other) => other.to_string(),
-    }
+    crate::pyutil::param_or_str(&ctx.params, name, "")
 }
 
 fn keytab_lookup<'a>(keys: &'a KeytabMap, name: &str) -> Option<&'a BTreeMap<i64, Vec<u8>>> {
@@ -2546,5 +2563,95 @@ mod tests {
         assert_eq!(summary.count, 2);
         assert_eq!(summary.duration, 1.0);
         assert_eq!(summary.users[0], ("alice@EXAMPLE.COM".to_string(), 2));
+    }
+
+    #[test]
+    fn parses_pac_sid_and_logon_info_bounds() {
+        let mut blob = vec![0u8; 160];
+        blob[96..98].copy_from_slice(&1u16.to_le_bytes());
+        blob[100..104].copy_from_slice(&1001u32.to_le_bytes());
+        let sid_offset = 148usize;
+        blob[sid_offset] = 1;
+        blob[sid_offset + 1] = 1;
+        blob[sid_offset + 7] = 5;
+        blob[sid_offset + 8..sid_offset + 12].copy_from_slice(&21u32.to_le_bytes());
+        let mut data = vec![0u8; 20];
+        data[0..4].copy_from_slice(&1u32.to_le_bytes());
+        data[8..12].copy_from_slice(&1u32.to_le_bytes());
+        data[12..16].copy_from_slice(&(blob.len() as u32).to_le_bytes());
+        data[16..20].copy_from_slice(&20u32.to_le_bytes());
+        data.extend_from_slice(&blob);
+        let pac = parse_pac(&data);
+        let logon = pac.logon_info.as_ref().unwrap();
+        assert_eq!(logon.user_id, 1001);
+        assert_eq!(logon.domain_sid, "S-1-5-21");
+        assert_eq!(logon.user_sid, "S-1-5-21-1001");
+        assert_eq!(pac.sids, vec!["S-1-5-21", "S-1-5-21-1001"]);
+        let (sid, end) = parse_sid(&blob, sid_offset);
+        assert_eq!(sid, "S-1-5-21");
+        assert_eq!(end, sid_offset + 12);
+
+        let pac_with_len = |len: usize| {
+            let mut blob = vec![0u8; len];
+            if len >= 100 {
+                blob[96..98].copy_from_slice(&2u16.to_le_bytes());
+                blob[98..100].copy_from_slice(&1u16.to_le_bytes());
+            }
+            let mut data = vec![0u8; 20];
+            data[0..4].copy_from_slice(&1u32.to_le_bytes());
+            data[8..12].copy_from_slice(&1u32.to_le_bytes());
+            data[12..16].copy_from_slice(&(len as u32).to_le_bytes());
+            data[16..20].copy_from_slice(&20u32.to_le_bytes());
+            data.extend_from_slice(&blob);
+            parse_pac(&data)
+        };
+        assert!(pac_with_len(95).logon_info.is_some());
+        assert!(pac_with_len(96).logon_info.is_none());
+        assert!(pac_with_len(99).logon_info.is_none());
+        let info = pac_with_len(100).logon_info.unwrap();
+        assert_eq!(info.logon_count, 2);
+        assert_eq!(info.bad_password_count, 1);
+    }
+
+    #[test]
+    fn keytab_handles_min_negative_hole() {
+        let mut data = 0x0502u16.to_be_bytes().to_vec();
+        data.extend_from_slice(&i32::MIN.to_be_bytes());
+        data.extend_from_slice(&[0u8; 8]);
+        assert!(parse_keytab(&data).is_empty());
+    }
+
+    #[test]
+    fn plausible_unicode_rejects_nonprintable_separators() {
+        let encode = |text: &str| -> Vec<u8> {
+            text.encode_utf16().flat_map(|unit| unit.to_le_bytes()).collect()
+        };
+        assert_eq!(plausible_unicode(&encode("alice")), "alice");
+        assert_eq!(plausible_unicode(&encode("a\tb\r\nc")), "a\tb\r\nc");
+        assert_eq!(plausible_unicode(&encode("abc\u{00a0}def")), "");
+        assert_eq!(plausible_unicode(&encode("abc\u{200b}def")), "");
+    }
+
+    #[test]
+    fn encrypted_part_roundtrip_and_tamper() {
+        let key: Vec<u8> = (0u8..16).collect();
+        let enc = encrypt_encrypted_part(17, &key, 3, b"timestamps", Some(&[0u8; 16])).unwrap();
+        assert_eq!(enc.etype, Some(17));
+        assert_eq!(enc.kvno, Some(0));
+        let result = decrypt_encrypted_part(enc.etype, &enc.cipher, &key, 3);
+        assert!(result.ok);
+        assert_eq!(result.plaintext, b"timestamps");
+        let mut tampered = enc.clone();
+        let last = tampered.cipher.len() - 1;
+        tampered.cipher[last] ^= 1;
+        let result = decrypt_encrypted_part(tampered.etype, &tampered.cipher, &key, 3);
+        assert!(!result.ok);
+        assert!(!result.checksum_ok);
+        let rc4_key: Vec<u8> = (0u8..16).collect();
+        let rc4 = encrypt_encrypted_part(23, &rc4_key, 3, b"flag", Some(&[0u8; 8])).unwrap();
+        let result = decrypt_encrypted_part(rc4.etype, &rc4.cipher, &rc4_key, 3);
+        assert!(result.ok);
+        assert_eq!(result.plaintext, b"flag");
+        assert!(encrypt_encrypted_part(99, &key, 3, b"x", None).is_none());
     }
 }

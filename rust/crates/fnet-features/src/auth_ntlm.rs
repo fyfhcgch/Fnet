@@ -10,7 +10,6 @@ use base64::Engine;
 use fnet_core::context::FeatureContext;
 use fnet_core::pcap::hex_to_bytes;
 use regex::Regex;
-use serde_json::Value;
 
 use crate::common::{normalize_hex, tshark_rows};
 use crate::crypto_w1e::{hmac_md5, nt_hash, utf16le};
@@ -518,13 +517,10 @@ const DEFAULT_CANDIDATES: &[(&str, &[&str])] = &[(
 )];
 
 fn param_string(ctx: &FeatureContext, name: &str, default: &str) -> String {
-    let value = ctx.param(name).cloned().unwrap_or(Value::String(default.to_string()));
-    let text = match value {
-        Value::String(text) => text,
-        Value::Bool(flag) => if flag { "True" } else { "False" }.to_string(),
-        Value::Number(number) => number.to_string(),
-        Value::Null => String::new(),
-        other => other.to_string(),
+    let text = match ctx.param(name) {
+        Some(value) if crate::pyutil::py_truthy(value) => crate::pyutil::py_str_value(value),
+        Some(_) => String::new(),
+        None => default.to_string(),
     };
     text.trim().to_string()
 }
@@ -1073,5 +1069,60 @@ mod tests {
         assert_eq!(all, vec!["a", "b"]);
         let limited = generate_candidates(1, Some(2), "a", Some(3), &|| true);
         assert_eq!(limited, vec!["a", "aa"]);
+    }
+
+    #[test]
+    fn param_string_matches_python_truthiness() {
+        use fnet_core::config::Config;
+        use fnet_core::context::CancelToken;
+        use fnet_core::logger::JobLog;
+        use serde_json::{json, Map};
+        use std::sync::Arc;
+
+        let make = |params: Map<String, serde_json::Value>| -> FeatureContext {
+            let config = Arc::new(Config::new(Some(
+                std::env::temp_dir().join("fnet-b4-test-config.ini"),
+            )));
+            let log = Arc::new(JobLog::new("test", 100));
+            FeatureContext::new(
+                config,
+                log,
+                None,
+                String::new(),
+                params,
+                None,
+                CancelToken::new(),
+                std::env::temp_dir(),
+                "pcap".into(),
+            )
+        };
+        let mut params = Map::new();
+        params.insert("missing".into(), json!(" fallback "));
+        params.insert("false_flag".into(), json!(false));
+        params.insert("zero".into(), json!(0));
+        params.insert("true_flag".into(), json!(true));
+        params.insert("number".into(), json!(42));
+        params.insert("nothing".into(), json!(null));
+        params.insert("empty_list".into(), json!([]));
+        params.insert("list".into(), json!([1, "a"]));
+        params.insert("empty_map".into(), json!({}));
+        params.insert("map".into(), json!({"a": 1}));
+        params.insert("text".into(), json!("  secret  "));
+        let ctx = make(params);
+        assert_eq!(param_string(&ctx, "missing", "default"), "fallback");
+        assert_eq!(param_string(&ctx, "absent", " 0 "), "0");
+        assert_eq!(param_string(&ctx, "false_flag", ""), "");
+        assert_eq!(param_string(&ctx, "zero", ""), "");
+        assert_eq!(param_string(&ctx, "true_flag", ""), "True");
+        assert_eq!(param_string(&ctx, "number", ""), "42");
+        assert_eq!(param_string(&ctx, "nothing", ""), "");
+        assert_eq!(param_string(&ctx, "empty_list", ""), "");
+        assert_eq!(param_string(&ctx, "list", ""), "[1, 'a']");
+        assert_eq!(param_string(&ctx, "empty_map", ""), "");
+        assert_eq!(param_string(&ctx, "map", ""), "{'a': 1}");
+        assert_eq!(param_string(&ctx, "text", ""), "secret");
+        assert!(!parse_bool_param(&ctx, "false_flag"));
+        assert!(parse_bool_param(&ctx, "true_flag"));
+        assert!(!parse_bool_param(&ctx, "missing"));
     }
 }
