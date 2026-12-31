@@ -15,6 +15,17 @@ license = "Apache-2.0"
 authors = ["Fnet contributors"]
 
 [workspace.dependencies]
+aes = "0.8.4"
+aes-gcm = "0.10.3"
+cipher = "0.4.4"
+ctr = "0.9.2"
+flate2 = "1.0.35"
+hmac = "0.12.1"
+md-5 = "0.10.6"
+num-bigint = "0.4.6"
+num-traits = "0.2.19"
+pbkdf2 = "0.12.2"
+sha1 = "0.10.7"
 axum = "0.8.9"
 base64 = "0.22.1"
 chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }

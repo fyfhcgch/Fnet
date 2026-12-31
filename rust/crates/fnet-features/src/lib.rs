@@ -4,9 +4,20 @@
 //! [`handler_registry`]; unported handlers are handled by the registry itself
 //! (warn + continue).
 
+pub mod codec;
 pub mod common;
+pub mod crypto;
+pub mod cs;
+pub mod entropy;
 pub mod http;
+pub mod openssl_enc;
+pub mod openssl_file;
+pub mod quicinit;
+pub mod rdp;
 pub mod text_scan;
+pub mod tls;
+pub mod tlsdeep;
+pub mod wifi;
 
 use fnet_core::handler::{HandlerFn, HandlerRegistry};
 
@@ -39,6 +50,15 @@ pub fn handler_registry() -> HandlerRegistry {
         text_scan::keyword_scan as HandlerFn,
     );
     registry.register("http.extract", http::extract as HandlerFn);
+    registry.register("tls.decrypt", tls::decrypt as HandlerFn);
+    registry.register("tls.quic", tls::quic as HandlerFn);
+    registry.register("wifi.crack", wifi::crack as HandlerFn);
+    registry.register("cs.analyze", cs::analyze as HandlerFn);
+    registry.register("rdp.handler", rdp::handler as HandlerFn);
+    registry.register(
+        "openssl_file.detect_encrypted_files",
+        openssl_file::detect_encrypted_files as HandlerFn,
+    );
     registry
 }
 
