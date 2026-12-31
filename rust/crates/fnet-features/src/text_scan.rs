@@ -866,6 +866,7 @@ fn native_pcap_scan_strict(ctx: &mut FeatureContext, compiled: &CompiledSet, max
         }
     };
     let mut frames: Vec<FrameScan> = Vec::new();
+    let mut deferred_events = 0usize;
     let mut simulated_hits = 0usize;
     let mut processed = 0usize;
     let mut frame_counter = 0usize;
@@ -923,7 +924,14 @@ fn native_pcap_scan_strict(ctx: &mut FeatureContext, compiled: &CompiledSet, max
                 }
             }
         }
-        frames.push(scan);
+        if !scan.events.is_empty() {
+            deferred_events += scan.events.len();
+            if deferred_events > 500_000 || frames.len() >= 200_000 {
+                fallback = true;
+                break;
+            }
+            frames.push(scan);
+        }
         processed += 1;
         if reached {
             break;

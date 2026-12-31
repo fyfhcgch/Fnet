@@ -540,10 +540,16 @@ fn aggregate_with_flags(
     for (record_index, record) in log.records.iter().enumerate() {
         let is_failed = failed.get(record_index).copied().unwrap_or(false);
         let is_success = succeeded.get(record_index).copied().unwrap_or(false);
-        let value: Option<&str> = match dimension {
-            "ip" => record
-                .value_ref(&["ip", "client_ip", "src_ip", "remote_ip", "source_ip"])
-                .or_else(|| record.ips.first().map(|item| item.as_str())),
+        let values: Vec<&str> = match dimension {
+            "ip" => {
+                if let Some(value) =
+                    record.value_ref(&["ip", "client_ip", "src_ip", "remote_ip", "source_ip"])
+                {
+                    vec![value]
+                } else {
+                    record.ips.iter().map(String::as_str).collect()
+                }
+            }
             "网段" => {
                 let ip_text = record
                     .value_ref(&["client_ip", "ip", "src_ip", "remote_ip", "source_ip"])
@@ -556,26 +562,31 @@ fn aggregate_with_flags(
                         }
                         let label = subnet_cache.get(ip).map(String::as_str).unwrap_or("");
                         if label.is_empty() {
-                            None
+                            Vec::new()
                         } else {
-                            Some(label)
+                            vec![label]
                         }
                     }
-                    _ => None,
+                    _ => Vec::new(),
                 }
             }
             "source" => record
                 .value_ref(RECORD_SOURCE_KEYS)
+                .map(|value| vec![value])
                 .or_else(|| {
                     if record.source.is_empty() {
                         None
                     } else {
-                        Some(record.source.as_str())
+                        Some(vec![record.source.as_str()])
                     }
-                }),
-            _ => record.value_ref(&[dimension]),
+                })
+                .unwrap_or_default(),
+            _ => record
+                .value_ref(&[dimension])
+                .map(|value| vec![value])
+                .unwrap_or_default(),
         };
-        if let Some(value) = value {
+        for value in values {
             let position = match index.get(value) {
                 Some(position) => *position,
                 None => {
@@ -2353,6 +2364,19 @@ mod tests {
         assert_eq!(subnet_label("10.1.1.5", 16), "10.1.0.0/16");
         assert_eq!(subnet_label("2001:db8::1", 24), "2001:db8::/64");
         assert_eq!(subnet_label("nope", 24), "");
+    }
+
+    #[test]
+    fn ip_entities_include_all_extracted_addresses() {
+        let log = fnet_core::logfile::parse_text(
+            "2026-01-02T03:04:05Z failed connection from 10.0.0.1 to 10.0.0.2\n",
+            "x.log",
+        );
+        let entries = aggregate_with_flags(&log, "ip", &[true], &[false], 24);
+        let mut values: Vec<&str> = entries.iter().map(|item| item.value.as_str()).collect();
+        values.sort_unstable();
+        assert_eq!(values, vec!["10.0.0.1", "10.0.0.2"]);
+        assert!(entries.iter().all(|item| item.fail == 1));
     }
 
     #[test]

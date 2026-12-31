@@ -568,7 +568,7 @@ mod tests {
         frame.extend_from_slice(&0x0800u16.to_be_bytes());
         frame.extend_from_slice(&[0x45, 0, 0, 30, 0, 0, 0x40, 0, 64, 17, 0, 0]);
         frame.extend_from_slice(&[10, 0, 0, 1, 10, 0, 0, 2]);
-        frame.extend_from_slice(&[0x9c, 0x40, 0x9c, 0x41, 0, 10, 0, 0, b'h', b'i']);
+        frame.extend_from_slice(&[0x9c, 0x40, 0x00, 0x35, 0, 10, 0, 0, b'h', b'i']);
         let mut buf: Vec<u8> = Vec::new();
         buf.extend_from_slice(&0xA1B2C3D4u32.to_le_bytes());
         buf.extend_from_slice(&2u16.to_le_bytes());

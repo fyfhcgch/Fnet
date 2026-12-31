@@ -622,6 +622,13 @@ fn inspect_transport(data: &[u8], linktype: u32) -> TransportKind {
     }
 }
 
+fn udp_cannot_carry_http(port: u16) -> bool {
+    matches!(
+        port,
+        53 | 67 | 68 | 69 | 123 | 137 | 138 | 161 | 162 | 1900 | 5353 | 5355 | 5683 | 11211
+    )
+}
+
 fn inspect_ipv4_transport(data: &[u8]) -> TransportKind {
     if data.len() < 20 {
         return TransportKind::Ambiguous;
@@ -649,10 +656,12 @@ fn inspect_ipv4_transport(data: &[u8]) -> TransportKind {
             }
             let sport = u16::from_be_bytes([data[ihl], data[ihl + 1]]);
             let dport = u16::from_be_bytes([data[ihl + 2], data[ihl + 3]]);
-            if matches!(sport, 443 | 8443) || matches!(dport, 443 | 8443) {
-                TransportKind::Ambiguous
-            } else {
+            if udp_cannot_carry_http(sport) || udp_cannot_carry_http(dport) {
                 TransportKind::Other
+            } else {
+                // Unknown UDP may be a tunnel (VXLAN, Geneve, GTP-U, ...)
+                // whose payload tshark can dissect as inner HTTP.
+                TransportKind::Ambiguous
             }
         }
         1 => TransportKind::Other,
@@ -706,10 +715,10 @@ fn inspect_ipv6_transport(data: &[u8]) -> TransportKind {
             }
             let sport = u16::from_be_bytes([data[offset], data[offset + 1]]);
             let dport = u16::from_be_bytes([data[offset + 2], data[offset + 3]]);
-            if matches!(sport, 443 | 8443) || matches!(dport, 443 | 8443) {
-                TransportKind::Ambiguous
-            } else {
+            if udp_cannot_carry_http(sport) || udp_cannot_carry_http(dport) {
                 TransportKind::Other
+            } else {
+                TransportKind::Ambiguous
             }
         }
         58 => TransportKind::Other,
@@ -2034,7 +2043,7 @@ mod tests {
     #[test]
     fn count_frames_fast_and_transport_scan() {
         let dir = tempfile::tempdir().unwrap();
-        let udp = ethernet_ipv4(17, &[0x9c, 0x40, 0x9c, 0x41, 0x00, 0x0a, 0x00, 0x00, 1, 2]);
+        let udp = ethernet_ipv4(17, &[0x9c, 0x40, 0x00, 0x35, 0x00, 0x0a, 0x00, 0x00, 1, 2]);
         let tcp = ethernet_ipv4(6, &[0x00, 0x50, 0x00, 0x50, 0, 0, 0, 0, 0, 0, 0, 0, 0x50, 0x02, 0, 0, 0, 0, 0, 0]);
         let path = dir.path().join("udp.pcap");
         write_pcap_frames(&path, &[udp.clone(), udp.clone()]);
@@ -2047,6 +2056,14 @@ mod tests {
         write_pcap_frames(&tcp_path, &[udp, tcp]);
         let scan = scan_transport(&tcp_path).unwrap();
         assert!(scan.any_tcp);
+        // Unknown UDP (e.g. VXLAN port 4789) may tunnel inner HTTP and must
+        // stay on the conservative fallback path.
+        let vxlan = ethernet_ipv4(17, &[0x12, 0xb5, 0x12, 0xb5, 0x00, 0x0a, 0x00, 0x00, 1, 2]);
+        let vxlan_path = dir.path().join("vxlan.pcap");
+        write_pcap_frames(&vxlan_path, &[vxlan]);
+        let scan = scan_transport(&vxlan_path).unwrap();
+        assert!(!scan.any_tcp);
+        assert!(scan.ambiguous);
         let raw = std::fs::read(&path).unwrap();
         std::fs::write(&path, &raw[..raw.len() - 1]).unwrap();
         assert_eq!(count_frames_fast(&path), None);
