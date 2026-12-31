@@ -6,6 +6,7 @@
 
 pub mod arp;
 pub mod audit;
+pub mod bluetooth;
 pub mod codec;
 pub mod common;
 pub mod crypto;
@@ -17,16 +18,20 @@ pub mod flows_mysql;
 pub mod forensics;
 pub mod http;
 pub mod http_files;
+pub mod ics;
 pub mod logs;
 pub mod mail;
+pub mod misc;
 pub mod mysql;
 pub mod payload_bin;
 pub mod pyutil;
+pub mod pyutil_w1g;
 pub mod sql;
 pub mod stream;
 pub mod text_decode;
 pub mod text_scan;
 pub mod tunnel;
+pub mod usb;
 pub mod util;
 pub mod webshell;
 pub mod webshell_rules;
@@ -89,6 +94,20 @@ pub fn handler_registry() -> HandlerRegistry {
     registry.register("flows.gtp", flows::gtp as HandlerFn);
     registry.register("flows.scan", flows::scan as HandlerFn);
     registry.register("arp.analyze", arp::analyze as HandlerFn);
+    registry.register("ics.summary", ics::summary as HandlerFn);
+    registry.register("ics.modbus", ics::modbus as HandlerFn);
+    registry.register("ics.iecd", ics::iecd as HandlerFn);
+    registry.register("ics.mqtt", ics::mqtt as HandlerFn);
+    registry.register("ics.omron", ics::omron as HandlerFn);
+    registry.register("ics.s7comm", ics::s7comm as HandlerFn);
+    registry.register("ics.goose", ics::goose as HandlerFn);
+    registry.register("ics.mms", ics::mms as HandlerFn);
+    registry.register("usb.keyboard", usb::keyboard as HandlerFn);
+    registry.register("usb.mouse", usb::mouse as HandlerFn);
+    registry.register("misc.ev3", misc::ev3 as HandlerFn);
+    registry.register("misc.scsi", misc::scsi as HandlerFn);
+    registry.register("misc.ipid", misc::ipid as HandlerFn);
+    registry.register("flows.bluetooth", bluetooth::bluetooth as HandlerFn);
     registry
 }
 
