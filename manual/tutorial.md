@@ -8,7 +8,10 @@ description: 跟着做一遍完整流量分析：找 flag、还原 Web 与 Websh
 这一页按真实分析顺序走一遍：**准备抓包 → 选择功能 → 查看结果 → 定位数据包 → 导出报告**。
 每一步都说明要勾哪些功能、填什么、在哪里看结果，可以直接对着自己的赛题操作。
 
-第一次使用请先看[安装与启动]({{ '/manual/install/' | relative_url }})，确认 `tshark` 已就绪。
+第一次使用请先看[安装与启动]({{ '/manual/install/' | relative_url }})，确认 Rust 版
+`fnet-rs` 已构建且 `tshark` 已就绪。下文命令默认使用 `fnet-rs`（即
+`rust/target/release/fnet-rs`）；Python 版保留为差分 oracle，把 `fnet-rs` 换成
+`python3 -m fnet` 即可得到等价命令。
 
 ## 0. 开始之前
 
@@ -87,7 +90,7 @@ description: 跟着做一遍完整流量分析：找 flag、还原 Web 与 Websh
 4. 命令行等价写法：
 
 ```bash
-python3 -m fnet -C capture.pcapng --features checkBox_24 \
+fnet-rs -C capture.pcapng --features checkBox_24 \
   --param tls_keylog=/path/to/sslkeys.log
 ```
 
@@ -107,8 +110,8 @@ python3 -m fnet -C capture.pcapng --features checkBox_24 \
 | **WINRM流量解密**（`checkBox_43`） | 用 NTLM hash 或密码还原 WinRM 认证与命令 |
 
 ```bash
-python3 -m fnet -C krb5.pcap --features checkBox_45 --keytab /etc/krb5.keytab
-python3 -m fnet -C krb5.pcap --features checkBox_45 \
+fnet-rs -C krb5.pcap --features checkBox_45 --keytab /etc/krb5.keytab
+fnet-rs -C krb5.pcap --features checkBox_45 \
   --kerberos-password 'P@ssw0rd'
 ```
 
@@ -132,8 +135,8 @@ python3 -m fnet -C krb5.pcap --features checkBox_45 \
 Ceph、syslog、sshd、Apache、JSON Lines、CSV 等文本日志可以直接作为输入：
 
 ```bash
-python3 -m fnet -C ceph.log
-python3 -m fnet -C /var/log/auth.log --features checkBox_61,checkBox_63
+fnet-rs -C ceph.log
+fnet-rs -C /var/log/auth.log --features checkBox_61,checkBox_63
 ```
 
 1. 命令行或 WebUI 选择 `.log` / `.txt` / `.jsonl` / `.csv` 文件；检测到日志后
