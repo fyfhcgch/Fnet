@@ -14,6 +14,8 @@
     pcap: "",
     fileName: "",
     jobId: null,
+    jobStatus: "idle",
+    jobCurrent: "",
     cursor: 0,
     logs: [],
     artifacts: [],
@@ -158,6 +160,7 @@
       payload_preview_title: "载荷预览",
       payload_preview_empty: "载荷为二进制，无文本预览",
       payload_copied: "载荷预览已复制",
+      payload_copy: "复制预览",
       payload_crack: "破解", payload_crack_hide: "收起",
       payload_password: "口令",
       payload_password_ph: "题目给出的口令（留空则自动尝试常见口令）",
@@ -180,6 +183,136 @@
       payload_failed: "破解失败",
       payload_need_job: "还没有可破解的分析任务",
       topo_hint: "点击节点可按该端点过滤分析结果；连线按协议着色。",
+      skip_to_main: "跳到主要内容",
+      sidebar_toggle: "收起/展开侧栏", sidebar_title: "功能与参数",
+      close_sidebar: "关闭侧栏", main_menu: "主菜单", tabs_label: "功能面板",
+      search_features: "搜索分析功能", settings_title: "参数设置",
+      recent_label: "最近使用", select_none: "全不选",
+      feature_empty: "没有匹配的功能",
+      path_placeholder: "服务器本地路径，例如 /tmp/capture.pcapng 或 /var/log/auth.log",
+      drop_aria: "拖拽或选择流量包/日志文件",
+      file_name_empty: "未选择输入文件",
+      file_meta_empty: "选择或上传一个抓包或日志文件开始",
+      tshark_ready: "tshark 就绪", tshark_missing: "tshark 缺失",
+      shortcut_run: "开始分析", shortcut_search: "搜索",
+      status_selected: "{count} 项已选",
+      select_finding: "选择结果 {seq}", select_page: "选择本页",
+      view_packet: "查看数据包 {frame}",
+      sort_hint: "点击排序",
+      pager_first: "首页", pager_prev: "上一页", pager_next: "下一页", pager_last: "末页",
+      pager_info: "第 {page} / {pages} 页 · 本页 {count} 条",
+      findings_empty_title: "暂无分析结果",
+      findings_empty_hint: "任务结束后，凭据、哈希、flag、导出文件等会汇总在这里。",
+      findings_empty_job_title: "当前任务没有结构化结果",
+      findings_empty_job_hint: "启用 HTTP 提取、NTLM、关键字或 Webshell 等功能后会显示在这里。",
+      findings_no_match_title: "没有匹配的结果",
+      findings_no_match_hint: "试试调整关键字或筛选条件。",
+      findings_loading: "正在加载分析结果…",
+      col_kind: "类别", col_level: "级别", col_frame: "帧", col_time: "时间",
+      col_feature: "功能", col_summary: "摘要", col_detail: "详情",
+      level_debug: "调试", level_info: "信息", level_good: "成功",
+      level_warn: "警告", level_error: "错误",
+      refresh: "刷新", copy_page: "复制本页", copy_selected: "复制选中",
+      columns: "列显示", export_csv: "导出 CSV",
+      findings_search_ph: "搜索摘要 / 详情 / 帧 / 功能",
+      all_kinds: "全部类别", all_levels: "全部级别",
+      page_size_label: "每页条数", page_size_50: "50 条/页", page_size_100: "100 条/页",
+      page_size_200: "200 条/页", page_size_500: "500 条/页",
+      frame_placeholder: "帧号", jump_frame: "跳转帧",
+      log_search_ph: "搜索日志（支持正则）", log_only_match: "仅显示匹配",
+      log_level_label: "日志级别", log_level_all: "全部级别", log_level_good: "成功",
+      log_level_info: "信息", log_level_warn: "警告", log_level_error: "错误",
+      log_level_debug: "调试", log_auto_scroll: "自动滚动",
+      clear_log: "清空", download_log: "下载日志",
+      log_frame_hint: "帧号可点击定位",
+      log_empty: "暂无日志。选择一个输入文件和功能后点击“开始分析”。",
+      log_cleared: "日志已清空。",
+      artifacts_empty_title: "暂无产出文件",
+      artifacts_empty_hint: "当前任务还没有产出文件。",
+      artifact_download: "下载", download_all: "打包下载全部",
+      batch_empty_title: "还没有批量任务",
+      batch_empty_hint: "把多个抓包或日志拖入左侧区域即可排队分析。",
+      batch_col_status: "状态", batch_col_file: "文件", batch_col_progress: "进度",
+      batch_col_actions: "操作",
+      batch_log: "日志", batch_report: "报告", batch_cancel: "取消",
+      batch_concurrency: "并发", batch_pause_queue: "暂停队列", batch_resume_queue: "继续队列",
+      batch_merge: "合并报告", batch_clear: "清空已完成",
+      batch_hint: "把多个抓包或日志拖入左侧区域即可排队分析；排队中的任务可拖拽调整顺序，运行中的任务可取消。合并报告会把选中或全部任务汇总为一个 Markdown/HTML 文档。",
+      batch_summary: "共 {total} 个 · 运行 {running} · 排队 {queued} · 完成 {done} · 失败 {error} · 并发 {concurrency}",
+      batch_paused_suffix: " · 已暂停",
+      history_empty_title: "还没有历史任务",
+      history_empty_hint: "完成一次分析后会自动记录。",
+      history_view: "查看报告", history_rerun: "重跑", history_delete: "删除",
+      history_report_title: "任务报告",
+      viz_loading: "正在统计…",
+      viz_metric_label: "统计维度", viz_metric_bytes: "按字节", viz_metric_frames: "按帧数",
+      viz_buckets_label: "时间桶数量", viz_buckets_30: "30 桶", viz_buckets_60: "60 桶",
+      viz_buckets_120: "120 桶",
+      viz_refresh: "刷新图表", viz_zoom_reset: "重置缩放",
+      viz_export_svg: "导出 SVG", viz_export_png: "导出 PNG",
+      viz_hint: "时间线支持滚轮缩放与拖拽框选；点击协议条可下钻到对应数据包。",
+      viz_timeline: "流量时间线", viz_topology: "会话拓扑", viz_protocols: "协议分层",
+      viz_talkers: "Top 会话", viz_talkers_log: "Top 实体",
+      viz_timeline_empty: "选择一个流量包后点击“刷新图表”。",
+      viz_topology_empty: "刷新图表后显示 IP 会话拓扑。",
+      viz_no_data: "尚无数据", viz_no_timeline: "没有时间线数据",
+      viz_no_topology: "没有可用的会话拓扑",
+      viz_entity_title: "实体统计", viz_entity_dim_title: "实体维度（来自当前日志的可用字段）",
+      viz_entity_refresh: "刷新", viz_entity_empty: "没有实体统计数据",
+      text_title: "文本 / 编码工具",
+      decode_input_ph: "粘贴 Base64 / Hex / URL 编码 / 密文…",
+      decode_output_empty: "解码结果会显示在这里",
+      about_tagline: "面向 CTF 与流量取证的开源工具箱",
+      about_p1: "Fnet 是一个面向 CTF 与流量取证的开源工具箱，把协议解析、凭据提取、文件还原、隐写/隐蔽信道检测与解密流程集中到一个本地 WebUI 和对应的命令行里。输入既可以是 pcap / pcapng 抓包，也可以是 <code>.log</code> / <code>.txt</code> / <code>.jsonl</code> / <code>.csv</code> 文本日志；抓包解析交给 tshark，日志由内置解析器处理。Fnet 使用 Rust 实现，运行时不需要任何第三方依赖。",
+      about_p2: "分析全部在本机完成，不上传任何文件，也不执行抓包或日志中的代码。",
+      about_what: "能做什么", about_license: "开源与许可",
+      about_runtime: "运行时信息", about_tools: "外部工具",
+      about_li1: "HTTP / DNS / ICMP / TCP / UDP 等常规流量与会话梳理",
+      about_li2: "Redis / MongoDB / PostgreSQL / LDAP / SMB2 / WebSocket / HTTP2 深层解析",
+      about_li3: "凭据与哈希提取（NTLM / Kerberos / Basic / 明文口令）",
+      about_li4: "文件还原，以及 Webshell / Shiro / TLS / RDP 解密",
+      about_li5: "端口扫描与主机行为画像、隐写与隐蔽信道检测",
+      about_li6: "日志时间线、实体失败率、异常突增与跨源关联",
+      about_license_p1: "本项目以 Apache-2.0 许可发布。你可以自由修改、分发，但请保留来源说明与许可证文本。",
+      about_docs_online: "在线教程与功能介绍",
+      about_docs: "使用文档（CLI / 功能 / WebUI）",
+      about_note: "提示：Fnet 仅用于合法的教学、竞赛与授权测试。分析未知抓包或日志时请勿执行其中的恶意代码。",
+      about_runtime_version: "版本", about_runtime_features: "功能",
+      about_runtime_user: "用户目录", about_runtime_logs: "日志目录",
+      about_runtime_cache: "缓存目录", about_runtime_wordlist: "内置字典",
+      about_tools_available: "可用", about_tools_missing: "未安装",
+      packet_title: "数据包", packet_clip: "导出 pcap 片段",
+      packet_wireshark: "在 Wireshark 中打开",
+      packet_col_frame: "帧", packet_col_time: "时间", packet_col_protocol: "协议",
+      packet_col_summary: "摘要", packet_col_length: "长度",
+      packet_no_neighbors: "没有上下文帧", packet_no_detail: "（没有详细解码输出）",
+      live_title: "实时抓包", live_interface: "网卡",
+      live_filter: "抓包过滤器（BPF，可留空）", live_name: "文件名标签（可选）",
+      live_analyze: "停止后立即分析", live_start: "开始", live_stop: "停止",
+      live_not_started: "尚未开始",
+      modal_cancel: "取消", modal_ok: "确定", close: "关闭",
+      shortcuts_title: "键盘快捷键",
+      shortcuts_body: "Ctrl / Cmd + K\t聚焦功能搜索\n/\t聚焦功能搜索\nCtrl / Cmd + Enter\t开始分析\n?\t显示快捷键\nEsc\t关闭弹窗 / 菜单 / 侧栏\n时间线：滚轮缩放，拖拽框选，双击重置",
+      ws_type: "解密类型", ws_off: "关闭 Webshell 解密", ws_auto: "自动识别类型及密钥",
+      ws_godzilla: "哥斯拉 Godzilla", ws_behinder: "冰蝎 Behinder",
+      ws_antsword: "蚁剑 AntSword", ws_caidao: "菜刀 Caidao", ws_tianxie: "天蝎 Tianxie",
+      ws_password: "连接密码 / 密钥", ws_filter: "显示过滤器",
+      ws_run: "立即运行 Webshell 解密",
+      shiro_mode_label: "识别方式", shiro_auto: "自动识别类型及密钥",
+      shiro_diy: "手动设置类型及密钥", shiro_cookie: "Cookie 关键字",
+      shiro_key_label: "密钥（Base64）", shiro_enctype_label: "加密方式",
+      winrm_auth_label: "认证方式", winrm_hash: "使用 NTLM HASH 解密",
+      winrm_password_opt: "使用 password 解密", winrm_ntlm_label: "NTLM HASH",
+      sql_regex_label: "SQL 正则", sql_success_label: "响应数据中",
+      sql_compare_label: "成功条件", sql_contains: "包含", sql_not_contains: "不包含",
+      sql_time_label: "时间盲注阈值（秒）", sql_char_label: "查询值为字符",
+      sql_reverse_label: "颠倒索引", sql_post_only_label: "仅 POST 请求",
+      sql_log_label: "盲注日志路径",
+      log_extra_label: "关联日志路径（逗号分隔）", log_window_label: "关联时间窗口（秒）",
+      log_gap_label: "活动簇间隔（秒）", log_risk_label: "命令风险阈值（1–100）",
+      keywords_label: "自定义关键字（分号分隔）", wordlist_label: "字典路径",
+      auto_regex_label: "自动识别正则", post_only_label: "仅 POST 请求",
+      decode_aux_label: "编码辅助扫描",
     },
     en: {
       tab_log: "Log", tab_findings: "Findings", tab_artifacts: "Artifacts",
@@ -291,6 +424,7 @@
       payload_preview_title: "Payload preview",
       payload_preview_empty: "Binary payload; no text preview",
       payload_copied: "Payload preview copied",
+      payload_copy: "Copy preview",
       payload_crack: "Crack", payload_crack_hide: "Hide",
       payload_password: "Password",
       payload_password_ph: "Password from the challenge (leave empty to try common ones)",
@@ -313,6 +447,141 @@
       payload_failed: "Crack failed",
       payload_need_job: "No analysis job available",
       topo_hint: "Click a node to filter findings by that endpoint; links are colored by protocol.",
+      skip_to_main: "Skip to main content",
+      sidebar_toggle: "Collapse / expand sidebar", sidebar_title: "Features & parameters",
+      close_sidebar: "Close sidebar", main_menu: "Main menu", tabs_label: "Panels",
+      search_features: "Search analysis features", settings_title: "Parameters",
+      recent_label: "Recent", select_none: "Clear all",
+      feature_empty: "No matching features",
+      path_placeholder: "Server-local path, e.g. /tmp/capture.pcapng or /var/log/auth.log",
+      drop_aria: "Drop or choose a capture or log file",
+      file_name_empty: "No input file selected",
+      file_meta_empty: "Choose or upload a capture or log to begin",
+      tshark_ready: "tshark ready", tshark_missing: "tshark missing",
+      shortcut_run: "Start analysis", shortcut_search: "Search",
+      status_selected: "{count} selected",
+      select_finding: "Select finding {seq}", select_page: "Select page",
+      view_packet: "View packet {frame}",
+      sort_hint: "Click to sort",
+      pager_first: "First", pager_prev: "Prev", pager_next: "Next", pager_last: "Last",
+      pager_info: "Page {page} / {pages} · {count} rows",
+      findings_empty_title: "No findings yet",
+      findings_empty_hint: "Credentials, hashes, flags and exported files will be collected here after a run.",
+      findings_empty_job_title: "No structured findings for this job",
+      findings_empty_job_hint: "Enable HTTP extraction, NTLM, keywords or Webshell features to populate this view.",
+      findings_no_match_title: "No matching findings",
+      findings_no_match_hint: "Try adjusting the keyword or filters.",
+      findings_loading: "Loading findings…",
+      col_kind: "Kind", col_level: "Level", col_frame: "Frame", col_time: "Time",
+      col_feature: "Feature", col_summary: "Summary", col_detail: "Detail",
+      level_debug: "Debug", level_info: "Info", level_good: "Success",
+      level_warn: "Warning", level_error: "Error",
+      refresh: "Refresh", copy_page: "Copy page", copy_selected: "Copy selected",
+      columns: "Columns", export_csv: "Export CSV",
+      findings_search_ph: "Search summary / detail / frame / feature",
+      all_kinds: "All kinds", all_levels: "All levels",
+      page_size_label: "Rows per page", page_size_50: "50 / page", page_size_100: "100 / page",
+      page_size_200: "200 / page", page_size_500: "500 / page",
+      frame_placeholder: "Frame", jump_frame: "Jump",
+      log_search_ph: "Search logs (regex supported)", log_only_match: "Matches only",
+      log_level_label: "Log level", log_level_all: "All levels", log_level_good: "Success",
+      log_level_info: "Info", log_level_warn: "Warning", log_level_error: "Error",
+      log_level_debug: "Debug", log_auto_scroll: "Auto-scroll",
+      clear_log: "Clear", download_log: "Download",
+      log_frame_hint: "Frame numbers are clickable",
+      log_empty: "No logs yet. Choose an input file and features, then click Start.",
+      log_cleared: "Log cleared.",
+      artifacts_empty_title: "No artifacts yet",
+      artifacts_empty_hint: "This job has not produced any files yet.",
+      artifact_download: "Download", download_all: "Download all (.zip)",
+      batch_empty_title: "No batch jobs yet",
+      batch_empty_hint: "Drop multiple captures or logs into the sidebar to queue them.",
+      batch_col_status: "Status", batch_col_file: "File", batch_col_progress: "Progress",
+      batch_col_actions: "Actions",
+      batch_log: "Log", batch_report: "Report", batch_cancel: "Cancel",
+      batch_concurrency: "Concurrency", batch_pause_queue: "Pause queue",
+      batch_resume_queue: "Resume queue", batch_merge: "Merge report",
+      batch_clear: "Clear finished",
+      batch_hint: "Drop multiple captures or logs into the sidebar to queue them. Drag queued jobs to reorder, cancel running ones, or merge completed jobs into a Markdown/HTML report.",
+      batch_summary: "Total {total} · running {running} · queued {queued} · done {done} · failed {error} · concurrency {concurrency}",
+      batch_paused_suffix: " · paused",
+      history_empty_title: "No history yet",
+      history_empty_hint: "Completed runs are recorded automatically.",
+      history_view: "View report", history_rerun: "Re-run", history_delete: "Delete",
+      history_report_title: "Job report",
+      viz_loading: "Computing…",
+      viz_metric_label: "Metric", viz_metric_bytes: "By bytes", viz_metric_frames: "By frames",
+      viz_buckets_label: "Time buckets", viz_buckets_30: "30 buckets", viz_buckets_60: "60 buckets",
+      viz_buckets_120: "120 buckets",
+      viz_refresh: "Refresh charts", viz_zoom_reset: "Reset zoom",
+      viz_export_svg: "Export SVG", viz_export_png: "Export PNG",
+      viz_hint: "Scroll to zoom and drag to select on the timeline; click a protocol bar to drill into its packets.",
+      viz_timeline: "Traffic timeline", viz_topology: "Conversation topology",
+      viz_protocols: "Protocol hierarchy",
+      viz_talkers: "Top conversations", viz_talkers_log: "Top entities",
+      viz_timeline_empty: "Select a capture and click Refresh charts.",
+      viz_topology_empty: "Refresh charts to show the IP conversation topology.",
+      viz_no_data: "No data", viz_no_timeline: "No timeline data",
+      viz_no_topology: "No conversation topology available",
+      viz_entity_title: "Entity statistics",
+      viz_entity_dim_title: "Entity dimension (fields available in this log)",
+      viz_entity_refresh: "Refresh", viz_entity_empty: "No entity statistics",
+      text_title: "Text / encoding tools",
+      decode_input_ph: "Paste Base64 / Hex / URL-encoded text / ciphertext…",
+      decode_output_empty: "Decoded output appears here",
+      about_tagline: "Open-source toolkit for CTF and traffic forensics",
+      about_p1: "Fnet is an open-source toolkit for CTF and traffic forensics. It brings protocol parsing, credential extraction, file recovery, steganography/covert-channel detection and decryption into one local WebUI and matching CLI. Inputs can be pcap / pcapng captures or <code>.log</code> / <code>.txt</code> / <code>.jsonl</code> / <code>.csv</code> text logs; captures are parsed with tshark and logs by the built-in parser. Fnet is written in Rust and needs no third-party runtime dependencies.",
+      about_p2: "All analysis runs locally. No files are uploaded and no code from captures or logs is executed.",
+      about_what: "What it does", about_license: "Open source & license",
+      about_runtime: "Runtime information", about_tools: "External tools",
+      about_li1: "HTTP / DNS / ICMP / TCP / UDP traffic and conversation overview",
+      about_li2: "Deep parsing for Redis / MongoDB / PostgreSQL / LDAP / SMB2 / WebSocket / HTTP2",
+      about_li3: "Credential and hash extraction (NTLM / Kerberos / Basic / plaintext)",
+      about_li4: "File recovery plus Webshell / Shiro / TLS / RDP decryption",
+      about_li5: "Port scanning and host profiling, steganography and covert channels",
+      about_li6: "Log timelines, entity failure rates, anomaly spikes and cross-source correlation",
+      about_license_p1: "Released under the Apache-2.0 license. You may modify and redistribute it freely; please keep attribution and the license text.",
+      about_docs_online: "Online tutorial and feature overview",
+      about_docs: "Documentation (CLI / features / WebUI)",
+      about_note: "Note: Fnet is intended for lawful education, competitions and authorized testing only. Never execute malicious code from unknown captures or logs.",
+      about_runtime_version: "Version", about_runtime_features: "Features",
+      about_runtime_user: "User directory", about_runtime_logs: "Log directory",
+      about_runtime_cache: "Cache directory", about_runtime_wordlist: "Built-in wordlist",
+      about_tools_available: "Available", about_tools_missing: "Not installed",
+      packet_title: "Packet", packet_clip: "Export pcap slice",
+      packet_wireshark: "Open in Wireshark",
+      packet_col_frame: "Frame", packet_col_time: "Time", packet_col_protocol: "Protocol",
+      packet_col_summary: "Summary", packet_col_length: "Length",
+      packet_no_neighbors: "No context frames", packet_no_detail: "(no detailed decode output)",
+      live_title: "Live capture", live_interface: "Interface",
+      live_filter: "Capture filter (BPF, optional)", live_name: "File name tag (optional)",
+      live_analyze: "Analyze after stopping", live_start: "Start", live_stop: "Stop",
+      live_not_started: "Not started",
+      modal_cancel: "Cancel", modal_ok: "OK", close: "Close",
+      shortcuts_title: "Keyboard shortcuts",
+      shortcuts_body: "Ctrl / Cmd + K\tFocus feature search\n/\tFocus feature search\nCtrl / Cmd + Enter\tStart analysis\n?\tShow shortcuts\nEsc\tClose dialogs / menus / sidebar\nTimeline: scroll to zoom, drag to select, double-click to reset",
+      ws_type: "Decryption type", ws_off: "Disable Webshell decryption", ws_auto: "Auto-detect type and key",
+      ws_godzilla: "Godzilla", ws_behinder: "Behinder",
+      ws_antsword: "AntSword", ws_caidao: "Caidao", ws_tianxie: "Tianxie",
+      ws_password: "Connection password / key", ws_filter: "Display filter",
+      ws_run: "Run Webshell decryption",
+      shiro_mode_label: "Detection mode", shiro_auto: "Auto-detect type and key",
+      shiro_diy: "Manual type and key", shiro_cookie: "Cookie keyword",
+      shiro_key_label: "Key (Base64)", shiro_enctype_label: "Encryption",
+      winrm_auth_label: "Authentication", winrm_hash: "Use NTLM HASH",
+      winrm_password_opt: "Use password", winrm_ntlm_label: "NTLM HASH",
+      sql_regex_label: "SQL regex", sql_success_label: "Response contains",
+      sql_compare_label: "Success condition", sql_contains: "Contains",
+      sql_not_contains: "Does not contain",
+      sql_time_label: "Time-based threshold (s)", sql_char_label: "Query value is a character",
+      sql_reverse_label: "Reverse index", sql_post_only_label: "POST requests only",
+      sql_log_label: "Blind SQL log path",
+      log_extra_label: "Extra log paths (comma separated)",
+      log_window_label: "Correlation window (s)",
+      log_gap_label: "Activity cluster gap (s)", log_risk_label: "Command risk threshold (1–100)",
+      keywords_label: "Custom keywords (semicolon separated)", wordlist_label: "Wordlist path",
+      auto_regex_label: "Auto-detect regex", post_only_label: "POST requests only",
+      decode_aux_label: "Encoding assist scan",
     },
   };
 
@@ -328,17 +597,87 @@
       const value = t(node.dataset.i18n);
       if (value) node.textContent = value;
     });
+    $$("[data-i18n-html]").forEach((node) => {
+      const value = t(node.dataset.i18nHtml);
+      if (value) node.innerHTML = value;
+    });
     $$("[data-i18n-placeholder]").forEach((node) => {
       const value = t(node.dataset.i18nPlaceholder);
       if (value) node.placeholder = value;
     });
+    $$("[data-i18n-title]").forEach((node) => {
+      const value = t(node.dataset.i18nTitle);
+      if (value) node.title = value;
+    });
+    $$("[data-i18n-aria-label]").forEach((node) => {
+      const value = t(node.dataset.i18nAriaLabel);
+      if (value) node.setAttribute("aria-label", value);
+    });
     const selector = $("#lang-select");
     if (selector) selector.value = state.language;
-    if (state.meta) renderFeatures();
+    if (state.meta) {
+      renderFeatures();
+      refreshLanguageDependentUI();
+    }
     if (persist) {
       saveConfig("config", { language: state.language }).catch(() => {});
       localStorage.setItem("fnet.lang", state.language);
     }
+  }
+
+  function refreshLanguageDependentUI() {
+    updateTsharkBadge();
+    renderFindingsKindOptions();
+    renderRecentFeatures();
+    refreshSelected();
+    renderHistory();
+    renderBatch();
+    if (state.findingsJob || state.jobId || !state.findings.length) renderFindings();
+    if (state.jobId) renderArtifacts({ id: state.jobId }, state.artifacts);
+    else renderArtifacts(null, []);
+    renderTools((state.meta && state.meta.tools) || {});
+    renderRuntime();
+    if (!state.pcap) {
+      setText("#file-name", t("file_name_empty"));
+      setText("#file-meta", t("file_meta_empty"));
+    }
+    const cancel = $("#modal-cancel");
+    if (cancel) cancel.textContent = t("modal_cancel");
+    const ok = $("#modal-ok");
+    if (ok && !ok.dataset.customLabel) ok.textContent = t("modal_ok");
+    const log = $("#log");
+    if (log && !log.querySelector(".log-line")) {
+      log.innerHTML = `<div class="log-empty">${esc(t("log_empty"))}</div>`;
+    }
+    const decodeOut = $("#decode-output");
+    if (decodeOut && decodeOut.classList.contains("muted")) {
+      decodeOut.textContent = t("decode_output_empty");
+    }
+    refreshJobStateBadge();
+    if (state.viz.timeline || state.viz.topology) {
+      renderViz();
+      const talkersTitle = document.querySelector("#viz-talkers")
+        ?.closest(".viz-card")?.querySelector("h4");
+      if (talkersTitle) {
+        talkersTitle.textContent = state.viz.log
+          ? t("viz_talkers_log") : t("viz_talkers");
+      }
+    }
+    updateStatusBar();
+  }
+
+  function refreshJobStateBadge() {
+    const badge = $("#job-state");
+    if (!badge) return;
+    const status = state.jobStatus || "idle";
+    if (status === "idle") {
+      badge.textContent = t("status_idle");
+      badge.className = "badge muted";
+      return;
+    }
+    const base = statusLabel(status);
+    badge.textContent = status === "running" && state.jobCurrent
+      ? `${base} · ${state.jobCurrent}` : base;
   }
 
   /* ------------------------------------------------------------ helpers */
@@ -367,8 +706,13 @@
 
   function toast(message, kind = "info", timeout = 4200) {
     const node = $("#toast");
-    node.textContent = message;
+    const iconName = kind === "error" ? "alert"
+      : kind === "good" ? "check" : kind === "warn" ? "warn" : "info";
+    node.innerHTML = `<span class="toast-icon" aria-hidden="true">${icon(iconName)}</span>`
+      + '<span class="toast-msg"></span>';
+    $(".toast-msg", node).textContent = message;
     node.className = `toast ${kind}`;
+    node.setAttribute("role", kind === "error" ? "alert" : "status");
     clearTimeout(node._timer);
     node._timer = setTimeout(() => node.classList.add("hidden"), timeout);
   }
@@ -404,6 +748,41 @@
     rdp: '<rect x="3.5" y="5" width="17" height="11" rx="2"/><path d="M8 20h8M12 16v4"/>',
   };
 
+  // Shared 24px line icons for dynamically rendered buttons and states.
+  const UI_ICONS = {
+    refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>',
+    copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
+    download: '<path d="M12 4v11m0 0 4-4m-4 4-4-4"/><path d="M5 19h14"/>',
+    chevronLeft: '<path d="m14 6-6 6 6 6"/>',
+    chevronRight: '<path d="m10 6 6 6-6 6"/>',
+    chevronsLeft: '<path d="m11 6-6 6 6 6M18 6l-6 6 6 6"/>',
+    chevronsRight: '<path d="m6 6 6 6-6 6M13 6l6 6-6 6"/>',
+    file: '<path d="M6 3.5h7l4.5 4.5V20a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1z"/><path d="M13 3.5V8h4.5"/>',
+    check: '<path d="m5 12.5 4.5 4.5L19 7"/>',
+    alert: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5M12 16h.01"/>',
+    warn: '<path d="M12 4 21 19H3z"/><path d="M12 9v4M12 16.5h.01"/>',
+    info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 7.5h.01"/>',
+    inbox: '<path d="M4 13.5 6.5 5h11L20 13.5V19H4z"/><path d="M4 13.5h4l1.5 2.5h5l1.5-2.5h4"/>',
+    search: '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>',
+    history: '<circle cx="12" cy="12" r="8"/><path d="M12 8v5l3 2"/>',
+    folder: '<path d="M3.5 7A1.5 1.5 0 0 1 5 5.5h4l2 2h8A1.5 1.5 0 0 1 20.5 9v8A1.5 1.5 0 0 1 19 18.5H5A1.5 1.5 0 0 1 3.5 17z"/>',
+  };
+
+  function icon(name, cls = "") {
+    const body = UI_ICONS[name] || UI_ICONS.info;
+    return `<svg${cls ? ` class="${cls}"` : ""} viewBox="0 0 24 24" fill="none" `
+      + `stroke="currentColor" stroke-width="1.8" stroke-linecap="round" `
+      + `stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+  }
+
+  function emptyState(title, hint, iconName = "inbox") {
+    return `<div class="empty-state">
+      <span class="empty-icon" aria-hidden="true">${icon(iconName)}</span>
+      <div class="empty-title">${esc(title)}</div>
+      ${hint ? `<div class="empty-hint">${esc(hint)}</div>` : ""}
+    </div>`;
+  }
+
   function nowTime() {
     return new Date().toLocaleTimeString("zh-CN", { hour12: false });
   }
@@ -419,14 +798,16 @@
     bindEvents();
     restoreLocalSettings();
     restoreFindingsColumns();
-    applyTheme(state.meta.theme || "dark");
+    applyTheme(state.meta.theme || localStorage.getItem("fnet.theme") || "dark");
     applyInitial(state.meta.initial);
     refreshSelected();
     setText("#version", state.meta.version);
     setText("#about-version", state.meta.version);
+    setText("#status-version", state.meta.version);
     setText("#user-dir", state.meta.paths.user);
     renderTools(state.meta.tools);
     renderRuntime();
+    updateStatusBar();
     loadHistory().catch(() => {});
     if (!state.meta.tools.tshark?.available && state.inputKind !== "log") {
       toast("未找到 tshark，依赖 tshark 的分析功能不可用。\nDebian/Ubuntu: sudo apt install tshark",
@@ -447,22 +828,17 @@
     select.value = meta.theme || "dark";
 
     // Structured finding kinds for the result table filter.
-    const kinds = (meta.findings && meta.findings.kinds) || [];
     state.findingsKinds = Object.fromEntries(
-      kinds.map((kind) => [kind.key, kind.name]));
-    const kindSelect = $("#findings-kind");
-    kindSelect.innerHTML = '<option value="all">全部类别</option>' +
-      kinds.map((kind) =>
-        `<option value="${esc(kind.key)}">${esc(kind.name)}</option>`).join("");
+      ((meta.findings && meta.findings.kinds) || [])
+        .map((kind) => [kind.key, kind.name]));
+    renderFindingsKindOptions();
 
     // Feature list grouped by category.
     state.features = meta.features || [];
     renderFeatures();
-    setText("#feature-total", `${meta.features.length} 个功能`);
 
     // Config derived defaults.
     const cfg = (meta.config && meta.config.config) || {};
-    const paths = (meta.config && meta.config.paths) || {};
     setVal("wordlist", cfg.passwddir || meta.paths.wordlist);
     setVal("sql_success", cfg.sql_success || "");
     setVal("sql_time_threshold", cfg.sql_time_threshold || "1.0");
@@ -470,11 +846,52 @@
     setVal("shiro_key", cfg.shiro_key || "");
     setVal("winrm_port", cfg.winrm_port || "5985");
 
+    updateTsharkBadge();
+  }
+
+  function renderFindingsKindOptions() {
+    const select = $("#findings-kind");
+    if (!select) return;
+    const current = select.value || "all";
+    const kinds = ((state.meta && state.meta.findings && state.meta.findings.kinds) || []);
+    select.innerHTML = `<option value="all">${esc(t("all_kinds"))}</option>` +
+      kinds.map((kind) =>
+        `<option value="${esc(kind.key)}">${esc(kind.name)}</option>`).join("");
+    select.value = current;
+  }
+
+  function updateTsharkBadge() {
     const badge = $("#tshark-badge");
-    const tool = meta.tools.tshark;
-    badge.textContent = tool && tool.available ? "tshark 就绪" : "tshark 缺失";
-    badge.className = `badge ${tool && tool.available ? "ok" : "bad"}`;
-    badge.title = tool && tool.path ? tool.path : "未找到 tshark";
+    if (!badge || !state.meta) return;
+    const tool = (state.meta.tools || {}).tshark;
+    const ok = !!(tool && tool.available);
+    badge.textContent = ok ? t("tshark_ready") : t("tshark_missing");
+    badge.className = `badge ${ok ? "ok" : "bad"}`;
+    badge.title = tool && tool.path ? tool.path : t("tshark_missing");
+  }
+
+  function updateStatusBar() {
+    const status = state.jobStatus || "idle";
+    const dot = $("#status-dot");
+    if (dot) dot.className = `status-dot ${status}`;
+    const track = $("#progress-bar");
+    if (track && track.parentElement) {
+      track.parentElement.classList.toggle("running", status === "running");
+    }
+    const job = $("#status-job");
+    if (job) {
+      const label = status === "idle" ? t("status_idle") : statusLabel(status);
+      const current = status === "running" && state.jobCurrent
+        ? ` · ${state.jobCurrent}` : "";
+      job.textContent = state.jobId && status !== "idle"
+        ? `${label}${current} · ${String(state.jobId).slice(0, 8)}`
+        : label;
+    }
+    const selected = $("#status-selected");
+    if (selected) {
+      selected.textContent = t("status_selected")
+        .replace("{count}", String(selectedFeatures().length));
+    }
   }
 
   function renderFeatures() {
@@ -583,10 +1000,11 @@
       openssl: "openssl",
     };
     box.innerHTML = Object.entries(tools).map(([key, info]) => `
-      <div class="tool-item" title="${esc(info.path || "未找到")}">
+      <div class="tool-item" title="${esc(info.path || t("about_tools_missing"))}">
         <span class="dot ${info.available ? "ok" : ""}"></span>
         <span>${esc(names[key] || key)}</span>
-        <span class="muted small">${info.available ? "可用" : "未安装"}</span>
+        <span class="muted small">${info.available
+          ? esc(t("about_tools_available")) : esc(t("about_tools_missing"))}</span>
       </div>`).join("");
   }
 
@@ -596,26 +1014,77 @@
     const p = state.meta.paths;
     const features = (state.meta.features || []).length;
     const categories = (state.meta.categories || []).length;
+    const separator = state.language === "en" ? " · " : " 项 · ";
+    const suffix = state.language === "en" ? " categories" : " 类";
     box.innerHTML = `
-      <dt>版本</dt><dd>${esc(state.meta.version)}</dd>
-      <dt>功能</dt><dd>${features} 项 · ${categories} 类</dd>
-      <dt>用户目录</dt><dd>${esc(p.user)}</dd>
-      <dt>日志目录</dt><dd>${esc(p.logs)}</dd>
-      <dt>缓存目录</dt><dd>${esc(p.cache)}</dd>
-      <dt>内置字典</dt><dd>${esc(p.wordlist)}</dd>`;
+      <dt>${esc(t("about_runtime_version"))}</dt><dd>${esc(state.meta.version)}</dd>
+      <dt>${esc(t("about_runtime_features"))}</dt><dd>${features}${esc(separator)}${categories}${esc(suffix)}</dd>
+      <dt>${esc(t("about_runtime_user"))}</dt><dd>${esc(p.user)}</dd>
+      <dt>${esc(t("about_runtime_logs"))}</dt><dd>${esc(p.logs)}</dd>
+      <dt>${esc(t("about_runtime_cache"))}</dt><dd>${esc(p.cache)}</dd>
+      <dt>${esc(t("about_runtime_wordlist"))}</dt><dd>${esc(p.wordlist)}</dd>`;
   }
 
   /* -------------------------------------------------------------- theme */
+  // Curated modern palettes keyed by the backend theme keys.  Unknown keys
+  // fall back to the colours returned by /api/meta.
+  const THEME_PALETTES = {
+    dark: {
+      bg: "#0b0d12", panel: "#11141c", panel2: "#171b25",
+      text: "#e8ebf2", muted: "#8e97ab", border: "#242a38",
+      accent: "#ff8a5c", accent2: "#4ade80", danger: "#ff6b6b",
+      warn: "#fbbf24", input: "#0c0f15", log: "#080a0e",
+      "on-accent": "#1c0d07",
+    },
+    light: {
+      bg: "#f4f6fa", panel: "#ffffff", panel2: "#edf1f7",
+      text: "#0f172a", muted: "#5b6779", border: "#d8e0ec",
+      accent: "#c2410c", accent2: "#15803d", danger: "#dc2626",
+      warn: "#b45309", input: "#ffffff", log: "#f8fafc",
+      "on-accent": "#ffffff",
+    },
+    pink0: {
+      bg: "#fdf5f7", panel: "#ffffff", panel2: "#fbe9ee",
+      text: "#2a1820", muted: "#7d6470", border: "#eed3dc",
+      accent: "#be123c", accent2: "#15803d", danger: "#be123c",
+      warn: "#a16207", input: "#ffffff", log: "#fdf9fa",
+      "on-accent": "#ffffff",
+    },
+    pink1: {
+      bg: "#140f14", panel: "#1c151c", panel2: "#261c26",
+      text: "#f3e8f0", muted: "#b39caf", border: "#3e2c3e",
+      accent: "#f472b6", accent2: "#6ee7b7", danger: "#fb7185",
+      warn: "#fbbf24", input: "#110c11", log: "#0d090d",
+      "on-accent": "#2a0a1a",
+    },
+    pink2blue: {
+      bg: "#100e1a", panel: "#181525", panel2: "#211d33",
+      text: "#ece9fb", muted: "#a8a0c9", border: "#342d52",
+      accent: "#a78bfa", accent2: "#5eead4", danger: "#fb7185",
+      warn: "#fbbf24", input: "#0d0b15", log: "#0a0811",
+      "on-accent": "#150f2a",
+    },
+  };
+  const LIGHT_THEME_KEYS = new Set(["light", "pink0"]);
+
   function applyTheme(key, persist = false) {
-    const theme = (state.meta.themes || []).find((t) => t.key === key)
-      || (state.meta.themes || [])[0];
+    const themes = state.meta.themes || [];
+    const theme = themes.find((item) => item.key === key) || themes[0];
     if (!theme) return;
-    Object.entries(theme.colors || {}).forEach(([name, value]) => {
+    const palette = THEME_PALETTES[theme.key] || theme.colors || {};
+    Object.entries(palette).forEach(([name, value]) => {
       document.documentElement.style.setProperty(`--${name}`, value);
     });
     document.documentElement.dataset.theme = theme.key;
-    $("#theme-select").value = theme.key;
+    document.documentElement.dataset.mode =
+      LIGHT_THEME_KEYS.has(theme.key) ? "light" : "dark";
+    const themeColor = document.querySelector('meta[name="theme-color"]');
+    if (themeColor) themeColor.setAttribute("content", palette.bg || "#0b0d12");
+    const select = $("#theme-select");
+    if (select) select.value = theme.key;
     if (persist) {
+      document.documentElement.classList.add("theme-anim");
+      setTimeout(() => document.documentElement.classList.remove("theme-anim"), 320);
       saveConfig("config", { theme: theme.key }).catch(() => {});
       localStorage.setItem("fnet.theme", theme.key);
     }
@@ -693,7 +1162,7 @@
       log.appendChild(line);
     });
     if (!visible.length) {
-      log.innerHTML = '<div class="log-empty">暂无日志。选择一个输入文件和功能后点击“开始分析”。</div>';
+      log.innerHTML = `<div class="log-empty">${esc(t("log_empty"))}</div>`;
     }
     if (checked("auto-scroll")) log.scrollTop = log.scrollHeight;
   }
@@ -758,13 +1227,23 @@
 
   function refreshSelected() {
     const count = selectedFeatures().length;
-    setText("#selected-count", `${count} / ${state.featureCount} 项`);
-    $("#start-btn").disabled = !state.pcap || count === 0;
-    $("#toggle-all").textContent = count === state.featureCount ? "全不选" : "全选";
+    const english = state.language === "en";
+    setText("#selected-count", `${count} / ${state.featureCount} ${english ? "selected" : "项"}`);
+    const start = $("#start-btn");
+    if (start) start.disabled = !state.pcap || count === 0;
+    const toggle = $("#toggle-all");
+    if (toggle) {
+      toggle.textContent = count > 0 && count === state.featureCount
+        ? t("select_none") : t("select_all");
+    }
     $$("#features .feature-item").forEach((item) => {
       const box = item.querySelector("input[type=checkbox]");
       item.classList.toggle("checked", !!(box && box.checked));
     });
+    const status = $("#status-selected");
+    if (status) {
+      status.textContent = t("status_selected").replace("{count}", String(count));
+    }
   }
 
   /* --------------------------------------------------- feature finder */
@@ -783,7 +1262,11 @@
       if (query && groupVisible) group.open = true;
       visible += groupVisible;
     });
-    $("#feature-empty").classList.toggle("hidden", !query || visible > 0);
+    const empty = $("#feature-empty");
+    if (empty) {
+      empty.textContent = t("feature_empty");
+      empty.classList.toggle("hidden", !query || visible > 0);
+    }
     setText("#feature-total", query
       ? `${visible} / ${state.featureCount} ${english ? "matched" : "匹配"}`
       : `${state.featureCount} ${english ? "features" : "个功能"}`);
@@ -821,9 +1304,10 @@
     box.innerHTML = "";
     box.classList.toggle("hidden", !items.length);
     if (!items.length) return;
+    const english = state.language === "en";
     const title = document.createElement("span");
     title.className = "recent-label";
-    title.textContent = "最近使用";
+    title.textContent = t("recent_label");
     box.appendChild(title);
     items.forEach((feature) => {
       const input = $$("#features input[type=checkbox]")
@@ -831,8 +1315,10 @@
       const chip = document.createElement("button");
       chip.type = "button";
       chip.className = `recent-chip${input && input.checked ? " active" : ""}`;
-      chip.textContent = feature.title;
-      chip.title = feature.description || feature.handler;
+      chip.textContent = english && feature.title_en
+        ? feature.title_en : feature.title;
+      chip.title = (english && feature.description_en
+        ? feature.description_en : feature.description) || feature.handler;
       chip.addEventListener("click", () => {
         const box2 = $$("#features input[type=checkbox]")
           .find((el) => el.value === feature.checkbox);
@@ -904,30 +1390,31 @@
     const box = $("#history");
     if (!box) return;
     if (!state.history.length) {
-      box.innerHTML = '<div class="muted">还没有历史任务。完成一次分析后会自动记录。</div>';
+      box.innerHTML = emptyState(t("history_empty_title"), t("history_empty_hint"), "history");
       return;
     }
+    const english = state.language === "en";
     box.innerHTML = "";
     state.history.forEach((job) => {
       const row = document.createElement("div");
       row.className = "history-item";
       const status = job.status || "";
-      const titles = (job.feature_titles || []).join("、");
+      const titles = (job.feature_titles || []).join(english ? ", " : "、");
       const when = job.finished || job.started || job.created || "";
       row.innerHTML = `
         <div class="history-main">
           <div class="history-title">
             <span class="badge ${status === "done" ? "ok" : status === "running" ? "running" : status === "error" ? "bad" : ""}">${esc(statusLabel(status))}</span>
-            <strong>${esc(job.pcap_name || job.pcap || "未知文件")}</strong>
+            <strong>${esc(job.pcap_name || job.pcap || (english ? "Unknown file" : "未知文件"))}</strong>
           </div>
-          <div class="muted small">${esc(when)} · ${(job.features || []).length} 个功能 · 任务 ${esc(String(job.id).slice(0, 8))}</div>
+          <div class="muted small">${esc(when)} · ${(job.features || []).length} ${english ? "features" : "个功能"} · ${english ? "job" : "任务"} ${esc(String(job.id).slice(0, 8))}</div>
           <div class="muted small history-features">${esc(titles)}</div>
         </div>
         <div class="history-actions">
-          <a class="ghost small" href="${esc(reportUrl(job.id))}" download title="下载 HTML 报告">HTML</a>
-          <button class="ghost small" data-history="view" data-id="${esc(job.id)}">查看报告</button>
-          <button class="ghost small" data-history="rerun" data-id="${esc(job.id)}">重跑</button>
-          <button class="ghost small danger-text" data-history="delete" data-id="${esc(job.id)}">删除</button>
+          <a class="ghost small" href="${esc(reportUrl(job.id))}" download title="${english ? "Download HTML report" : "下载 HTML 报告"}">HTML</a>
+          <button class="ghost small" type="button" data-history="view" data-id="${esc(job.id)}">${esc(t("history_view"))}</button>
+          <button class="ghost small" type="button" data-history="rerun" data-id="${esc(job.id)}">${esc(t("history_rerun"))}</button>
+          <button class="ghost small danger-text" type="button" data-history="delete" data-id="${esc(job.id)}">${esc(t("history_delete"))}</button>
         </div>`;
       box.appendChild(row);
     });
@@ -950,10 +1437,10 @@
         (found.derived ? " · 由日志推断" : "");
     } catch (error) {}
     await openModal({
-      title: `任务报告 · ${String(jobId).slice(0, 8)}`,
+      title: `${t("history_report_title")} · ${String(jobId).slice(0, 8)}`,
       text: `参数: ${params}\n结构化结果: ${findingsLine}\n产出: ${files}\n\n${report}` +
         (data.report_truncated ? "\n\n… 报告过长，已截断。" : ""),
-      hideCancel: true, okText: "关闭",
+      hideCancel: true, okText: t("close"),
     });
   }
 
@@ -979,19 +1466,22 @@
     toast("历史任务已删除", "good");
     if (state.jobId === jobId) {
       state.jobId = null;
+      state.jobStatus = "idle";
+      state.jobCurrent = "";
       state.logs = [];
       state.artifacts = [];
-      $("#log").innerHTML = "";
-      $("#artifacts").innerHTML = "";
+      $("#log").innerHTML = `<div class="log-empty">${esc(t("log_empty"))}</div>`;
+      renderArtifacts(null, []);
       setText("#artifact-count", "0");
       resetFindings();
-      setText("#job-state", "空闲");
+      setText("#job-state", t("status_idle"));
       $("#job-state").className = "badge muted";
       setProgress(0);
       const zip = $("#download-zip");
       zip.classList.add("disabled");
       zip.removeAttribute("href");
       $("#start-btn").disabled = selectedFeatures().length === 0 || !state.pcap;
+      updateStatusBar();
     }
     await loadHistory();
   }
@@ -1051,10 +1541,10 @@
     state.pcap = path || "";
     state.fileName = name || (path ? path.split(/[\\/]/).pop() : "");
     applyInputKindDefaults(state.pcap);
-    setText("#file-name", state.fileName || "未选择输入文件");
+    setText("#file-name", state.fileName || t("file_name_empty"));
     setText("#file-meta", state.pcap
       ? `${state.pcap}${size ? ` · ${fmtSize(size)}` : ""}`
-      : "选择或上传一个抓包或日志文件开始");
+      : t("file_meta_empty"));
     setVal("pcap-path", state.pcap);
     refreshSelected();
   }
@@ -1227,19 +1717,30 @@
       acc[job.status] = (acc[job.status] || 0) + 1;
       return acc;
     }, {});
-    const paused = snapshot.paused ? " · 已暂停" : "";
+    const paused = snapshot.paused ? t("batch_paused_suffix") : "";
     const summary = jobs.length
-      ? `共 ${jobs.length} 个 · 运行 ${counted.running || 0} · 排队 ${counted.queued || 0} · 完成 ${counted.done || 0} · 失败 ${counted.error || 0} · 并发 ${snapshot.concurrency || val("batch-concurrency") || 1}${paused}`
+      ? t("batch_summary")
+        .replace("{total}", String(jobs.length))
+        .replace("{running}", String(counted.running || 0))
+        .replace("{queued}", String(counted.queued || 0))
+        .replace("{done}", String(counted.done || 0))
+        .replace("{error}", String(counted.error || 0))
+        .replace("{concurrency}", String(snapshot.concurrency
+          || val("batch-concurrency") || 1)) + paused
       : "";
     setText("#batch-summary", summary);
     const pause = $("#batch-pause");
-    if (pause) pause.textContent = snapshot.paused ? "继续队列" : "暂停队列";
+    if (pause) {
+      pause.textContent = snapshot.paused
+        ? t("batch_resume_queue") : t("batch_pause_queue");
+    }
     const merge = $("#batch-merge");
     if (merge) merge.disabled = !jobs.some((job) => job.status === "done");
     if (!jobs.length) {
-      box.innerHTML = '<div class="muted">还没有批量任务。一次选择多个文件后会自动开始排队。</div>';
+      box.innerHTML = emptyState(t("batch_empty_title"), t("batch_empty_hint"), "folder");
       return;
     }
+    const english = state.language === "en";
     const rows = orderedBatchJobs(jobs).map((job) => {
       const done = TERMINAL.has(job.status);
       const pct = Math.max(0, Math.min(100, Number(job.progress) || 0));
@@ -1247,19 +1748,19 @@
         : job.status === "error" ? "bad"
           : job.status === "running" ? "running" : "";
       const report = done && job.status === "done"
-        ? `<a class="ghost small" href="${esc(reportUrl(job.id))}" download>报告</a>`
+        ? `<a class="ghost small" href="${esc(reportUrl(job.id))}" download>${esc(t("batch_report"))}</a>`
         : "";
       const cancel = done ? ""
-        : `<button class="ghost small danger-text" data-batch="cancel" data-id="${esc(job.id)}">取消</button>`;
+        : `<button class="ghost small danger-text" type="button" data-batch="cancel" data-id="${esc(job.id)}">${esc(t("batch_cancel"))}</button>`;
       const draggable = job.status === "queued";
       const grip = draggable
-        ? '<span class="batch-grip" title="拖拽调整排队顺序">⋮⋮</span>' : "";
+        ? `<span class="batch-grip" title="${english ? "Drag to reorder" : "拖拽调整排队顺序"}">⋮⋮</span>` : "";
       return `
         <tr data-id="${esc(job.id)}" draggable="${draggable ? "true" : "false"}"
           class="${draggable ? "batch-queued" : ""}">
           <td class="batch-grip-cell">${grip}</td>
           <td><span class="badge ${badge}">${esc(statusLabel(job.status))}</span></td>
-          <td class="batch-name">${esc(job.pcap_name || job.pcap || "未知文件")}</td>
+          <td class="batch-name">${esc(job.pcap_name || job.pcap || (english ? "Unknown file" : "未知文件"))}</td>
           <td>
             <div class="batch-progress">
               <div class="batch-bar"><div style="width:${pct}%"></div></div>
@@ -1268,7 +1769,7 @@
           </td>
           <td>
             <div class="batch-actions">
-              <button class="ghost small" data-batch="view" data-id="${esc(job.id)}">日志</button>
+              <button class="ghost small" type="button" data-batch="view" data-id="${esc(job.id)}">${esc(t("batch_log"))}</button>
               ${report}${cancel}
             </div>
           </td>
@@ -1276,7 +1777,7 @@
     }).join("");
     box.innerHTML = `
       <table class="batch-table">
-        <thead><tr><th></th><th>状态</th><th>文件</th><th>进度</th><th>操作</th></tr></thead>
+        <thead><tr><th></th><th>${esc(t("batch_col_status"))}</th><th>${esc(t("batch_col_file"))}</th><th>${esc(t("batch_col_progress"))}</th><th>${esc(t("batch_col_actions"))}</th></tr></thead>
         <tbody>${rows}</tbody>
       </table>`;
   }
@@ -1397,21 +1898,25 @@
     if (!box) return;
     if (!items || !items.length) {
       box.classList.add("muted");
-      box.textContent = emptyText || "没有可用于图表的数据";
+      box.textContent = emptyText
+        || (state.language === "en" ? "No data for this chart" : "没有可用于图表的数据");
       return;
     }
     const value = (item) => Math.max(0, Number(item[metric]) || 0);
     const max = Math.max(...items.map(value), 1);
     box.classList.remove("muted");
     const clickable = selector === "#viz-protocols";
-    const unit = state.viz.log ? "条" : "帧";
+    const unit = state.viz.log
+      ? (state.language === "en" ? "items" : "条")
+      : (state.language === "en" ? "frames" : "帧");
     box.innerHTML = items.map((item) => {
       const width = Math.max(1, Math.round(value(item) / max * 100));
       const label = metric === "frames"
         ? `${item.frames} ${unit}` : fmtSize(item.bytes);
+      const drill = state.language === "en" ? "click to drill down" : "点击下钻";
       return `
         <div class="viz-bar-row${clickable ? " drillable" : ""}"
-          title="${esc(item.label)} · ${esc(label)}${clickable ? " · 点击下钻" : ""}"
+          title="${esc(item.label)} · ${esc(label)}${clickable ? ` · ${drill}` : ""}"
           ${clickable ? `data-protocol="${esc(item.label)}" role="button" tabindex="0"` : ""}>
           <span class="viz-bar-label">${esc(item.label)}</span>
           <span class="viz-bar-track"><span style="width:${width}%"></span></span>
@@ -1435,7 +1940,7 @@
     const all = (data && data.points) || [];
     if (!all.length) {
       box.classList.add("muted");
-      box.textContent = (data && data.text) || "没有时间线数据";
+      box.innerHTML = emptyState((data && data.text) || t("viz_no_timeline"), "", "history");
       state.viz.svg = "";
       return;
     }
@@ -1464,21 +1969,27 @@
     const span = data.duration || 0;
     const lowTime = points.length ? points[0].time - (data.start || 0) : 0;
     const highTime = points.length ? points[points.length - 1].time - (data.start || 0) : span;
+    const spanTotal = highTime - lowTime;
+    const stampLabel = (value) => (spanTotal > 0 && spanTotal < 1
+      ? `${(value * 1000).toFixed(0)}ms` : `${value.toFixed(1)}s`);
     const grid = [0, 0.25, 0.5, 0.75, 1].map((ratio) => {
       const x = left + plotW * ratio;
-      const stamp = lowTime + (highTime - lowTime) * ratio;
+      const stamp = lowTime + spanTotal * ratio;
       return `<line class="tl-grid" x1="${x}" y1="${top}" x2="${x}" y2="${top + plotH}"></line>
-        <text class="tl-label" x="${x}" y="${height - 10}" text-anchor="middle">${stamp.toFixed(1)}s</text>`;
+        <text class="tl-label" x="${x}" y="${height - 10}" text-anchor="middle">${stampLabel(stamp)}</text>`;
     }).join("");
+    const zoomHint = state.language === "en"
+      ? `showing ${points.length}/${all.length} buckets (scroll to zoom, drag to select, double-click to reset)`
+      : `当前显示 ${points.length}/${all.length} 个时间桶（滚轮缩放，拖拽框选，双击重置）`;
     const svg = `<svg id="viz-timeline-svg" viewBox="0 0 ${width} ${height}"
-      role="img" aria-label="流量时间线" xmlns="http://www.w3.org/2000/svg">
+      role="img" aria-label="${esc(t("viz_timeline"))}" xmlns="http://www.w3.org/2000/svg">
       <rect class="tl-bg" x="0" y="0" width="${width}" height="${height}"></rect>
       ${grid}
       <line class="tl-axis" x1="${left}" y1="${top + plotH}" x2="${left + plotW}" y2="${top + plotH}"></line>
       ${bars}
       <rect id="tl-select" class="tl-select hidden" x="0" y="${top}" width="0" height="${plotH}"></rect>
     </svg>
-    <div class="muted small">${esc(data.text || "")} · 当前显示 ${points.length}/${all.length} 个时间桶（滚轮缩放，拖拽框选，双击重置）</div>`;
+    <div class="muted small">${esc(data.text || "")} · ${esc(zoomHint)}</div>`;
     box.innerHTML = svg;
     state.viz.svg = box.querySelector("svg").outerHTML;
     bindTimeline(box.querySelector("svg"), data, all);
@@ -1564,7 +2075,7 @@
       await openModal({
         title: data.text || "时间线数据包",
         text: lines.join("\n") || "（无数据包）", hideCancel: true,
-        okText: "关闭",
+        okText: t("close"),
       });
     } catch (error) {
       toast(error.message, "error", 7000);
@@ -1587,7 +2098,7 @@
       await openModal({
         title: `${protocol} 协议下钻 · ${lines.length} 个数据包`,
         text: lines.join("\n") || "（无数据包）", hideCancel: true,
-        okText: "关闭",
+        okText: t("close"),
       });
     } catch (error) {
       toast(error.message, "error", 7000);
@@ -1602,7 +2113,7 @@
     const edges = (data && (data.links || data.edges)) || [];
     if (!nodes.length) {
       box.classList.add("muted");
-      box.textContent = (data && data.text) || "没有可用的会话拓扑";
+      box.innerHTML = emptyState((data && data.text) || t("viz_no_topology"), "", "inbox");
       return;
     }
     box.classList.remove("muted");
@@ -1637,10 +2148,15 @@
     const nodeSvg = nodes.map((node) => {
       const pos = positions[node.id];
       const label = node.label || (node.port ? `${node.ip}:${node.port}` : node.ip);
+      const nodeUnit = state.viz.log
+        ? (state.language === "en" ? "items" : "条")
+        : (state.language === "en" ? "frames" : "帧");
+      const nodeAria = state.language === "en"
+        ? `Filter findings by ${label}` : `按 ${label} 过滤结果`;
       return `<g class="topo-node" data-node="${esc(node.id)}" tabindex="0" role="button"
-        aria-label="按 ${esc(label)} 过滤结果">
+        aria-label="${esc(nodeAria)}">
         <circle cx="${pos.x.toFixed(1)}" cy="${pos.y.toFixed(1)}" r="${pos.radius.toFixed(1)}"
-          fill="${protoColor((node.protocols || [])[0])}"><title>${esc(label)} · ${node.count ?? node.frames ?? 0} ${state.viz.log ? "条" : "帧"} · ${fmtSize(node.bytes)} · ${esc((node.protocols || []).join(", "))}</title></circle>
+          fill="${protoColor((node.protocols || [])[0])}"><title>${esc(label)} · ${node.count ?? node.frames ?? 0} ${nodeUnit} · ${fmtSize(node.bytes)} · ${esc((node.protocols || []).join(", "))}</title></circle>
         <text x="${pos.x.toFixed(1)}" y="${(pos.y + pos.radius + 13).toFixed(1)}"
           text-anchor="middle">${esc(label.length > 24 ? label.slice(0, 23) + "…" : label)}</text>
       </g>`;
@@ -1649,7 +2165,7 @@
     const legend = protocols.map((name) =>
       `<span class="topo-legend-item"><span class="dot" style="background:${protoColor(name)}"></span>${esc(name)}</span>`).join("");
     box.innerHTML = `<svg id="viz-topology-svg" viewBox="0 0 ${width} ${height}"
-      role="img" aria-label="会话拓扑" xmlns="http://www.w3.org/2000/svg">
+      role="img" aria-label="${esc(t("viz_topology"))}" xmlns="http://www.w3.org/2000/svg">
       <rect class="tl-bg" x="0" y="0" width="${width}" height="${height}"></rect>
       ${edgeSvg}${nodeSvg}</svg>
       ${legend ? `<div class="topo-legend">${legend}</div>` : ""}
@@ -1688,58 +2204,72 @@
   async function loadViz() {
     if (!state.pcap) { toast("请先选择输入文件", "warn"); return; }
     const buckets = Number(val("viz-buckets")) || 60;
-    setText("#viz-summary", "正在统计…");
-    const calls = [
-      { sub: "timeline", buckets },
-      { sub: "hierarchy" },
-      { sub: "ip" },
-      { sub: "topology" },
-    ].map((body) => api("/api/action", {
-      method: "POST", body: { action: "stats", pcap: state.pcap, ...body },
-    }).catch((error) => ({ ok: false, text: error.message })));
-    const [timeline, hierarchy, talkers, topology] = await Promise.all(calls);
-    // Log inputs answer with kind:"log" and structured items; failed
-    // responses are kept so their reason text can be shown in the panel.
-    state.viz.log = [timeline, hierarchy, talkers, topology]
-      .some((data) => data && data.kind === "log");
-    state.viz.timeline = timeline;
-    state.viz.hierarchy = hierarchy.ok
-      ? ((hierarchy.items && hierarchy.items.length)
-        ? hierarchy.items : parseHierarchy(hierarchy.text)) : null;
-    state.viz.talkers = talkers.ok
-      ? ((talkers.items && talkers.items.length)
-        ? talkers.items.slice(0, 8) : parseConversations(talkers.text)) : null;
-    state.viz.topology = topology;
-    state.viz.zoom = null;
-    // Log jobs get the extra 实体统计 card (loaded in the background).
-    if (state.viz.log) loadEntityStats().catch(() => {});
-    // Prefer the job-scoped topology API when a task is attached; it keeps
-    // historical jobs replottable even after the pcap picker moves on.
-    state.viz.topologyApi = null;
-    const jobId = packetJob();
-    if (jobId) {
-      try {
-        const data = await api(`/api/topology?job=${encodeURIComponent(jobId)}`);
-        if (data.ok && (data.nodes || []).length) state.viz.topologyApi = data;
-      } catch (error) { /* fall back to the pcap-based stats above */ }
+    setText("#viz-summary", t("viz_loading"));
+    const grid = $("#tab-viz .viz-grid");
+    if (grid) grid.classList.add("loading");
+    try {
+      const calls = [
+        { sub: "timeline", buckets },
+        { sub: "hierarchy" },
+        { sub: "ip" },
+        { sub: "topology" },
+      ].map((body) => api("/api/action", {
+        method: "POST", body: { action: "stats", pcap: state.pcap, ...body },
+      }).catch((error) => ({ ok: false, text: error.message })));
+      const [timeline, hierarchy, talkers, topology] = await Promise.all(calls);
+      // Log inputs answer with kind:"log" and structured items; failed
+      // responses are kept so their reason text can be shown in the panel.
+      state.viz.log = [timeline, hierarchy, talkers, topology]
+        .some((data) => data && data.kind === "log");
+      state.viz.timeline = timeline;
+      state.viz.hierarchy = hierarchy.ok
+        ? ((hierarchy.items && hierarchy.items.length)
+          ? hierarchy.items : parseHierarchy(hierarchy.text)) : null;
+      state.viz.talkers = talkers.ok
+        ? ((talkers.items && talkers.items.length)
+          ? talkers.items.slice(0, 8) : parseConversations(talkers.text)) : null;
+      state.viz.topology = topology;
+      state.viz.zoom = null;
+      // Log jobs get the extra 实体统计 card (loaded in the background).
+      if (state.viz.log) loadEntityStats().catch(() => {});
+      // Prefer the job-scoped topology API when a task is attached; it keeps
+      // historical jobs replottable even after the pcap picker moves on.
+      state.viz.topologyApi = null;
+      const jobId = packetJob();
+      if (jobId) {
+        try {
+          const data = await api(`/api/topology?job=${encodeURIComponent(jobId)}`);
+          if (data.ok && (data.nodes || []).length) state.viz.topologyApi = data;
+        } catch (error) { /* fall back to the pcap-based stats above */ }
+      }
+      const talkersTitle = document.querySelector("#viz-talkers")
+        ?.closest(".viz-card")?.querySelector("h4");
+      if (talkersTitle) {
+        talkersTitle.textContent = state.viz.log
+          ? t("viz_talkers_log") : t("viz_talkers");
+      }
+      setText("#viz-summary", timeline.ok
+        ? (timeline.text || "") : (timeline.text || "统计失败"));
+      renderViz();
+    } finally {
+      if (grid) grid.classList.remove("loading");
     }
-    const talkersTitle = document.querySelector("#viz-talkers")
-      ?.closest(".viz-card")?.querySelector("h4");
-    if (talkersTitle) talkersTitle.textContent = state.viz.log ? "Top 实体" : "Top 会话";
-    setText("#viz-summary", timeline.ok
-      ? (timeline.text || "") : (timeline.text || "统计失败"));
-    renderViz();
   }
 
   function renderViz() {
     const metric = state.viz.log || val("viz-metric") === "frames"
       ? "frames" : "bytes";
+    const english = state.language === "en";
     renderTimeline();
     renderTopology();
     renderBars("#viz-protocols", state.viz.hierarchy, metric,
-      state.viz.log ? "日志任务：协议分层显示日志级别统计" : undefined);
+      state.viz.log
+        ? (english ? "Log job: hierarchy shows log level counts" : "日志任务：协议分层显示日志级别统计")
+        : undefined);
     renderBars("#viz-talkers", state.viz.talkers, metric,
-      state.viz.log ? "日志任务：Top 实体基于 client_id/user/IP 统计" : undefined);
+      state.viz.log
+        ? (english ? "Log job: top entities are counted by client_id/user/IP" : "日志任务：Top 实体基于 client_id/user/IP 统计")
+        : undefined);
     if (!state.viz.log) removeEntityCard();
   }
 
@@ -1756,13 +2286,13 @@
     card.className = "viz-card wide";
     card.id = "viz-entities-card";
     card.innerHTML = `
-      <h4>实体统计
+      <h4>${esc(t("viz_entity_title"))}
         <select id="viz-entity-dim" class="ghost small"
-          title="实体维度（来自当前日志的可用字段）"></select>
-        <button id="viz-entity-refresh" class="ghost small">刷新</button>
+          title="${esc(t("viz_entity_dim_title"))}"></select>
+        <button id="viz-entity-refresh" class="ghost small" type="button">${esc(t("viz_entity_refresh"))}</button>
       </h4>
-      <div id="viz-entity-bars" class="viz-bars muted">尚无数据</div>
-      <div id="viz-entity-table" class="entity-table-wrap muted">尚无数据</div>
+      <div id="viz-entity-bars" class="viz-bars muted">${esc(t("viz_no_data"))}</div>
+      <div id="viz-entity-table" class="entity-table-wrap muted">${esc(t("viz_no_data"))}</div>
       <div id="viz-entity-note" class="muted small"></div>`;
     grid.appendChild(card);
     $("#viz-entity-refresh").addEventListener("click", () => {
@@ -1942,11 +2472,13 @@
   function attachJob(job, label) {
     if (!job) return;
     state.jobId = job.id;
+    state.jobStatus = job.status || "running";
+    state.jobCurrent = "";
     state.cursor = 0;
     state.logs = [];
     state.artifacts = [];
-    $("#log").innerHTML = "";
-    $("#artifacts").innerHTML = "";
+    $("#log").innerHTML = `<div class="log-empty">${esc(t("log_empty"))}</div>`;
+    renderArtifacts(job, []);
     setText("#artifact-count", "0");
     resetFindings();
     const zip = $("#download-zip");
@@ -1960,6 +2492,7 @@
     setText("#job-state", label || t("status_running"));
     $("#job-state").className = "badge running";
     setProgress(0);
+    updateStatusBar();
     switchTab("log");
     pollJob(job.id);
   }
@@ -1967,9 +2500,12 @@
   function setPauseButton() {
     const button = $("#pause-btn");
     if (!button) return;
-    button.textContent = state.paused
+    const text = state.paused
       ? (state.language === "en" ? "Resume" : "继续")
       : t("pause");
+    const label = button.querySelector(".btn-label");
+    if (label) label.textContent = text;
+    else button.textContent = text;
     button.classList.toggle("primary", state.paused);
   }
 
@@ -1995,8 +2531,14 @@
 
   function setProgress(value) {
     const pct = Math.max(0, Math.min(100, Number(value) || 0));
-    $("#progress-bar").style.width = `${pct}%`;
+    const bar = $("#progress-bar");
+    if (bar) {
+      bar.style.width = `${pct}%`;
+      const track = bar.parentElement;
+      if (track) track.setAttribute("aria-valuenow", String(Math.round(pct)));
+    }
     setText("#progress-text", `${Math.round(pct)}%`);
+    setText("#status-progress", `${Math.round(pct)}%`);
   }
 
   async function pollJob(jobId) {
@@ -2046,6 +2588,8 @@
 
   function updateJob(job, artifacts) {
     setProgress(job.progress);
+    state.jobStatus = job.status || state.jobStatus;
+    state.jobCurrent = job.current || "";
     const base = statusLabel(job.status);
     setText("#job-state", job.status === "running"
       ? (job.current
@@ -2057,12 +2601,13 @@
       job.status === "done" ? "ok" : job.status === "running" ? "running" :
         job.status === "error" ? "bad" : ""}`;
     if (job.feature_titles) {
-      setText("#file-meta", `${job.pcap} · ${job.feature_titles.length} 个功能 · 任务 ${job.id.slice(0, 6)}`);
+      setText("#file-meta", `${job.pcap} · ${job.feature_titles.length} ${state.language === "en" ? "features" : "个功能"} · ${state.language === "en" ? "job" : "任务"} ${job.id.slice(0, 6)}`);
     }
     if (typeof job.findings_count === "number" && !state.findingsJob) {
       setText("#findings-count", String(job.findings_count));
     }
     if (artifacts && artifacts.length) renderArtifacts(job, artifacts);
+    updateStatusBar();
   }
 
   async function cancelJob() {
@@ -2080,8 +2625,9 @@
     state.artifacts = artifacts || [];
     setText("#artifact-count", String(state.artifacts.length));
     const box = $("#artifacts");
+    if (!box) return;
     if (!state.artifacts.length) {
-      box.innerHTML = '<div class="muted">当前任务还没有产出文件。</div>';
+      box.innerHTML = emptyState(t("artifacts_empty_title"), t("artifacts_empty_hint"), "folder");
       return;
     }
     box.innerHTML = "";
@@ -2090,9 +2636,10 @@
       row.className = "artifact";
       const url = `/api/download?job=${encodeURIComponent(job.id)}&path=${
         encodeURIComponent(artifact.name)}&token=${encodeURIComponent(TOKEN)}`;
-      row.innerHTML = `<span class="name">${esc(artifact.name)}</span>
+      row.innerHTML = `<span class="artifact-icon" aria-hidden="true">${icon("file")}</span>
+        <span class="name">${esc(artifact.name)}</span>
         <span class="size">${fmtSize(artifact.size)}</span>
-        <a class="dl" href="${url}" download>下载</a>`;
+        <a class="dl" href="${url}" download>${icon("download")}${esc(t("artifact_download"))}</a>`;
       box.appendChild(row);
     });
     const zip = $("#download-zip");
@@ -2102,18 +2649,39 @@
 
   /* ------------------------------------------------------------ findings */
   const LEVEL_NAMES = {
-    debug: "调试", info: "信息", good: "成功", warn: "警告", error: "错误",
+    zh: { debug: "调试", info: "信息", good: "成功", warn: "警告", error: "错误" },
+    en: { debug: "Debug", info: "Info", good: "Success", warn: "Warning", error: "Error" },
   };
+
+  function levelName(level) {
+    const dict = LEVEL_NAMES[state.language] || LEVEL_NAMES.zh;
+    return dict[level] || LEVEL_NAMES.zh[level] || level || "";
+  }
+
+  function knownLevel(level) {
+    return (LEVEL_NAMES.zh[level] || LEVEL_NAMES.en[level]) ? level : "info";
+  }
+
   // 默认排序：时间倒序（capture 优先于 wall-clock time），相同时间按 seq 倒序。
   const FINDINGS_DEFAULT_SORT = { key: "time", dir: -1 };
   const FINDING_COLUMNS = [
-    ["kind", "类别"], ["level", "级别"], ["frame", "帧"], ["time", "时间"],
-    ["feature", "功能"], ["summary", "摘要"], ["detail", "详情"],
+    ["kind", "col_kind"], ["level", "col_level"], ["frame", "col_frame"],
+    ["time", "col_time"], ["feature", "col_feature"], ["summary", "col_summary"],
+    ["detail", "col_detail"],
   ];
+  const FINDING_COL_WIDTH = { kind: 132, level: 86, frame: 78, time: 106, feature: 150 };
+  const FINDING_ROW_HEIGHT = 42;
+  const FINDINGS_VIRTUAL_THRESHOLD = 120;
+
+  let findingsSortCache = { source: null, key: null, dir: null, items: null };
+  let findingsFilterCache = {
+    source: null, kind: null, level: null, query: null, items: null,
+  };
+  let findingsScrollRaf = null;
 
   function findingValue(item, key) {
     if (key === "kind") return state.findingsKinds[item.kind] || item.kind || "";
-    if (key === "level") return LEVEL_NAMES[item.level] || item.level || "";
+    if (key === "level") return levelName(item.level);
     return String(item[key] ?? "");
   }
 
@@ -2129,12 +2697,19 @@
     const query = val("findings-search").toLowerCase();
     if (!query) return true;
     return FINDING_COLUMNS.some(([key]) =>
-      findingValue(item, key).toLowerCase().includes(query));
+      findingValue(item, key).toLowerCase().includes(query))
+      || String(LEVEL_NAMES.zh[item.level] || "").toLowerCase().includes(query)
+      || String(LEVEL_NAMES.en[item.level] || "").toLowerCase().includes(query);
   }
 
   function sortedFindings() {
     const { key, dir } = state.findingsSort || FINDINGS_DEFAULT_SORT;
-    return [...state.findings].sort((left, right) => {
+    const cache = findingsSortCache;
+    if (cache.source === state.findings && cache.key === key
+        && cache.dir === dir && cache.items) {
+      return cache.items;
+    }
+    const items = [...state.findings].sort((left, right) => {
       if (key === "time") {
         // 时间列按显示时间字符串比较（%H:%M:%S / 抓包时间戳都可用字典序），
         // 相同时间回退到 seq，保持发现顺序稳定。
@@ -2150,6 +2725,22 @@
       const b = findingValue(right, key).toLowerCase();
       return (a < b ? -1 : a > b ? 1 : 0) * dir;
     });
+    findingsSortCache = { source: state.findings, key, dir, items };
+    return items;
+  }
+
+  function filteredFindings(sorted) {
+    const kind = val("findings-kind") || "all";
+    const level = val("findings-level") || "all";
+    const query = val("findings-search").toLowerCase();
+    const cache = findingsFilterCache;
+    if (cache.source === sorted && cache.kind === kind
+        && cache.level === level && cache.query === query && cache.items) {
+      return cache.items;
+    }
+    const items = sorted.filter(findingMatches);
+    findingsFilterCache = { source: sorted, kind, level, query, items };
+    return items;
   }
 
   function clip(text, limit = 140) {
@@ -2161,11 +2752,20 @@
     return FINDING_COLUMNS.filter(([key]) => !state.findingsHidden.has(key));
   }
 
+  function findingCellTitle(item, key) {
+    if (key === "frame") return item.frame ? `#${item.frame}` : "";
+    if (key === "time") return findingTime(item) || "-";
+    if (key === "level") return levelName(item.level);
+    if (key === "summary") return clip(item.summary, 400);
+    if (key === "detail") return clip(item.detail, 500);
+    return clip(findingValue(item, key), 160);
+  }
+
   function findingCell(item, key) {
     if (key === "frame") {
       const frame = Number(item.frame) || 0;
       return frame
-        ? `<button type="button" class="frame-link" data-frame="${frame}" title="查看数据包 ${frame}">${esc(frame)}</button>`
+        ? `<button type="button" class="frame-link" data-frame="${frame}" title="${esc(t("view_packet").replace("{frame}", String(frame)))}">${esc(frame)}</button>`
         : "";
     }
     if (key === "time") {
@@ -2173,8 +2773,8 @@
       return `<span class="mono">${esc(when || "-")}</span>`;
     }
     if (key === "level") {
-      const level = LEVEL_NAMES[item.level] ? item.level : "info";
-      return `<span class="finding-level ${level}">${esc(findingValue(item, "level"))}</span>`;
+      const level = knownLevel(item.level);
+      return `<span class="finding-level ${level}">${esc(levelName(level))}</span>`;
     }
     if (key === "summary") {
       return `<span class="finding-summary">${highlightFlags(esc(clip(item.summary, 180)))}</span>`;
@@ -2188,6 +2788,22 @@
     return esc(clip(findingValue(item, key), 80));
   }
 
+  function findingRowHtml(item, columns) {
+    const level = knownLevel(item.level);
+    const seq = String(item.seq);
+    const selected = state.findingsSelected.has(seq);
+    const cells = columns.map(([key]) => {
+      const classes = [];
+      if (key === "frame" || key === "time") classes.push("mono");
+      const title = findingCellTitle(item, key);
+      return `<td${classes.length ? ` class="${classes.join(" ")}"` : ""}${title ? ` title="${esc(title)}"` : ""}>${findingCell(item, key)}</td>`;
+    }).join("");
+    return `<tr data-seq="${esc(seq)}" tabindex="0" class="lvl-${level}${selected ? " selected" : ""}">
+      <td class="select-cell"><input type="checkbox" class="finding-select" data-seq="${esc(seq)}"
+        ${selected ? "checked" : ""} aria-label="${esc(t("select_finding").replace("{seq}", seq))}"></td>
+      ${cells}</tr>`;
+  }
+
   function pageSlice(items) {
     const size = Math.max(1, Number(state.findingsPageSize) || 100);
     const pages = Math.max(1, Math.ceil(items.length / size));
@@ -2199,35 +2815,96 @@
   function renderFindingsColumns() {
     const panel = $("#findings-columns");
     if (!panel) return;
-    panel.innerHTML = FINDING_COLUMNS.map(([key, label]) => `
+    panel.innerHTML = FINDING_COLUMNS.map(([key, labelKey]) => `
       <label class="inline"><input type="checkbox" data-column="${esc(key)}"
-        ${state.findingsHidden.has(key) ? "" : "checked"}> ${esc(label)}</label>`).join("");
+        ${state.findingsHidden.has(key) ? "" : "checked"}> ${esc(t(labelKey))}</label>`).join("");
   }
 
   function renderFindingsPager(page) {
     const box = $("#findings-pager");
     if (!box) return;
     if (!state.findingsVisible.length) { box.innerHTML = ""; return; }
+    const info = t("pager_info")
+      .replace("{page}", String(state.findingsPage))
+      .replace("{pages}", String(page.pages))
+      .replace("{count}", String(page.items.length));
     box.innerHTML = `
-      <button class="ghost small" data-page="1" ${page.pages <= 1 || state.findingsPage === 1 ? "disabled" : ""}>首页</button>
-      <button class="ghost small" data-page="${state.findingsPage - 1}" ${state.findingsPage <= 1 ? "disabled" : ""}>上一页</button>
-      <span class="muted small">第 ${state.findingsPage} / ${page.pages} 页 · 本页 ${page.items.length} 条</span>
-      <button class="ghost small" data-page="${state.findingsPage + 1}" ${state.findingsPage >= page.pages ? "disabled" : ""}>下一页</button>
-      <button class="ghost small" data-page="${page.pages}" ${state.findingsPage >= page.pages ? "disabled" : ""}>末页</button>`;
+      <button class="ghost small" type="button" data-page="1" ${page.pages <= 1 || state.findingsPage === 1 ? "disabled" : ""}>${icon("chevronsLeft")}${esc(t("pager_first"))}</button>
+      <button class="ghost small" type="button" data-page="${state.findingsPage - 1}" ${state.findingsPage <= 1 ? "disabled" : ""}>${icon("chevronLeft")}${esc(t("pager_prev"))}</button>
+      <span class="muted small pager-info">${esc(info)}</span>
+      <button class="ghost small" type="button" data-page="${state.findingsPage + 1}" ${state.findingsPage >= page.pages ? "disabled" : ""}>${esc(t("pager_next"))}${icon("chevronRight")}</button>
+      <button class="ghost small" type="button" data-page="${page.pages}" ${state.findingsPage >= page.pages ? "disabled" : ""}>${esc(t("pager_last"))}${icon("chevronsRight")}</button>`;
+  }
+
+  function resetFindingsScroll() {
+    const box = $("#findings");
+    if (box) box.scrollTop = 0;
+  }
+
+  // Rows beyond ~120 per page are virtualised: only the visible window (plus
+  // overscan) lives in the DOM, with spacer rows preserving the scroll height.
+  function renderVirtualRows(force = false, forcedScrollTop = null) {
+    const v = state.findingsVirtual;
+    if (!v) return;
+    const headerHeight = 38;
+    const rawScroll = forcedScrollTop == null ? v.box.scrollTop : forcedScrollTop;
+    const scrollTop = Math.max(0, rawScroll - headerHeight);
+    const viewHeight = v.box.clientHeight || 600;
+    const first = Math.max(0, Math.floor(scrollTop / FINDING_ROW_HEIGHT) - 6);
+    const last = Math.min(v.count,
+      Math.ceil((scrollTop + viewHeight) / FINDING_ROW_HEIGHT) + 6);
+    if (!force && first === v.range[0] && last === v.range[1]) return;
+    v.range = [first, last];
+    const active = document.activeElement;
+    const activeRow = active && active.closest
+      ? active.closest("#findings tr[data-seq]") : null;
+    const activeSeq = activeRow ? activeRow.dataset.seq : null;
+    const activeKind = active && active.classList
+      ? (active.classList.contains("finding-select") ? "select"
+        : active.classList.contains("frame-link") ? "frame" : "row")
+      : null;
+    const rows = [];
+    if (first > 0) {
+      rows.push(`<tr class="v-spacer" aria-hidden="true"><td colspan="${v.columns.length + 1}" style="height:${first * FINDING_ROW_HEIGHT}px"></td></tr>`);
+    }
+    for (let index = first; index < last; index += 1) {
+      rows.push(findingRowHtml(v.items[index], v.columns));
+    }
+    if (last < v.count) {
+      rows.push(`<tr class="v-spacer" aria-hidden="true"><td colspan="${v.columns.length + 1}" style="height:${(v.count - last) * FINDING_ROW_HEIGHT}px"></td></tr>`);
+    }
+    v.tbody.innerHTML = rows.join("");
+    if (activeSeq && activeKind) {
+      const row = Array.from(v.tbody.querySelectorAll("tr[data-seq]"))
+        .find((node) => node.dataset.seq === activeSeq);
+      if (row) {
+        const target = activeKind === "select"
+          ? row.querySelector(".finding-select")
+          : activeKind === "frame" ? row.querySelector(".frame-link") : row;
+        if (target) target.focus({ preventScroll: true });
+      }
+    }
   }
 
   function renderFindings() {
     const box = $("#findings");
     if (!box) return;
     renderFlagBar();
-    state.findingsVisible = sortedFindings().filter(findingMatches);
+    const sorted = sortedFindings();
+    state.findingsVisible = filteredFindings(sorted);
     const total = state.findings.length;
     const page = pageSlice(state.findingsVisible);
-    setText("#findings-visible",
-      total ? `匹配 ${state.findingsVisible.length} / ${total} 条 · 本页 ${page.items.length} 条` : "");
+    const english = state.language === "en";
+    setText("#findings-visible", total
+      ? (english
+        ? `${state.findingsVisible.length} / ${total} matched · ${page.items.length} on page`
+        : `匹配 ${state.findingsVisible.length} / ${total} 条 · 本页 ${page.items.length} 条`)
+      : "");
     let summary = "";
-    if (state.findingsDerived) summary = "（旧任务：结果由日志推断）";
-    else if (total) {
+    if (state.findingsDerived) {
+      summary = english
+        ? "(legacy job: inferred from logs)" : "（旧任务：结果由日志推断）";
+    } else if (total) {
       const kinds = Object.entries(state.findings.reduce((acc, item) => {
         acc[item.kind] = (acc[item.kind] || 0) + 1;
         return acc;
@@ -2237,44 +2914,55 @@
     }
     setText("#findings-summary", summary);
     if (state.findingsTruncated) {
-      setText("#findings-visible",
-        `匹配 ${state.findingsVisible.length} / ${total} 条（已截断，可导出 CSV 查看全部）`);
+      setText("#findings-visible", english
+        ? `${state.findingsVisible.length} / ${total} matched (truncated, export CSV for all)`
+        : `匹配 ${state.findingsVisible.length} / ${total} 条（已截断，可导出 CSV 查看全部）`);
     }
     renderFindingsColumns();
+    const previousScrollTop = box.scrollTop;
+    state.findingsVirtual = null;
     if (!total) {
       box.innerHTML = state.jobId
-        ? '<div class="muted">当前任务没有结构化结果。启用 HTTP 提取、NTLM、关键字或 Webshell 等功能后会显示在这里。</div>'
-        : '<div class="muted">任务结束后，凭据、哈希、flag、导出文件等会汇总在这里。</div>';
+        ? emptyState(t("findings_empty_job_title"), t("findings_empty_job_hint"), "inbox")
+        : emptyState(t("findings_empty_title"), t("findings_empty_hint"), "inbox");
       renderFindingsPager(page);
       return;
     }
     if (!state.findingsVisible.length) {
-      box.innerHTML = '<div class="muted">没有匹配的结果，试试调整关键字或筛选条件。</div>';
+      box.innerHTML = emptyState(t("findings_no_match_title"), t("findings_no_match_hint"), "search");
       renderFindingsPager(page);
       return;
     }
     const sort = state.findingsSort || FINDINGS_DEFAULT_SORT;
     const columns = visibleFindingColumns();
-    const pageSelected = page.items.every((item) => state.findingsSelected.has(String(item.seq)));
-    const head = columns.map(([key, label]) => {
+    const pageSelected = page.items.length > 0
+      && page.items.every((item) => state.findingsSelected.has(String(item.seq)));
+    const head = columns.map(([key, labelKey]) => {
       const active = sort.key === key;
-      const mark = active ? (sort.dir > 0 ? " ▲" : " ▼") : "";
+      const mark = active
+        ? `<span class="sort-mark">${sort.dir > 0 ? "▲" : "▼"}</span>` : "";
+      const ariaSort = active ? (sort.dir > 0 ? "ascending" : "descending") : "none";
       return `<th data-sort="${key}" class="${active ? "sorted" : ""}"
-        title="点击排序">${esc(label)}${mark}</th>`;
+        aria-sort="${ariaSort}" title="${esc(t("sort_hint"))}">${esc(t(labelKey))}${mark}</th>`;
     }).join("");
-    const body = page.items.map((item) => {
-      const level = LEVEL_NAMES[item.level] ? item.level : "info";
-      const seq = String(item.seq);
-      const cells = columns.map(([key]) => `<td class="${key === "frame" ? "mono" : ""}">${findingCell(item, key)}</td>`).join("");
-      return `<tr data-seq="${esc(seq)}" tabindex="0" class="lvl-${level}${state.findingsSelected.has(seq) ? " selected" : ""}">
-        <td class="select-cell"><input type="checkbox" class="finding-select" data-seq="${esc(seq)}"
-          ${state.findingsSelected.has(seq) ? "checked" : ""} aria-label="选择结果 ${esc(seq)}"></td>
-        ${cells}</tr>`;
-    }).join("");
+    const colgroup = `<colgroup><col style="width:40px">` + columns.map(([key]) =>
+      FINDING_COL_WIDTH[key] ? `<col style="width:${FINDING_COL_WIDTH[key]}px">` : "<col>").join("") + `</colgroup>`;
     box.innerHTML = `<table class="findings-table">
+      ${colgroup}
       <thead><tr><th class="select-cell"><input type="checkbox" id="findings-select-page"
-        ${pageSelected ? "checked" : ""} aria-label="选择本页"></th>${head}</tr></thead>
-      <tbody>${body}</tbody></table>`;
+        ${pageSelected ? "checked" : ""} aria-label="${esc(t("select_page"))}"></th>${head}</tr></thead>
+      <tbody></tbody></table>`;
+    const tbody = box.querySelector("tbody");
+    if (page.items.length > FINDINGS_VIRTUAL_THRESHOLD) {
+      state.findingsVirtual = {
+        items: page.items, columns, tbody, box,
+        count: page.items.length, range: [-1, -1],
+      };
+      renderVirtualRows(true, previousScrollTop);
+      box.scrollTop = previousScrollTop;
+    } else {
+      tbody.innerHTML = page.items.map((item) => findingRowHtml(item, columns)).join("");
+    }
     renderFindingsPager(page);
   }
 
@@ -3774,10 +4462,10 @@
       packetState.wireshark = !!(data.tools && data.tools.wireshark);
       const packet = data.packet || {};
       setText("#packet-title",
-        `数据包 · 帧 ${number}${packet.protocol ? ` · ${packet.protocol}` : ""}`);
+        `${t("packet_title")} · ${t("packet_col_frame")} ${number}${packet.protocol ? ` · ${packet.protocol}` : ""}`);
       const rows = (data.neighbors || []).map((item) => {
-        const active = String(item.frame) === String(number) ? " class=\"active\"" : "";
-        return `<tr${active}><td class="mono">${esc(item.frame)}</td>` +
+        const active = String(item.frame) === String(number) ? " active" : "";
+        return `<tr class="clickable${active}" data-frame="${esc(item.frame)}" title="${esc(t("view_packet").replace("{frame}", String(item.frame)))}"><td class="mono">${esc(item.frame)}</td>` +
           `<td class="mono">${esc(item.time)}</td><td>${esc(item.protocol)}</td>` +
           `<td>${esc(item.info)}</td><td class="mono">${esc(item.length)}</td></tr>`;
       }).join("");
@@ -3785,13 +4473,14 @@
         <div class="packet-summary"><strong>${esc(packet.protocol || "")}</strong>
           ${esc(packet.info || "")}</div>
         <table class="packet-neighbors">
-          <thead><tr><th>帧</th><th>时间</th><th>协议</th><th>摘要</th><th>长度</th></tr></thead>
-          <tbody>${rows || '<tr><td colspan="5" class="muted">没有上下文帧</td></tr>'}</tbody>
+          <thead><tr><th>${esc(t("packet_col_frame"))}</th><th>${esc(t("packet_col_time"))}</th><th>${esc(t("packet_col_protocol"))}</th><th>${esc(t("packet_col_summary"))}</th><th>${esc(t("packet_col_length"))}</th></tr></thead>
+          <tbody>${rows || `<tr><td colspan="5" class="muted">${esc(t("packet_no_neighbors"))}</td></tr>`}</tbody>
         </table>
-        <pre class="packet-detail">${esc(data.detail || "（没有详细解码输出）")}</pre>`;
+        <pre class="packet-detail">${esc(data.detail || t("packet_no_detail"))}</pre>`;
       const wireshark = $("#packet-wireshark");
       wireshark.disabled = !packetState.wireshark;
-      wireshark.title = packetState.wireshark ? "" : "未检测到 Wireshark";
+      wireshark.title = packetState.wireshark ? ""
+        : (state.language === "en" ? "Wireshark not detected" : "未检测到 Wireshark");
       $("#packet-modal").classList.remove("hidden");
     } catch (error) {
       toast(error.message, "error", 7000);
@@ -3880,11 +4569,25 @@
     $("#packet-modal").addEventListener("click", (event) => {
       if (event.target === $("#packet-modal")) closePacket();
     });
+    $("#packet-body").addEventListener("click", (event) => {
+      const row = event.target.closest("tr[data-frame]");
+      if (!row) return;
+      const frame = Number(row.dataset.frame);
+      if (frame && frame !== packetState.frame) openPacket(frame);
+    });
   }
 
   async function loadFindings(jobId, options = {}) {
     const id = jobId || state.jobId;
     if (!id) return;
+    const box = $("#findings");
+    if (box && !options.quiet) {
+      const skeleton = Array.from({ length: 6 }, () =>
+        '<div class="skeleton-row"><span class="skeleton"></span>'
+        + '<span class="skeleton"></span><span class="skeleton"></span>'
+        + '<span class="skeleton"></span></div>').join("");
+      box.innerHTML = `<div class="skeleton-wrap" role="status" aria-label="${esc(t("findings_loading"))}">${skeleton}</div>`;
+    }
     try {
       const data = await api(`/api/findings?job=${encodeURIComponent(id)}`);
       if (state.jobId !== id) return;
@@ -3894,14 +4597,19 @@
       state.findingsTruncated = !!data.truncated;
       state.findingsPage = 1;
       state.findingsSelected = new Set();
+      state.findingsVirtual = null;
       setText("#findings-count", String(data.total ?? state.findings.length));
       const csv = $("#findings-csv");
       csv.href = `/api/findings?job=${encodeURIComponent(id)}&format=csv&token=${
         encodeURIComponent(TOKEN)}`;
       csv.classList.remove("disabled");
+      resetFindingsScroll();
       renderFindings();
     } catch (error) {
-      if (!options.quiet) toast(`获取分析结果失败：${error.message}`, "error", 7000);
+      if (!options.quiet) {
+        renderFindings();
+        toast(`获取分析结果失败：${error.message}`, "error", 7000);
+      }
     }
   }
 
@@ -3914,6 +4622,7 @@
     state.findingsSort = null;
     state.findingsPage = 1;
     state.findingsSelected = new Set();
+    state.findingsVirtual = null;
     setText("#findings-count", "0");
     setText("#findings-visible", "");
     setText("#findings-summary", "");
@@ -3924,7 +4633,8 @@
     }
     const box = $("#findings");
     if (box) {
-      box.innerHTML = '<div class="muted">任务结束后，凭据、哈希、flag、导出文件等会汇总在这里。</div>';
+      box.scrollTop = 0;
+      box.innerHTML = emptyState(t("findings_empty_title"), t("findings_empty_hint"), "inbox");
     }
     renderFlagBar();
   }
@@ -3960,7 +4670,7 @@
       return;
     }
     const columns = visibleFindingColumns();
-    const rows = [columns.map(([, label]) => label)];
+    const rows = [columns.map(([, labelKey]) => t(labelKey))];
     items.forEach((item) => {
       rows.push(columns.map(([key]) => findingValue(item, key)));
     });
@@ -4211,22 +4921,64 @@
   }
 
   /* --------------------------------------------------------------- menus */
+  function closeMenus() {
+    $$(".menu.open").forEach((item) => {
+      item.classList.remove("open");
+      const button = item.querySelector(".menu-btn");
+      if (button) button.setAttribute("aria-expanded", "false");
+    });
+  }
+
   function bindMenus() {
     $$(".menu-btn").forEach((button) => {
       button.addEventListener("click", (event) => {
         event.stopPropagation();
         const menu = button.parentElement;
         const open = menu.classList.contains("open");
-        $$(".menu.open").forEach((item) => item.classList.remove("open"));
-        if (!open) menu.classList.add("open");
+        closeMenus();
+        if (!open) {
+          menu.classList.add("open");
+          button.setAttribute("aria-expanded", "true");
+        }
       });
     });
-    document.addEventListener("click", () => {
-      $$(".menu.open").forEach((item) => item.classList.remove("open"));
-    });
+    document.addEventListener("click", closeMenus);
     $$(".dropdown").forEach((dropdown) => {
       dropdown.addEventListener("click", (event) => event.stopPropagation());
     });
+  }
+
+  const MOBILE_QUERY = window.matchMedia("(max-width: 960px)");
+
+  function isMobileLayout() {
+    return MOBILE_QUERY.matches;
+  }
+
+  function setSidebarDrawer(open) {
+    const sidebar = $("#sidebar");
+    const backdrop = $("#sidebar-backdrop");
+    const toggle = $("#sidebar-toggle");
+    if (!sidebar) return;
+    sidebar.classList.toggle("open", open);
+    if (backdrop) backdrop.classList.toggle("hidden", !open);
+    if (toggle) toggle.setAttribute("aria-expanded", String(open));
+  }
+
+  function closeSidebarDrawer() {
+    setSidebarDrawer(false);
+  }
+
+  function toggleSidebar() {
+    const sidebar = $("#sidebar");
+    if (!sidebar) return;
+    if (isMobileLayout()) {
+      setSidebarDrawer(!sidebar.classList.contains("open"));
+      return;
+    }
+    const app = $("#app");
+    const collapsed = app.classList.toggle("sidebar-collapsed");
+    const toggle = $("#sidebar-toggle");
+    if (toggle) toggle.setAttribute("aria-expanded", String(!collapsed));
   }
 
   function bindEvents() {
@@ -4350,11 +5102,25 @@
     });
     $("#start-btn").addEventListener("click", () => {
       startJob(selectedFeatures(), collectParams());
+      if (isMobileLayout()) closeSidebarDrawer();
     });
     $("#cancel-btn").addEventListener("click", cancelJob);
-    $("#sidebar-toggle").addEventListener("click", () => {
-      $("#sidebar").classList.toggle("collapsed");
-    });
+    $("#sidebar-toggle").addEventListener("click", toggleSidebar);
+    const sidebarClose = $("#sidebar-close");
+    if (sidebarClose) sidebarClose.addEventListener("click", closeSidebarDrawer);
+    const sidebarBackdrop = $("#sidebar-backdrop");
+    if (sidebarBackdrop) sidebarBackdrop.addEventListener("click", closeSidebarDrawer);
+    if (MOBILE_QUERY.addEventListener) {
+      MOBILE_QUERY.addEventListener("change", () => {
+        setSidebarDrawer(false);
+        const app = $("#app");
+        const toggle = $("#sidebar-toggle");
+        if (toggle && app) {
+          toggle.setAttribute("aria-expanded",
+            String(!app.classList.contains("sidebar-collapsed")));
+        }
+      });
+    }
 
     $("#batch-refresh").addEventListener("click", () => {
       pollBatch();
@@ -4467,7 +5233,7 @@
     });
     $("#clear-log").addEventListener("click", () => {
       state.logs = [];
-      $("#log").innerHTML = '<div class="log-empty">日志已清空。</div>';
+      $("#log").innerHTML = `<div class="log-empty">${esc(t("log_cleared"))}</div>`;
     });
     $("#download-log").addEventListener("click", () => {
       const text = state.logs.map((record) =>
@@ -4478,6 +5244,7 @@
     $$(".tab").forEach((tab) => {
       tab.addEventListener("click", () => {
         switchTab(tab.dataset.tab);
+        if (isMobileLayout()) closeSidebarDrawer();
         if (tab.dataset.tab === "history") {
           loadHistory().catch((error) => toast(error.message, "error", 7000));
         }
@@ -4495,19 +5262,23 @@
 
     $("#findings-search").addEventListener("input", debounce(() => {
       state.findingsPage = 1;
+      resetFindingsScroll();
       renderFindings();
     }, 120));
     $("#findings-kind").addEventListener("change", () => {
       state.findingsPage = 1;
+      resetFindingsScroll();
       renderFindings();
     });
     $("#findings-level").addEventListener("change", () => {
       state.findingsPage = 1;
+      resetFindingsScroll();
       renderFindings();
     });
     $("#findings-page-size").addEventListener("change", (event) => {
       state.findingsPageSize = Number(event.target.value) || 100;
       state.findingsPage = 1;
+      resetFindingsScroll();
       renderFindings();
     });
     $("#findings-refresh").addEventListener("click", () => {
@@ -4541,8 +5312,22 @@
       const button = event.target.closest("button[data-page]");
       if (!button || button.disabled) return;
       state.findingsPage = Number(button.dataset.page) || 1;
+      resetFindingsScroll();
       renderFindings();
     });
+    const findingsBox = $("#findings");
+    if (findingsBox) {
+      findingsBox.addEventListener("scroll", () => {
+        if (!state.findingsVirtual || findingsScrollRaf) return;
+        findingsScrollRaf = requestAnimationFrame(() => {
+          findingsScrollRaf = null;
+          renderVirtualRows();
+        });
+      }, { passive: true });
+    }
+    window.addEventListener("resize", debounce(() => {
+      if (state.findingsVirtual) renderVirtualRows(true);
+    }, 120));
     $("#findings").addEventListener("click", (event) => {
       const frame = event.target.closest(".frame-link");
       if (frame) {
@@ -4576,6 +5361,7 @@
           ? { key, dir: 1 }
           : sort.dir === 1 ? { key, dir: -1 } : null;
         state.findingsPage = 1;
+        resetFindingsScroll();
         renderFindings();
         return;
       }
@@ -4584,7 +5370,7 @@
     });
     $("#findings").addEventListener("keydown", (event) => {
       if (event.key !== "Enter" && event.key !== " ") return;
-      if (event.target.closest(".frame-link")) return;
+      if (event.target.closest(".frame-link, input, button, a")) return;
       const row = event.target.closest("tr[data-seq]");
       if (!row) return;
       event.preventDefault();
@@ -4634,20 +5420,49 @@
         event.preventDefault();
         $("#start-btn").click();
       }
-      if (event.key === "Escape") { closeModal(); closePacket(); }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        if (globalSearch) {
+          globalSearch.focus();
+          globalSearch.select?.();
+        }
+      }
+      const tag = (event.target && event.target.tagName || "").toLowerCase();
+      if (event.key === "?" && !event.ctrlKey && !event.metaKey && !event.altKey
+          && !["input", "textarea", "select"].includes(tag)) {
+        event.preventDefault();
+        openModal({
+          title: t("shortcuts_title"), text: t("shortcuts_body"),
+          hideCancel: true, okText: t("close"),
+        });
+      }
+      if (event.key === "Escape") {
+        closeModal();
+        closePacket();
+        closeMenus();
+        if (isMobileLayout()) closeSidebarDrawer();
+        const live = $("#live-modal");
+        if (live && !live.classList.contains("hidden")) closeLiveDialog();
+      }
     });
 
     $$(".dropdown button[data-action]").forEach((button) => {
       button.addEventListener("click", () => {
         handleAction(button.dataset.action, button.dataset);
-        $$(".menu.open").forEach((item) => item.classList.remove("open"));
+        closeMenus();
       });
     });
     $$(".dropdown button[data-setting]").forEach((button) => {
-      button.addEventListener("click", () => openSettingDialog(button.dataset.setting));
+      button.addEventListener("click", () => {
+        closeMenus();
+        openSettingDialog(button.dataset.setting);
+      });
     });
     $$(".dropdown button[data-plugin]").forEach((button) => {
-      button.addEventListener("click", () => runPlugin(button.dataset.plugin));
+      button.addEventListener("click", () => {
+        closeMenus();
+        runPlugin(button.dataset.plugin);
+      });
     });
   }
 
@@ -4660,9 +5475,17 @@
   }
 
   function switchTab(name) {
-    $$(".tab").forEach((tab) => tab.classList.toggle("active", tab.dataset.tab === name));
-    $$(".tab-panel").forEach((panel) =>
-      panel.classList.toggle("active", panel.id === `tab-${name}`));
+    $$(".tab").forEach((tab) => {
+      const active = tab.dataset.tab === name;
+      tab.classList.toggle("active", active);
+      tab.setAttribute("aria-selected", String(active));
+      tab.tabIndex = active ? 0 : -1;
+    });
+    $$(".tab-panel").forEach((panel) => {
+      const active = panel.id === `tab-${name}`;
+      panel.classList.toggle("active", active);
+      panel.hidden = !active;
+    });
   }
 
   /* ------------------------------------------------------------- actions */
@@ -4925,14 +5748,16 @@
 
   /* --------------------------------------------------------------- modal */
   let modalResolve = null;
+  let modalReturnFocus = null;
 
   function openModal({ title, fields = [], text = "", html = "",
-                       okText = "确定", hideCancel = false,
+                       okText = t("modal_ok"), hideCancel = false,
                        extraButtons = [] }) {
     // A new dialog supersedes any crack log that was being polled.
     stopCrackPoll();
     stopNtlmCrackPoll();
     const modal = $("#modal");
+    if (modal.classList.contains("hidden")) modalReturnFocus = document.activeElement;
     setText("#modal-title", title);
     const body = $("#modal-body");
     body.innerHTML = "";
@@ -5024,19 +5849,32 @@
       body.appendChild(wrap);
     });
     modal.classList.remove("hidden");
-    $("#modal-cancel").style.display = hideCancel ? "none" : "";
-    $("#modal-ok").textContent = okText;
-    $("#modal-ok").focus();
+    const cancel = $("#modal-cancel");
+    if (cancel) {
+      cancel.style.display = hideCancel ? "none" : "";
+      cancel.textContent = t("modal_cancel");
+    }
+    const ok = $("#modal-ok");
+    ok.textContent = okText || t("modal_ok");
+    ok.dataset.customLabel = okText === t("modal_ok") ? "" : "1";
+    ok.focus();
     return new Promise((resolve) => { modalResolve = resolve; });
   }
 
   function closeModal(result = null) {
     stopCrackPoll();
     stopNtlmCrackPoll();
-    $("#modal").classList.add("hidden");
+    const modal = $("#modal");
+    if (!modal) return;
+    modal.classList.add("hidden");
     const resolve = modalResolve;
     modalResolve = null;
     if (resolve) resolve(result);
+    const restore = modalReturnFocus;
+    modalReturnFocus = null;
+    if (restore && restore.focus && document.contains(restore)) {
+      restore.focus({ preventScroll: true });
+    }
   }
 
   function bindModal() {
@@ -5076,6 +5914,23 @@
       const button = event.target.closest("[data-decode-action]");
       if (button) handleDecodeAction(button);
     });
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Tab") return;
+      const modal = $("#modal");
+      if (!modal || modal.classList.contains("hidden")) return;
+      const focusables = $$('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])', modal)
+        .filter((node) => !node.disabled && !node.hidden && node.offsetParent !== null);
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    });
   }
 
   /* ---------------------------------------------------------- text tools */
@@ -5087,7 +5942,8 @@
       const box = $("#decode-output");
       box.classList.remove("muted");
       if (!data.candidates || !data.candidates.length) {
-        box.innerHTML = '<div class="muted">没有找到可读的解码结果。</div>';
+        box.classList.add("muted");
+        box.innerHTML = emptyState(t("decode_no_result"), "", "search");
         state.decodeText = "";
         return;
       }
