@@ -4048,6 +4048,17 @@ async fn smb_decrypt(
         Ok(data) => data,
         Err(resp) => return resp,
     };
+    let blocking_state = state.clone();
+    match tokio::task::spawn_blocking(move || smb_decrypt_blocking(&blocking_state, &data)).await {
+        Ok(response) => response,
+        Err(err) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("SMB3 解密任务执行失败: {err}"),
+        ),
+    }
+}
+
+fn smb_decrypt_blocking(state: &AppState, data: &Map<String, Value>) -> Response {
     let job_id = value_text(data.get("job"));
     if job_id.trim().is_empty() {
         return error_response(StatusCode::BAD_REQUEST, "缺少任务 ID");
