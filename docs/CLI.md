@@ -153,16 +153,43 @@ python3 -m fnet --mcp --features checkBox_10,webshell.decrypt   # 预设默认�
 
 ### 暴露的工具
 
-| 工具           | 用途                                       | 入参 |
-| -------------- | ------------------------------------------ | ---- |
-| `list_features` | 列出全部功能（复选框 id、handler、标题、分类、是否默认勾选），用于先选功能再分析 | 无 |
-| `analyze`       | 同步运行一次分析任务并等待结束，返回 findings 摘要、统计与报告路径 | `pcap_path`（抓包或日志路径；缺省用启动时预载的文件）、`features`（复选框 id 或 handler 名数组）、`params`（功能参数对象，如 `{"wifi_psk": "..."}`）、`shards`（帧区间分片数，默认 1） |
-| `get_findings`  | 按任务 id（缺省最近一次任务）查询结构化结果 | `job_id`、`kind`（按类别过滤）、`query`（文本过滤）、`level`（info/warn/error）、`limit`（默认 5000） |
-| `get_packet`    | 返回某帧详情与前后帧上下文（对应 WebUI 的帧链接视图） | `frame`（必填）、`job_id`、`context`（前后各取多少帧，默认 2，最大 20） |
+| 工具             | 用途                                       | 入参 |
+| ---------------- | ------------------------------------------ | ---- |
+| `list_features`  | 列出全部功能（复选框 id、handler、标题、分类、是否默认勾选），用于先选功能再分析 | 无 |
+| `analyze`        | 同步运行一次分析任务并等待结束，返回 findings 摘要、统计与报告路径 | `pcap_path`（抓包或日志路径；缺省用启动时预载的文件）、`features`（复选框 id 或 handler 名数组）、`params`（功能参数对象，如 `{"wifi_psk": "..."}`）、`shards`（帧区间分片数，默认 1） |
+| `get_findings`   | 按任务 id（缺省最近一次任务）查询结构化结果 | `job_id`、`kind`（按类别过滤）、`query`（文本过滤）、`level`（info/warn/error）、`limit`（默认 5000） |
+| `get_packet`     | 返回某帧详情与前后帧上下文（对应 WebUI 的帧链接视图） | `frame`（必填）、`job_id`、`context`（前后各取多少帧，默认 2，最大 20） |
+| `compare_jobs`   | 对比两个任务的 findings（target 相对 base），返回新增/消失/共有条目与类别统计；字段与 `GET /api/compare` 一致 | `base`、`target`（任务 id，必填）、`limit`（每类最多返回条数，默认 5000） |
+| `get_report`     | 返回任务报告文本（默认 markdown），支持自选章节；超出上限时截断并返回完整报告路径 | `job_id`（缺省最近一次任务）、`format`（`markdown`/`html`/`txt`，默认 `markdown`）、`sections`（章节名逗号分隔字符串或数组，缺省为默认章节；`txt` 为原始 `report.txt`，会忽略章节）、`max_chars`（返回文本上限，默认 200000，上限 8388608） |
+| `resume_job`     | 恢复已暂停/中断的任务并等待结束（超时语义与 `analyze` 相同：返回 `status: "running"`）；不可恢复或不存在时返回明确错误 | `job_id`（缺省最近一次任务） |
+| `list_jobs`      | 列出任务历史（按创建时间倒序，包含磁盘上的历史任务） | `limit`（最多返回条数，默认 20，最大 200） |
 
-`analyze` 返回的 `job_id`、报告路径与 `findings` 摘要可以直接喂给后两个
-工具做追问；报告与产出文件路径均在任务输出目录
+`analyze` 返回的 `job_id`、报告路径与 `findings` 摘要可以直接喂给
+`get_findings` / `get_packet` / `get_report` / `compare_jobs` / `resume_job`
+等工具做追问；报告与产出文件路径均在任务输出目录
 `~/.cache/fnet/jobs/<job-id>/` 下（`FNET_HOME` 重定位规则同 CLI）。
+
+`get_report` 的 `sections` 可选值：`summary`（概要）、`features`（功能清单）、
+`findings`（关键发现）、`timeline`（时间线）、`iocs`（IOC 指标）、`attack`
+（ATT&CK 映射）、`log`（完整日志）、`artifacts`（产出文件）、`params`
+（分析参数）。报告超过 `max_chars` 时，返回的 `content` 只保留前缀，并在
+`truncated` / `truncation_note` / `report_path` 中说明截断情况与完整文件位置。
+
+`compare_jobs` 返回与 `GET /api/compare` 相同的字段：`base`、`target`、
+`base_name`、`target_name`、`added`、`removed`、`common`、`counts`、`kinds`
+与 `truncated`。`resume_job` 的返回结构与 `analyze` 一致（`job_id`、`status`、
+`findings`、`report` 等）；任务已暂停或来自上次中断（`job.json` 状态为
+`paused`/`interrupted`）时可直接恢复，已完成、运行中或不存在时会返回
+`isError: true` 及原因。
+
+示例（行分隔 JSON-RPC，每行一条）：
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"compare_jobs","arguments":{"base":"<base-job-id>","target":"<target-job-id>"}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_report","arguments":{"job_id":"<job-id>","format":"markdown","sections":"summary,findings","max_chars":50000}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"resume_job","arguments":{"job_id":"<job-id>"}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_jobs","arguments":{"limit":10}}}
+```
 
 ### 安全注意
 
@@ -174,8 +201,8 @@ python3 -m fnet --mcp --features checkBox_10,webshell.decrypt   # 预设默认�
   的机器上接入，敏感抓包或日志建议放在专用目录并用 `FNET_HOME` 隔离任务缓存。
 * **权限对等**：MCP 客户端触发的是本机 Python 进程，会以运行 fnet 的账号
   调用 tshark 等外部工具；不要在服务器或高权限账号下长期挂 `--mcp`。
-* **同步阻塞**：`analyze` 等任务结束才返回，大抓包或大日志会让这一条工具调用
-  持续较久，客户端侧需要可接受的超时设置。
+* **同步阻塞**：`analyze`、`resume_job` 等任务结束才返回，大抓包或大日志会让
+  这一条工具调用持续较久，客户端侧需要可接受的超时设置。
 
 ### Claude Desktop 配置示例
 
@@ -208,4 +235,5 @@ Windows 下把 `command` 换成 `python`，并给出 fnet 所在目录的绝对�
 
 其他支持 stdio MCP 的客户端（Claude Code、Cursor 等）用同样的
 `command`/`args` 注册。接入后可先让模型调用 `list_features` 确认功能目录，
-再按需 `analyze` → `get_findings` → `get_packet` 逐层下钻。
+再按需 `analyze` → `get_findings`/`get_packet`/`get_report` 逐层下钻，或用
+`compare_jobs` 对比任务、`resume_job` 续跑、`list_jobs` 查看历史。
