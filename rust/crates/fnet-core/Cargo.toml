@@ -8,6 +8,7 @@ authors.workspace = true
 [dependencies]
 chrono.workspace = true
 encoding_rs.workspace = true
+fancy-regex.workspace = true
 hex.workspace = true
 parking_lot.workspace = true
 rand.workspace = true

@@ -8,6 +8,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
 
+use fancy_regex::{Regex as FancyRegex, RegexBuilder as FancyRegexBuilder};
 use regex::{Regex, RegexBuilder};
 use serde_json::Value;
 
@@ -18,6 +19,11 @@ pub const MAX_RULES: usize = 2000;
 pub const MAX_MATCHES: usize = 2000;
 pub const MAX_RULE_FILE: u64 = 8 * 1024 * 1024;
 pub const MAX_SNIPPET: usize = 240;
+/// Backtracking steps allowed for the fancy-regex fallback (ReDoS guard).
+pub const MAX_BACKTRACKS: usize = 1_000_000;
+/// Approximate compiled-size limit for both regex engines.
+pub const MAX_REGEX_SIZE: usize = 8 * 1024 * 1024;
+const MAX_EXPR_DEPTH: usize = 256;
 
 /// tshark fields used to recover payload text from a capture.
 pub const SCAN_FIELDS: &[&str] = &[
@@ -34,10 +40,65 @@ pub const SCAN_FIELDS: &[&str] = &[
 
 const LEVELS: &[&str] = &["debug", "info", "good", "warn", "error"];
 
+/// One compiled rule pattern: the linear-time ``regex`` crate is tried first
+/// and ``fancy-regex`` is used as a fallback for Python features the fast
+/// engine cannot compile (lookaround, backreferences, conditionals).
+#[derive(Debug, Clone)]
+pub enum Pattern {
+    Fast(Regex),
+    Fancy(FancyRegex),
+}
+
+impl Pattern {
+    pub fn is_match(&self, text: &str) -> bool {
+        match self {
+            Pattern::Fast(regex) => regex.is_match(text),
+            Pattern::Fancy(regex) => regex.is_match(text).unwrap_or(false),
+        }
+    }
+
+    /// Byte offsets of the first match, or ``None`` when unmatched/errored.
+    pub fn find(&self, text: &str) -> Option<(usize, usize)> {
+        match self {
+            Pattern::Fast(regex) => regex
+                .find(text)
+                .map(|found| (found.start(), found.end())),
+            Pattern::Fancy(regex) => regex
+                .find(text)
+                .ok()
+                .flatten()
+                .map(|found| (found.start(), found.end())),
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        match self {
+            Pattern::Fast(regex) => regex.as_str(),
+            Pattern::Fancy(regex) => regex.as_str(),
+        }
+    }
+
+    pub fn is_fancy(&self) -> bool {
+        matches!(self, Pattern::Fancy(_))
+    }
+}
+
+impl From<Regex> for Pattern {
+    fn from(regex: Regex) -> Self {
+        Pattern::Fast(regex)
+    }
+}
+
+impl From<FancyRegex> for Pattern {
+    fn from(regex: FancyRegex) -> Self {
+        Pattern::Fancy(regex)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Rule {
     pub name: String,
-    pub patterns: Vec<Regex>,
+    pub patterns: Vec<Pattern>,
     pub mode: String,
     pub count: i64,
     pub expression: String,
@@ -48,6 +109,13 @@ pub struct Rule {
 
 impl Rule {
     pub fn new(name: &str, patterns: Vec<Regex>) -> Self {
+        Rule::with_patterns(
+            name,
+            patterns.into_iter().map(Pattern::Fast).collect(),
+        )
+    }
+
+    pub fn with_patterns(name: &str, patterns: Vec<Pattern>) -> Self {
         Rule {
             name: name.to_string(),
             patterns,
@@ -92,13 +160,54 @@ pub struct RuleMatch {
     pub detail: String,
 }
 
+fn push_codepoint_escape(out: &mut String, value: u32) {
+    if value <= 0x7f {
+        out.push_str(&format!("\\x{:02x}", value));
+    } else {
+        out.push_str(&format!("\\x{{{:x}}}", value));
+    }
+}
+
 fn translate_python_regex(pattern: &str) -> String {
     let chars: Vec<char> = pattern.chars().collect();
     let mut out = String::with_capacity(pattern.len());
     let mut index = 0usize;
+    let mut in_class = false;
+    let mut class_first = false;
     while index < chars.len() {
-        if chars[index] == '\\' && index + 1 < chars.len() {
+        let ch = chars[index];
+        if ch == '\\' && index + 1 < chars.len() {
             let next = chars[index + 1];
+            if in_class {
+                class_first = false;
+            }
+            if next.is_ascii_digit() {
+                // Python treats \0... and 3-digit octal escapes as characters;
+                // shorter numbers stay backreferences for fancy-regex.
+                let mut end = index + 2;
+                while end < chars.len()
+                    && end < index + 4
+                    && ('0'..='7').contains(&chars[end])
+                {
+                    end += 1;
+                }
+                let digit_count = end - (index + 1);
+                let is_octal = next == '0' || digit_count >= 3;
+                if is_octal {
+                    let digits: String = chars[index + 1..end].iter().collect();
+                    if let Ok(value) = u32::from_str_radix(&digits, 8) {
+                        if value <= 0o377 {
+                            push_codepoint_escape(&mut out, value);
+                            index = end;
+                            continue;
+                        }
+                    }
+                }
+                out.push('\\');
+                out.push(next);
+                index += 2;
+                continue;
+            }
             if next.is_ascii_alphanumeric() {
                 match next {
                     'Z' => out.push_str("\\z"),
@@ -112,27 +221,266 @@ fn translate_python_regex(pattern: &str) -> String {
             } else if "\\.+*?()|[]{}^$".contains(next) {
                 out.push('\\');
                 out.push(next);
-            } else {
+            } else if next.is_ascii() {
                 out.push_str(&format!("\\x{:02x}", next as u32));
+            } else {
+                out.push_str(&format!("\\x{{{:x}}}", next as u32));
             }
             index += 2;
             continue;
         }
-        out.push(chars[index]);
+        if !in_class && ch == '[' {
+            in_class = true;
+            class_first = true;
+            out.push(ch);
+            index += 1;
+            continue;
+        }
+        if in_class {
+            if ch == ']' && !class_first {
+                in_class = false;
+            } else if class_first && ch == '^' {
+                // still at the first position of the class
+            } else {
+                class_first = false;
+            }
+            out.push(ch);
+            index += 1;
+            continue;
+        }
+        if ch == '('
+            && index + 2 < chars.len()
+            && chars[index + 1] == '?'
+            && chars[index + 2] == '#'
+        {
+            // Python comment group (?#...): drop it.
+            index += 3;
+            while index < chars.len() && chars[index] != ')' {
+                index += 1;
+            }
+            if index < chars.len() {
+                index += 1;
+            }
+            continue;
+        }
+        out.push(ch);
         index += 1;
     }
     out
 }
 
-fn compile_pattern(pattern: &str, case_insensitive: bool) -> Option<Regex> {
-    let build = |source: &str| {
-        RegexBuilder::new(source)
-            .multi_line(true)
-            .case_insensitive(case_insensitive)
-            .build()
-            .ok()
+enum NamedGroups {
+    Absent,
+    Invalid,
+    Translated(String),
+}
+
+fn is_valid_group_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
     };
-    build(pattern).or_else(|| build(&translate_python_regex(pattern)))
+    if !(first.is_alphabetic() || first == '_') {
+        return false;
+    }
+    chars.all(|ch| ch.is_alphanumeric() || ch == '_')
+}
+
+/// Rewrite Python named groups/backrefs/conditionals to numbered ones so
+/// fancy-regex can handle them together with numeric backreferences.
+fn translate_named_groups(pattern: &str) -> NamedGroups {
+    if !pattern.contains("(?P<") && !pattern.contains("(?P=") && !pattern.contains("(?(") {
+        return NamedGroups::Absent;
+    }
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut out = String::with_capacity(pattern.len());
+    let mut index = 0usize;
+    let mut groups = 0usize;
+    let mut names: HashMap<String, usize> = HashMap::new();
+    let mut in_class = false;
+    let mut class_first = false;
+    let mut changed = false;
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch == '\\' && index + 1 < chars.len() {
+            if in_class {
+                class_first = false;
+            }
+            out.push(ch);
+            out.push(chars[index + 1]);
+            index += 2;
+            continue;
+        }
+        if !in_class && ch == '[' {
+            in_class = true;
+            class_first = true;
+            out.push(ch);
+            index += 1;
+            continue;
+        }
+        if in_class {
+            if ch == ']' && !class_first {
+                in_class = false;
+            } else if class_first && ch == '^' {
+                // still at the first position of the class
+            } else {
+                class_first = false;
+            }
+            out.push(ch);
+            index += 1;
+            continue;
+        }
+        if ch == '(' {
+            if index + 3 < chars.len()
+                && chars[index + 1] == '?'
+                && chars[index + 2] == 'P'
+                && chars[index + 3] == '<'
+            {
+                let mut end = index + 4;
+                while end < chars.len() && chars[end] != '>' {
+                    end += 1;
+                }
+                if end >= chars.len() {
+                    return NamedGroups::Invalid;
+                }
+                let name: String = chars[index + 4..end].iter().collect();
+                if !is_valid_group_name(&name) || names.contains_key(&name) {
+                    return NamedGroups::Invalid;
+                }
+                groups += 1;
+                names.insert(name, groups);
+                out.push('(');
+                index = end + 1;
+                changed = true;
+                continue;
+            }
+            if index + 3 < chars.len()
+                && chars[index + 1] == '?'
+                && chars[index + 2] == 'P'
+                && chars[index + 3] == '='
+            {
+                let mut end = index + 4;
+                while end < chars.len() && chars[end] != ')' {
+                    end += 1;
+                }
+                if end >= chars.len() {
+                    return NamedGroups::Invalid;
+                }
+                let name: String = chars[index + 4..end].iter().collect();
+                let Some(number) = names.get(&name) else {
+                    return NamedGroups::Invalid;
+                };
+                out.push('\\');
+                out.push_str(&number.to_string());
+                index = end + 1;
+                changed = true;
+                continue;
+            }
+            if index + 2 < chars.len()
+                && chars[index + 1] == '?'
+                && chars[index + 2] == '('
+            {
+                let cond_start = index + 3;
+                let mut end = cond_start;
+                while end < chars.len() && chars[end] != ')' {
+                    end += 1;
+                }
+                if end >= chars.len() {
+                    return NamedGroups::Invalid;
+                }
+                let cond: String = chars[cond_start..end].iter().collect();
+                let trimmed = cond.trim();
+                let numeric = !trimmed.is_empty()
+                    && trimmed.chars().all(|ch| ch.is_ascii_digit());
+                let oniguruma =
+                    trimmed.starts_with('<') || trimmed.starts_with('\'');
+                if numeric || oniguruma {
+                    out.push_str("(?(");
+                    out.push_str(&cond);
+                    out.push(')');
+                    index = end + 1;
+                    continue;
+                }
+                let Some(number) = names.get(trimmed) else {
+                    return NamedGroups::Invalid;
+                };
+                out.push_str(&format!("(?({number})"));
+                index = end + 1;
+                changed = true;
+                continue;
+            }
+            if index + 1 < chars.len() && chars[index + 1] == '?' {
+                // non-capturing or special group
+            } else {
+                groups += 1;
+            }
+            out.push('(');
+            index += 1;
+            continue;
+        }
+        out.push(ch);
+        index += 1;
+    }
+    if changed {
+        NamedGroups::Translated(out)
+    } else {
+        NamedGroups::Absent
+    }
+}
+
+fn build_fast_pattern(source: &str, case_insensitive: bool) -> Option<Regex> {
+    RegexBuilder::new(source)
+        .multi_line(true)
+        .case_insensitive(case_insensitive)
+        .size_limit(MAX_REGEX_SIZE)
+        .build()
+        .ok()
+}
+
+fn build_fancy_pattern(source: &str, case_insensitive: bool) -> Option<FancyRegex> {
+    // fancy-regex only exposes case_insensitive on its builder, so inject the
+    // Python MULTILINE (and nocase) flags inline.
+    let mut prefixed = String::with_capacity(source.len() + 5);
+    prefixed.push_str(if case_insensitive { "(?mi)" } else { "(?m)" });
+    prefixed.push_str(source);
+    let mut builder = FancyRegexBuilder::new(&prefixed);
+    builder
+        .case_insensitive(case_insensitive)
+        .backtrack_limit(MAX_BACKTRACKS)
+        .delegate_size_limit(MAX_REGEX_SIZE);
+    builder.build().ok()
+}
+
+fn compile_pattern(pattern: &str, case_insensitive: bool) -> Option<Pattern> {
+    if let Some(regex) = build_fast_pattern(pattern, case_insensitive) {
+        return Some(Pattern::Fast(regex));
+    }
+    let translated = translate_python_regex(pattern);
+    if translated != pattern {
+        if let Some(regex) = build_fast_pattern(&translated, case_insensitive) {
+            return Some(Pattern::Fast(regex));
+        }
+    }
+    let named = translate_named_groups(&translated);
+    let named_source = match named {
+        NamedGroups::Invalid => return None,
+        NamedGroups::Translated(source) => Some(source),
+        NamedGroups::Absent => None,
+    };
+    if let Some(source) = named_source.as_deref() {
+        if let Some(regex) = build_fancy_pattern(source, case_insensitive) {
+            return Some(Pattern::Fancy(regex));
+        }
+    }
+    if let Some(regex) = build_fancy_pattern(&translated, case_insensitive) {
+        return Some(Pattern::Fancy(regex));
+    }
+    if translated != pattern {
+        if let Some(regex) = build_fancy_pattern(pattern, case_insensitive) {
+            return Some(Pattern::Fancy(regex));
+        }
+    }
+    None
 }
 
 fn token_re() -> &'static Regex {
@@ -140,7 +488,7 @@ fn token_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"\$[A-Za-z0-9_]+|and|or|not|\(|\)").unwrap())
 }
 
-fn eval_expression(expression: &str, patterns: &[Regex], text: &str) -> bool {
+fn eval_expression(expression: &str, patterns: &[Pattern], text: &str) -> bool {
     let mut names: HashMap<String, bool> = HashMap::new();
     for (index, pattern) in patterns.iter().enumerate() {
         let number = index + 1;
@@ -174,6 +522,7 @@ fn eval_expression(expression: &str, patterns: &[Regex], text: &str) -> bool {
         tokens: converted,
         pos: 0,
         failed: false,
+        depth: 0,
     };
     let value = parser.parse_or();
     if parser.failed || parser.pos != parser.tokens.len() {
@@ -196,6 +545,7 @@ struct ExprParser {
     tokens: Vec<Token>,
     pos: usize,
     failed: bool,
+    depth: usize,
 }
 
 impl ExprParser {
@@ -224,11 +574,17 @@ impl ExprParser {
     }
 
     fn parse_not(&mut self) -> bool {
-        if self.peek() == Some(Token::Not) {
+        let mut negate = false;
+        while self.peek() == Some(Token::Not) {
             self.pos += 1;
-            return !self.parse_not();
+            negate = !negate;
         }
-        self.parse_primary()
+        let value = self.parse_primary();
+        if negate {
+            !value
+        } else {
+            value
+        }
     }
 
     fn parse_primary(&mut self) -> bool {
@@ -239,7 +595,13 @@ impl ExprParser {
             }
             Some(Token::LParen) => {
                 self.pos += 1;
+                if self.depth >= MAX_EXPR_DEPTH {
+                    self.failed = true;
+                    return false;
+                }
+                self.depth += 1;
                 let value = self.parse_or();
+                self.depth -= 1;
                 if self.peek() == Some(Token::RParen) {
                     self.pos += 1;
                     value
@@ -334,14 +696,25 @@ fn parse_count(value: Option<&Value>) -> i64 {
         Value::Bool(flag) => if *flag { 1 } else { 0 },
         Value::Number(number) => number
             .as_i64()
-            .or_else(|| number.as_f64().map(|f| f.trunc() as i64))
+            .or_else(|| {
+                number
+                    .as_f64()
+                    .filter(|f| f.is_finite())
+                    .map(|f| f.trunc() as i64)
+            })
             .unwrap_or(1),
         Value::String(text) => {
             let trimmed = text.trim();
-            trimmed
-                .parse::<i64>()
-                .or_else(|_| trimmed.parse::<f64>().map(|f| f.trunc() as i64))
-                .unwrap_or(1)
+            if let Ok(value) = trimmed.parse::<i64>() {
+                value
+            } else {
+                trimmed
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|f| f.is_finite())
+                    .map(|f| f.trunc() as i64)
+                    .unwrap_or(1)
+            }
         }
         _ => 1,
     }
@@ -365,10 +738,12 @@ fn extract_section<'a>(body: &'a str, header: &str, stops: &[&str]) -> Option<&'
     Some(&rest[..end])
 }
 
-fn string_to_pattern(value: &str, modifiers: &str) -> Option<Regex> {
+fn string_to_pattern(value: &str, modifiers: &str) -> Option<Pattern> {
     let lower = modifiers.to_lowercase();
     let nocase = lower.contains("nocase") || modifiers.split_whitespace().any(|t| t == "i");
-    if lower.contains("wide") {
+    let fullword = lower.contains("fullword");
+    let wide_value;
+    let value = if lower.contains("wide") {
         let mut wide = String::new();
         for (index, ch) in value.chars().enumerate() {
             if index > 0 {
@@ -376,21 +751,31 @@ fn string_to_pattern(value: &str, modifiers: &str) -> Option<Regex> {
             }
             wide.push(ch);
         }
-        return compile_string_pattern(&wide, nocase);
-    }
-    compile_string_pattern(value, nocase)
+        wide_value = wide;
+        wide_value.as_str()
+    } else {
+        value
+    };
+    compile_string_pattern(value, nocase, fullword)
 }
 
-fn compile_string_pattern(value: &str, nocase: bool) -> Option<Regex> {
-    if value.starts_with('/') && value.ends_with('/') {
+fn compile_string_pattern(value: &str, nocase: bool, fullword: bool) -> Option<Pattern> {
+    let source = if value.starts_with('/') && value.ends_with('/') {
         let inner = if value.len() >= 2 {
             &value[1..value.len() - 1]
         } else {
             ""
         };
-        return compile_pattern(inner, nocase);
-    }
-    compile_pattern(&regex::escape(value), nocase)
+        inner.to_string()
+    } else {
+        regex::escape(value)
+    };
+    let source = if fullword {
+        format!("(?<![A-Za-z0-9])(?:{source})(?![A-Za-z0-9])")
+    } else {
+        source
+    };
+    compile_pattern(&source, nocase)
 }
 
 fn parse_yara_rule(
@@ -404,7 +789,7 @@ fn parse_yara_rule(
         .filter(|item| !item.is_empty())
         .map(str::to_string)
         .collect();
-    let mut rule = Rule::new(name, Vec::new());
+    let mut rule = Rule::with_patterns(name, Vec::new());
     rule.tags = tags;
     if let Some(meta) = extract_section(body, "meta", &["strings", "condition"]) {
         let kv_re = Regex::new(r#"(\w+)\s*=\s*"([^"]*)""#).unwrap();
@@ -462,7 +847,7 @@ fn parse_yara_rule(
             rule.count = caps
                 .get(1)
                 .and_then(|m| m.as_str().parse::<i64>().ok())
-                .unwrap_or(1);
+                .unwrap_or(i64::MAX);
         } else if lowered.contains("all of them") {
             rule.mode = "all".to_string();
         } else if lowered.contains("any of them") {
@@ -529,7 +914,7 @@ pub fn parse_line_rules(text: &str) -> Vec<Rule> {
             }
         }
         if let Some(pattern) = compile_pattern(&body, false) {
-            rules.push(Rule::new(&name, vec![pattern]));
+            rules.push(Rule::with_patterns(&name, vec![pattern]));
         }
     }
     rules
@@ -575,7 +960,7 @@ pub fn parse_json(text: &str) -> Vec<Rule> {
         if name.is_empty() {
             continue;
         }
-        let mut compiled: Vec<Regex> = Vec::new();
+        let mut compiled: Vec<Pattern> = Vec::new();
         for value in &pattern_values {
             if let Some(pattern) = compile_pattern(value, false) {
                 compiled.push(pattern);
@@ -671,10 +1056,10 @@ pub fn load_rules(path: &Path) -> Result<Vec<Rule>, String> {
 }
 
 /// Short printable excerpt around the first hit (character based, like Python).
-pub fn snippet(text: &str, pattern: Option<&Regex>) -> String {
+pub fn snippet(text: &str, pattern: Option<&Pattern>) -> String {
     if let Some(pattern) = pattern {
-        if let Some(found) = pattern.find(text) {
-            let start_chars = text[..found.start()].chars().count();
+        if let Some((found_start, _found_end)) = pattern.find(text) {
+            let start_chars = text[..found_start].chars().count();
             let start = start_chars.saturating_sub(40);
             let excerpt: String = text.chars().skip(start).take(MAX_SNIPPET).collect();
             return excerpt.replace('\n', " ");
@@ -830,13 +1215,13 @@ pub fn scan_pcap(
 mod tests {
     use super::*;
 
-    fn compiled(pattern: &str) -> Regex {
+    fn compiled(pattern: &str) -> Pattern {
         compile_pattern(pattern, false).unwrap()
     }
 
     #[test]
     fn any_all_count_expr_modes() {
-        let mut rule = Rule::new("r", vec![compiled("password="), compiled("token=")]);
+        let mut rule = Rule::with_patterns("r", vec![compiled("password="), compiled("token=")]);
         assert_eq!(rule.matches("see password=abc"), (true, 1));
         assert_eq!(rule.matches("password= a token= b"), (true, 2));
         assert_eq!(rule.matches("nothing"), (false, 0));
@@ -845,7 +1230,7 @@ mod tests {
         let all = Rule {
             patterns: vec![compiled("user"), compiled("pass")],
             mode: "all".into(),
-            ..Rule::new("r", Vec::new())
+            ..Rule::with_patterns("r", Vec::new())
         };
         assert_eq!(all.matches("user pass"), (true, 2));
         assert_eq!(all.matches("user only"), (false, 1));
@@ -854,7 +1239,7 @@ mod tests {
             patterns: vec![compiled("a"), compiled("b"), compiled("c")],
             mode: "count".into(),
             count: 2,
-            ..Rule::new("r", Vec::new())
+            ..Rule::with_patterns("r", Vec::new())
         };
         assert_eq!(count.matches("a only"), (false, 1));
         assert_eq!(count.matches("a and b"), (true, 2));
@@ -863,7 +1248,7 @@ mod tests {
             patterns: vec![compiled("user"), compiled("pass"), compiled("admin")],
             mode: "expr".into(),
             expression: "not $a or ($b and $c)".into(),
-            ..Rule::new("r", Vec::new())
+            ..Rule::with_patterns("r", Vec::new())
         };
         assert_eq!(expr.matches("user"), (false, 1));
         assert_eq!(expr.matches("pass admin"), (true, 2));
@@ -871,7 +1256,7 @@ mod tests {
 
     #[test]
     fn no_patterns_never_matches_and_bad_expr_falls_back() {
-        let empty = Rule::new("r", Vec::new());
+        let empty = Rule::with_patterns("r", Vec::new());
         assert_eq!(empty.matches("anything"), (false, 0));
         let pattern = compiled("user");
         assert!(eval_expression("$a and", &[pattern.clone()], "user"));
@@ -1049,7 +1434,7 @@ mod tests {
 
     #[test]
     fn match_text_and_snippet_match_python() {
-        let mut rule = Rule::new("cred", vec![compiled("password=\\w+")]);
+        let mut rule = Rule::with_patterns("cred", vec![compiled("password=\\w+")]);
         rule.description = "明文口令".into();
         rule.level = "good".into();
         rule.tags = vec!["tag".into()];
@@ -1064,13 +1449,13 @@ mod tests {
         assert!(hit.summary.contains("明文口令"));
         assert!(hit.detail.contains("password=hunter2"));
 
-        let mut bogus = Rule::new("r", vec![compiled("a")]);
+        let mut bogus = Rule::with_patterns("r", vec![compiled("a")]);
         bogus.level = "bogus".into();
         assert_eq!(match_text(&[bogus], "aaa", "", "", "")[0].level, "warn");
-        assert!(match_text(&[Rule::new("r", Vec::new())], "", "", "", "").is_empty());
+        assert!(match_text(&[Rule::with_patterns("r", Vec::new())], "", "", "", "").is_empty());
 
         let many: Vec<Rule> = (0..20)
-            .map(|i| Rule::new(&format!("r{i}"), vec![compiled("hit")]))
+            .map(|i| Rule::with_patterns(&format!("r{i}"), vec![compiled("hit")]))
             .collect();
         let hits = match_text_limit(&many, "hit", "", "", "", 5);
         assert_eq!(hits.len(), 5);
@@ -1093,7 +1478,7 @@ mod tests {
         assert_eq!(decode_payload(""), "");
         assert_eq!(decode_payload(&hex::encode("caf\u{e9}".as_bytes())), "caf\u{e9}");
 
-        let rule = Rule::new("cred", vec![compiled("password=\\w+")]);
+        let rule = Rule::with_patterns("cred", vec![compiled("password=\\w+")]);
         let rows = vec![
             vec![
                 "5".into(),
@@ -1158,11 +1543,273 @@ mod tests {
     }
 
     #[test]
+    fn legacy_rule_new_accepts_regex_patterns() {
+        let rule = Rule::new(
+            "legacy",
+            vec![
+                Regex::new("password=\\w+").unwrap(),
+                Regex::new("token=").unwrap(),
+            ],
+        );
+        assert_eq!(rule.patterns.len(), 2);
+        assert!(rule.patterns[0].is_match("password=abc"));
+        assert!(rule.matches("password=abc").0);
+        assert_eq!(snippet("hello", None), "hello");
+    }
+
+    #[test]
     fn py_list_repr_matches_python() {
         assert_eq!(py_list_repr(&[]), "[]");
         assert_eq!(
             py_list_repr(&["credential".into(), "clear".into()]),
             "['credential', 'clear']"
         );
+    }
+
+    #[test]
+    fn lookaround_lookbehind_and_backrefs() {
+        let ahead = compiled("user(?=name)");
+        assert!(ahead.is_match("username"));
+        assert!(!ahead.is_match("userpass"));
+
+        let neg_ahead = compiled("foo(?!bar)");
+        assert!(neg_ahead.is_match("foobaz"));
+        assert!(!neg_ahead.is_match("foobar"));
+
+        let behind = compiled("(?<=user=)\\w+");
+        assert!(behind.is_match("user=admin"));
+        assert_eq!(behind.find("user=admin"), Some((5, 10)));
+        assert!(!behind.is_match("pass=admin"));
+        assert!(behind.is_fancy());
+
+        let alt_behind = compiled("(?<=user=|pass=)\\w+");
+        assert!(alt_behind.is_match("pass=123"));
+        assert!(!alt_behind.is_match("name=123"));
+
+        let neg_behind = compiled("(?<!not )admin");
+        assert!(neg_behind.is_match("admin"));
+        assert!(neg_behind.is_match("is admin"));
+        assert!(!neg_behind.is_match("not admin"));
+
+        let backref = compiled("(\\w+)=\\1");
+        assert!(backref.is_match("abc=abc"));
+        assert!(!backref.is_match("abc=def"));
+        assert!(backref.is_fancy());
+
+        let named = compiled("(?P<word>\\w+)-(?P=word)");
+        assert!(named.is_match("abc-abc"));
+        assert!(!named.is_match("abc-def"));
+        assert!(named.is_fancy());
+
+        let conditional = compiled("^(a)?(?(1)b|c)$");
+        assert!(conditional.is_match("ab"));
+        assert!(conditional.is_match("c"));
+        assert!(!conditional.is_match("ac"));
+    }
+
+    #[test]
+    fn named_groups_mix_with_numeric_backrefs_and_conditionals() {
+        let mixed = compiled("^(?P<a>x)(y)\\2$");
+        assert!(mixed.is_match("xyy"));
+        assert!(!mixed.is_match("xyz"));
+
+        let cond = compiled("^(?P<a>x)?(?(a)y|z)$");
+        assert!(cond.is_match("xy"));
+        assert!(cond.is_match("z"));
+        assert!(!cond.is_match("x"));
+        assert!(!cond.is_match("y"));
+
+        let named_backref = compiled("(?P<word>\\w+)-(?P=word)");
+        assert!(named_backref.is_match("abc-abc"));
+        assert!(!named_backref.is_match("abc-def"));
+
+        assert!(compile_pattern("(?P<a>x)(?P<a>y)", false).is_none());
+        assert!(compile_pattern("(?P<a>x)(?P=b)", false).is_none());
+        assert!(compile_pattern("(?P<bad name>x)", false).is_none());
+        assert!(compile_pattern("(?(?=a)b|c)", false).is_none());
+    }
+
+    #[test]
+    fn inline_flags_and_python_anchors() {
+        let ci = compiled("(?i)secret");
+        assert!(ci.is_match("SECRET"));
+        assert!(!ci.is_match("secrat"));
+
+        let scoped = compiled("(?i:foo)bar");
+        assert!(scoped.is_match("FOObar"));
+        assert!(!scoped.is_match("fooBAR"));
+
+        let dotall = compiled("(?s)a.b");
+        assert!(dotall.is_match("a\nb"));
+        assert!(!compiled("a.b").is_match("a\nb"));
+
+        assert!(compiled("^foo$").is_match("bar\nfoo\nbaz"));
+        let multiline_fancy = compiled("(?<=^)foo$");
+        assert!(multiline_fancy.is_match("bar\nfoo\nbaz"));
+        assert!(!multiline_fancy.is_match("bar\nxfoo"));
+
+        let end_anchor = compiled("\\Afoo\\Z");
+        assert!(end_anchor.is_match("foo"));
+        assert!(!end_anchor.is_match("foo\n"));
+        assert!(!end_anchor.is_match("xfoo"));
+        let fancy_end = compiled("(?<=x)foo\\Z");
+        assert!(fancy_end.is_match("xfoo"));
+        assert!(!fancy_end.is_match("xfoo\n"));
+        let fancy_start = compiled("\\A(?=foo)foo");
+        assert!(fancy_start.is_match("foo"));
+        assert!(!fancy_start.is_match("xfoo"));
+
+        let ci_behind = compile_pattern("(?<=user=)admin", true).unwrap();
+        assert!(ci_behind.is_match("USER=ADMIN"));
+        assert!(!ci_behind.is_match("USER=guest"));
+
+        let ci_fancy_inline = compiled("(?i)(?=foo)foo");
+        assert!(ci_fancy_inline.is_match("FOO"));
+        let dotall_fancy = compiled("(?s)(?=a.)a.");
+        assert!(dotall_fancy.is_match("a\n"));
+    }
+
+    #[test]
+    fn python_regex_translation_compat() {
+        assert!(compiled("password\\=").is_match("password=x"));
+        assert!(!compiled("password\\=").is_match("passwordx"));
+        assert!(compiled("(?#comment)abc").is_match("abc"));
+        assert!(compiled("\\101").is_match("A"));
+        assert!(compiled("\\x41\\u0042").is_match("AB"));
+        assert!(compiled("\\v\\f").is_match("\x0b\x0c"));
+        assert!(compiled("[\\=]").is_match("="));
+        assert!(compiled("\\0").is_match("\0"));
+        assert!(compiled("(?<=a)\\Z").is_match("a"));
+        assert!(!compiled("(?<=a)\\Z").is_match("ab"));
+        assert!(compile_pattern("\\400", false).is_none());
+        assert!(compile_pattern("bad [", false).is_none());
+        assert!(compile_pattern("(a)\\2", false).is_none());
+        assert!(compile_pattern("(?<=a+)b", false).is_none());
+        assert!(compile_pattern("(?P=missing)", false).is_none());
+    }
+
+    #[test]
+    fn zero_width_patterns_do_not_loop() {
+        for pattern in ["^", "$", "\\b", "(?=a)", "(?<=a)", "(?=)", "a*"] {
+            let compiled_pattern = compiled(pattern);
+            assert!(compiled_pattern.is_match("abc"), "{pattern}");
+            assert!(compiled_pattern.find("abc").is_some(), "{pattern}");
+            let rule = Rule::with_patterns("z", vec![compiled_pattern]);
+            assert!(rule.matches("abc").0, "{pattern}");
+        }
+        let result = snippet("abc", Some(&compiled("(?=a)")));
+        assert_eq!(result, "abc");
+        let result = snippet("abc", Some(&compiled("(?<=b)")));
+        assert_eq!(result, "abc");
+    }
+
+    #[test]
+    fn fancy_backtrack_limit_guards_redos() {
+        let start = std::time::Instant::now();
+        let lookahead = compiled("(?=(a+)+b)a");
+        assert!(lookahead.is_fancy());
+        assert!(!lookahead.is_match(&"a".repeat(40)));
+        let backref = compiled("(a+)+b\\1");
+        assert!(backref.is_fancy());
+        assert!(!backref.is_match(&"a".repeat(40)));
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn parse_line_json_and_yara_with_fancy_patterns() {
+        let lines = parse_line_rules(
+            "look = user(?=name)\nbackref = (\\w+)=\\1\nbad = [\n",
+        );
+        let names: Vec<&str> = lines.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, vec!["look", "backref"]);
+        assert!(lines[0].matches("username").0);
+        assert!(lines[1].matches("abc=abc").0);
+
+        let json = parse_json(
+            r#"{"rules": [
+                {"name": "look", "pattern": "foo(?=bar)"},
+                {"name": "multi", "patterns": ["(?<=user=)\\w+", "(\\w+)=\\1"], "mode": "all"}
+            ]}"#,
+        );
+        assert_eq!(json.len(), 2);
+        assert!(json[0].matches("foobar").0);
+        assert!(json[1].matches("user=abc abc=abc").0);
+        assert!(!json[1].matches("user=abc abc=def").0);
+
+        let yara = r#"
+        rule fancy_yara : credential
+        {
+            meta:
+                description = "fancy patterns"
+                severity = "error"
+            strings:
+                $a = /(?<=user=)\w+/ nocase
+                $b = /(\w+)=\1/
+            condition:
+                $a and $b
+        }
+
+        rule fullword_rule
+        {
+            strings:
+                $a = "cat" fullword
+                $b = /c.t/ nocase fullword
+            condition:
+                2 of them
+        }
+
+        rule huge_count
+        {
+            strings:
+                $a = "x"
+            condition:
+                999999999999999999999 of them
+        }
+        "#;
+        let parsed = parse_yara(yara);
+        let names: Vec<&str> = parsed.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, vec!["fancy_yara", "fullword_rule", "huge_count"]);
+        let fancy_rule = &parsed[0];
+        assert_eq!(fancy_rule.mode, "expr");
+        assert_eq!(fancy_rule.description, "fancy patterns");
+        assert_eq!(fancy_rule.level, "error");
+        assert!(fancy_rule.matches("USER=admin token=token").0);
+        assert!(!fancy_rule.matches("USER=admin token=other").0);
+        assert!(fancy_rule.patterns.iter().all(|p| p.is_fancy()));
+
+        let fullword = &parsed[1];
+        assert_eq!(fullword.mode, "count");
+        assert_eq!(fullword.count, 2);
+        assert!(fullword.matches("a cat! CAT.").0);
+        assert!(!fullword.matches("concatenate").0);
+        assert!(!fullword.matches("cat1").0);
+        assert!(fullword.matches("cat_1 c.t").0);
+        assert!(!parsed[2].matches("x").0);
+        assert_eq!(parsed[2].count, i64::MAX);
+    }
+
+    #[test]
+    fn json_count_overflow_and_deep_inputs_do_not_panic() {
+        let parsed = parse_json(r#"[{"name":"a","pattern":"x","count":"1e309"}]"#);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].count, 1);
+        assert!(parse_json(r#"[{"name":"a","pattern":"x","count":1e309}]"#).is_empty());
+
+        let deep = format!("{}x{}", "(".repeat(600), ")".repeat(600));
+        assert!(parse_line_rules(&deep).is_empty());
+        assert!(parse_line_rules(&"(".repeat(80)).is_empty());
+        let yara = format!(
+            "rule deep\n{{\n strings:\n  $a = /{deep}/\n condition:\n  any of them\n}}\n"
+        );
+        assert!(parse_yara(&yara).is_empty());
+
+        let deep_expr = format!("{}$a{}", "(".repeat(5000), ")".repeat(5000));
+        let rule = Rule::with_patterns("deep", vec![compiled("user")]);
+        assert!(eval_expression(&deep_expr, &rule.patterns, "user"));
+        assert!(!eval_expression(&deep_expr, &rule.patterns, "nothing"));
+        let odd_nots = format!("{}$a", "not ".repeat(10_001));
+        assert!(!eval_expression(&odd_nots, &rule.patterns, "user"));
+        let even_nots = format!("{}$a", "not ".repeat(10_000));
+        assert!(eval_expression(&even_nots, &rule.patterns, "user"));
     }
 }
