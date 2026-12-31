@@ -226,8 +226,11 @@ x86_64，24 线程，Python 3.14.10，tshark 5.0.1）：
   不依赖 tshark）；Rust 依赖已提交 `rust/Cargo.lock`，可离线/锁定构建。
 - CI 的 `Rust workspace` job 在 ubuntu-24.04 上安装 tshark 后执行
   `cargo test --workspace --locked`、`cargo build --release --workspace
-  --locked` 以及 `fnet-rs --list-features` 与 `http_ntlm.pcap` 冒烟运行；
-  Python 测试、Windows smoke 与 Docker 构建 job 保持不变。
+  --locked`、`fnet-rs --list-features` 与 `http_ntlm.pcap` 冒烟运行，并用
+  Python oracle 跑 `scripts/rust_parity.py` 冒烟（`checkBox_10,checkBox_30`
+  覆盖 `dns_arp_icmp.pcap`、`http_ntlm.pcap`）。Rust oracle 快照测试在
+  tshark 4.x（Ubuntu 24.04 自带）下只对稳定字段做断言，tshark 5.x 下固定
+  完整计数。Python 测试、Windows smoke 与 Docker 构建 job 保持不变。
 - 当前在 Linux x86_64 上验证；其他平台（macOS/Windows）尚未加入 CI 矩阵。
   发布时把 `rust/target/release/fnet-rs` 与 `fnet/` 静态资源
   （`fnet/webui/static`、`fnet/assets`，可用 `FNET_ASSETS` 覆盖）一起打包。

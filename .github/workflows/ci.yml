@@ -86,12 +86,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Install tshark
         run: |
           sudo debconf-set-selections <<< "wireshark-common wireshark-common/install-setuid boolean false"
           sudo DEBIAN_FRONTEND=noninteractive apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tshark
           tshark -v | head -2
+      - name: Install Fnet (Python oracle)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e .
       - name: Cargo test
         working-directory: rust
         run: cargo test --workspace --locked
@@ -103,6 +110,11 @@ jobs:
           FNET_HOME="$(mktemp -d)" rust/target/release/fnet-rs --list-features
           FNET_HOME="$(mktemp -d)" rust/target/release/fnet-rs \
             -C tests/data/http_ntlm.pcap --features checkBox_10,checkBox_30 --json >/dev/null
+      - name: Parity smoke (Python vs Rust)
+        run: |
+          python3 scripts/rust_parity.py --no-all-pass --no-log-fixture \
+            --fixtures tests/data/dns_arp_icmp.pcap,tests/data/http_ntlm.pcap \
+            --features checkBox_10,checkBox_30 --compare-report
 
   docker:
     name: Docker image
