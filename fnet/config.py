@@ -57,6 +57,11 @@ DEFAULTS = {
         "sql_success": "",
         "sql_time_threshold": "1.0",
         "tshark_cache": "1",
+        # 单任务 tshark 结果内存缓存：默认开启、上限 32 MB / 256 条。
+        "tshark_mem_cache": "1",
+        "tshark_mem_cache_max_mb": "32",
+        # 多协议抓包按 io,phs 协议集合前置短路不匹配的查询。
+        "tshark_protocol_prefilter": "1",
         # tshark 结果缓存上限：512 MB / 14 天，0 表示不限制该项。
         "tshark_cache_max_mb": "512",
         "tshark_cache_ttl_days": "14",

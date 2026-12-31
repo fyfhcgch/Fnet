@@ -45,7 +45,7 @@ from fnet.report import (
     is_analysis_artifact, normalise_sections, parse_report_text, render_html,
     render_markdown, write_reports,
 )
-from fnet.tools.runner import ToolBox
+from fnet.tools.runner import TSharkMemoryCache, ToolBox
 from fnet.utils.logfile import classify_input
 
 #: First bytes of every capture format ``tshark`` reads natively (classic
@@ -56,6 +56,13 @@ CAPTURE_MAGIC = (b"\xd4\xc3\xb2\xa1", b"\xa1\xb2\xc3\xd4", b"\x4d\x3c\xb2\xa1",
 
 #: ``_capture_problem`` 用它区分"硬错误（拒绝任务）"与"软警告（照常运行）"。
 WARN_PREFIX = "WARN:"
+
+#: 直接调用 ``conversations()`` 等非 ``tshark_rows`` 路径的功能无法在查询层
+#: 短路，按协议集合整功能跳过；只收录确认整段逻辑都依赖该协议的功能。
+FEATURE_PROTOCOL_GATES = {
+    "flows.udp": ("UDP", ("udp",)),
+    "flows.tcp": ("TCP", ("tcp",)),
+}
 
 
 @dataclass
@@ -107,6 +114,10 @@ class Job:
     #: every feature while ``JobManager.cancel`` writes from the HTTP thread.
     history_lock: threading.Lock = field(default_factory=threading.Lock,
                                          repr=False, compare=False)
+    #: 单任务 tshark 结果内存缓存：只在本任务的功能之间（以及同进程续跑时）
+    #: 共享，任务终态后清空释放；不同任务、不同抓包互不串用。
+    tshark_cache: TSharkMemoryCache | None = field(default=None, repr=False,
+                                                   compare=False)
 
     def __post_init__(self) -> None:
         self.log = JobLog(logger, prefix=self.id[:6])
@@ -920,6 +931,10 @@ class JobManager:
                 except Exception:  # noqa: BLE001 - artifacts are best effort
                     job.log.debug(traceback.format_exc())
         finally:
+            cache = getattr(job, "tshark_cache", None)
+            if cache is not None and job.status != "paused":
+                cache.clear()
+                job.tshark_cache = None
             if job.batch:
                 with self._lock:
                     self._active_batch = max(0, self._active_batch - 1)
@@ -933,6 +948,12 @@ class JobManager:
         job.started = job.started or _dt.datetime.now().isoformat(timespec="seconds")
         total = len(job.features)
         tshark = self.toolbox.tshark()
+        if tshark is not None:
+            if job.tshark_cache is None:
+                job.tshark_cache = tshark.memory_cache
+            elif tshark.memory_cache is not job.tshark_cache:
+                tshark.memory_cache = job.tshark_cache
+            tshark.log_sink = job.log
 
         # Merge global configuration into params without overriding user input.
         params = dict(job.params)
@@ -1040,6 +1061,14 @@ class JobManager:
     def _run_feature(self, job: Job, feature: Feature, params: dict,
                      tshark, index: int, total: int) -> None:
         """Run one handler, optionally across frame-range shards."""
+        gate = FEATURE_PROTOCOL_GATES.get(feature.handler)
+        if (gate and tshark is not None and job.kind == "pcap"
+                and getattr(tshark, "protocol_prefilter", False)):
+            present = tshark.protocols(job.pcap, cancel=job.cancel_event)
+            if present is not None and not any(
+                    name in present for name in gate[1]):
+                job.log.info(f"{feature.title}: 抓包中未出现 {gate[0]} 协议，跳过")
+                return
         base = index / total * 100
         span = 100 / total
 
@@ -1191,7 +1220,22 @@ class JobManager:
 
     def _clip_shard(self, job: Job, tshark, start: int, end: int,
                     shard_index: int) -> Path | None:
-        """Write frames ``start..end`` to a temporary pcapng for one shard."""
+        """Write frames ``start..end`` to a temporary pcapng for one shard.
+
+        同一个任务里多个分片功能使用相同的帧区间，复用已生成的切片文件，
+        这样单任务内存缓存与协议探测也能在功能之间共享同一份切片。
+        """
+        target = (job.output_dir / "shards"
+                  / f"shard-{shard_index}-{start}-{end}.pcapng")
+        try:
+            source = Path(job.pcap)
+            if (target.is_file() and target.stat().st_size > 0
+                    and target.stat().st_mtime_ns >= source.stat().st_mtime_ns):
+                from fnet.tools.runner import count_frames
+                if count_frames(target, tshark.path if tshark else ""):
+                    return target
+        except OSError:
+            pass
         return _shards.clip_shard(job, tshark, start, end, shard_index,
                                   cancel=job.cancel_event)
 
