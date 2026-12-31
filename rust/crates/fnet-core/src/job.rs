@@ -1252,7 +1252,7 @@ impl JobManager {
                 job.cancel_event.clone(),
             )
         };
-        if let Some((proto_name, _gate_label, names)) = FEATURE_PROTOCOL_GATES
+        if let Some((_handler, proto_name, names)) = FEATURE_PROTOCOL_GATES
             .iter()
             .find(|(handler, _, _)| *handler == feature.handler.as_str())
             .copied()
