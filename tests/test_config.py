@@ -26,6 +26,19 @@ class ConfigDefaultsTest(unittest.TestCase):
         self.assertGreater(len(patterns), 10)
         self.assertIn(DEFAULT_REGMATCH.split(";")[0], patterns)
 
+    def test_tshark_memory_cache_defaults_and_disable(self):
+        config = Config(self.tmp / "config.ini")
+        self.assertEqual(DEFAULTS["config"]["tshark_mem_cache"], "1")
+        self.assertEqual(DEFAULTS["config"]["tshark_mem_cache_max_mb"], "32")
+        self.assertEqual(DEFAULTS["config"]["tshark_protocol_prefilter"], "1")
+        self.assertTrue(config.get_bool("tshark_mem_cache"))
+        self.assertEqual(config.get_int("tshark_mem_cache_max_mb"), 32)
+        self.assertTrue(config.get_bool("tshark_protocol_prefilter"))
+        config.set("tshark_mem_cache", "0")
+        config.set("tshark_protocol_prefilter", "0")
+        self.assertFalse(config.get_bool("tshark_mem_cache"))
+        self.assertFalse(config.get_bool("tshark_protocol_prefilter"))
+
 
 class ConfigAccessorsTest(unittest.TestCase):
     def setUp(self):

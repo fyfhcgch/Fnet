@@ -221,6 +221,23 @@ class TSharkMemoryCacheFieldsTest(unittest.TestCase):
         self.assertNotEqual(a, f)
         self.assertNotEqual(a, g)
 
+    def test_toolbox_reads_memory_cache_and_prefilter_switches(self):
+        from fnet.tools.runner import ToolBox
+
+        config = Config(self.root / "config.ini")
+        toolbox = ToolBox(config)
+        with mock.patch.object(toolbox, "path", return_value="/stub/tshark"):
+            sh = toolbox.tshark()
+            self.assertIsNotNone(sh)
+            self.assertEqual(sh.memory_cache.max_bytes, 32 * 1024 * 1024)
+            self.assertTrue(sh.protocol_prefilter)
+            config.set("tshark_mem_cache", "0")
+            config.set("tshark_mem_cache_max_mb", "0")
+            config.set("tshark_protocol_prefilter", "0")
+            disabled = toolbox.tshark()
+            self.assertEqual(disabled.memory_cache.max_bytes, 0)
+            self.assertFalse(disabled.protocol_prefilter)
+
     def test_different_tshark_instances_do_not_share(self):
         first = self._tshark(protocol_prefilter=False)
         second = self._tshark(protocol_prefilter=False)

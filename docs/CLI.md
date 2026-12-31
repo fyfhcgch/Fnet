@@ -45,17 +45,17 @@ tshark。缓存按字节和条目数做 LRU 限制（默认 **32 MB / 256 条**�
 触发时不会返回缓存结果，也不会写入缓存。
 
 `tshark_cache=0` **只关闭磁盘 TSV 缓存**，单任务内存缓存仍然开启——它只是
-同一任务内相同查询的去重，不跨任务、不落盘，不会引入陈旧结果。如需同时关闭
-内存缓存，可在 `config.ini` 的 `[config]` 中写入可选键 `tshark_mem_cache = 0`；
-`tshark_mem_cache_max_mb` 可调整内存上限（默认 `32`）。
+同一任务内相同查询的去重，不跨任务、不落盘，不会引入陈旧结果。内存缓存可用
+`config.ini` 的 `[config]` 项 `tshark_mem_cache = 0` 关闭（默认 `1`），
+`tshark_mem_cache_max_mb` 可调整内存上限（默认 `32` MB）。
 
 多协议抓包分析前会先用一次 `tshark -r <pcap> -q -z io,phs` 探测抓包中实际
 出现的协议集合（同一任务内只探测一次）。当某个 display filter 正向要求的
 协议全部不存在时，直接返回空结果并记录“抓包中未出现 XXX 协议，跳过”，不再
 启动 tshark；`--export-objects` 对明显不存在的协议同样跳过。取反表达式、无法
 可靠解析的过滤器、带额外 tshark 选项的查询以及探测失败的情况都不会短路，
-因此结果集与不短路时一致。可在 `config.ini` 的 `[config]` 中写入可选键
-`tshark_protocol_prefilter = 0` 关闭该优化。
+因此结果集与不短路时一致。可用 `config.ini` 的 `[config]` 项
+`tshark_protocol_prefilter = 0` 关闭该优化（默认 `1`）。
 
 ## 实时抓包与 PCAP-over-IP
 
