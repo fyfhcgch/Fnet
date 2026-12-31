@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import json
 import re
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -112,8 +113,10 @@ def _eval_expression(expression: str, patterns: list, text: str) -> bool:
 
 def _compile(pattern: str, flags: int = 0) -> re.Pattern | None:
     try:
-        return re.compile(pattern, flags)
-    except re.error:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", FutureWarning)
+            return re.compile(pattern, flags)
+    except (re.error, RecursionError, OverflowError):
         return None
 
 
@@ -226,7 +229,7 @@ def parse_line_rules(text: str) -> list[Rule]:
 def parse_json(text: str) -> list[Rule]:
     try:
         data = json.loads(text)
-    except (json.JSONDecodeError, TypeError, ValueError):
+    except (json.JSONDecodeError, TypeError, ValueError, RecursionError):
         # Public entry point: malformed input yields no rules instead of an
         # exception (parse_rules callers rely on the fallback behaviour).
         return []
@@ -246,7 +249,10 @@ def parse_json(text: str) -> list[Rule]:
             continue
         compiled = []
         for value in patterns:
-            pattern = _compile(str(value), re.MULTILINE)
+            try:
+                pattern = _compile(str(value), re.MULTILINE)
+            except (TypeError, ValueError, RecursionError):
+                pattern = None
             if pattern is not None:
                 compiled.append(pattern)
         if not compiled:
@@ -254,11 +260,22 @@ def parse_json(text: str) -> list[Rule]:
         mode = str(item.get("mode") or "any").lower()
         if mode not in ("any", "all", "count"):
             mode = "any"
+        try:
+            count = int(item.get("count") or 1)
+        except (TypeError, ValueError, OverflowError):
+            count = 1
+        raw_tags = item.get("tags")
+        if isinstance(raw_tags, str):
+            tags = [raw_tags] if raw_tags else []
+        elif isinstance(raw_tags, (list, tuple)):
+            tags = [str(tag) for tag in raw_tags]
+        else:
+            tags = []
         rules.append(Rule(
             name=name, patterns=compiled, mode=mode,
-            count=int(item.get("count") or 1),
+            count=count,
             description=str(item.get("description") or ""),
-            tags=[str(tag) for tag in item.get("tags") or []],
+            tags=tags,
             level=str(item.get("level") or "warn").lower()))
     return rules
 
@@ -269,7 +286,7 @@ def parse_rules(text: str, suffix: str = "") -> list[Rule]:
     if suffix.lower() == ".json" or text.lstrip().startswith(("{", "[")):
         try:
             return parse_json(text)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError, OverflowError):
             return []
     if re.search(r"(?m)^\s*rule\s+[A-Za-z0-9_]+\s*(?::|\{)", text):
         return parse_yara(text)

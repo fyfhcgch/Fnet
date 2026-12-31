@@ -760,12 +760,16 @@ def decrypt_encrypted_part(enc_part: Mapping[str, Any], key: bytes,
     if etype is None or not cipher:
         result["error"] = "missing etype or cipher"
         return result
-    if etype in (23, 24):
-        plaintext, valid = rc4_hmac_decrypt(key, usage, cipher)
-    elif etype in (17, 18):
-        plaintext, valid = aes_hmac_sha1_decrypt(key, usage, cipher)
-    else:
-        result["error"] = f"unsupported etype {etype}"
+    try:
+        if etype in (23, 24):
+            plaintext, valid = rc4_hmac_decrypt(key, usage, cipher)
+        elif etype in (17, 18):
+            plaintext, valid = aes_hmac_sha1_decrypt(key, usage, cipher)
+        else:
+            result["error"] = f"unsupported etype {etype}"
+            return result
+    except (ValueError, TypeError, IndexError, struct.error) as exc:
+        result["error"] = f"decrypt failed: {type(exc).__name__}"
         return result
     result["plaintext"] = plaintext
     result["checksum_ok"] = valid

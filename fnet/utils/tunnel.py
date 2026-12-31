@@ -33,6 +33,9 @@ MAX_TOTAL_BYTES = 16 * 1024 * 1024
 #: Per-file guard so one huge chunk cannot exhaust the budget silently.
 MAX_FILE_BYTES = 8 * 1024 * 1024
 
+#: Cap on the gap list reported by :func:`reassemble` for malformed indices.
+MAX_MISSING = 10_000
+
 FLAG_PREFIXES = (
     "flag", "ctf", "nssctf", "ctfshow", "picoctf", "dasctf", "moectf",
     "hgame", "flagx", "n1ctf", "idf", "begin", "sctf", "iscc", "buuctf",
@@ -115,7 +118,7 @@ def _hex_bytes(value: str) -> bytes:
 def _as_float(value: Any) -> float:
     try:
         return float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0.0
 
 
@@ -485,7 +488,7 @@ def length_channel(values: Iterable[int]) -> dict:
     for value in values or []:
         try:
             numbers.append(int(value))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
     result["values"] = numbers
     if len(numbers) < CHANNEL_MIN_SAMPLES:
@@ -558,13 +561,17 @@ def timing_channel(times: Iterable[float]) -> dict:
     numbers: list[float] = []
     for value in times or []:
         try:
-            numbers.append(float(value))
-        except (TypeError, ValueError):
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
             continue
+        if math.isfinite(number):
+            numbers.append(number)
     deltas: list[float] = []
     for before, after in zip(numbers, numbers[1:]):
         if after >= before:
-            deltas.append(after - before)
+            delta = after - before
+            if math.isfinite(delta):
+                deltas.append(delta)
     result["values"] = [round(item, 6) for item in deltas]
     if len(deltas) < TIMING_MIN_SAMPLES:
         return result
@@ -573,7 +580,10 @@ def timing_channel(times: Iterable[float]) -> dict:
     ratios: dict[str, float] = {}
     # 1) 间隔直接当字符码：秒 → 毫秒/厘秒/分秒。
     for unit, scale in (("ms", 1000.0), ("cs", 100.0), ("ds", 10.0)):
-        numbers_i = [int(round(item * scale)) for item in deltas]
+        try:
+            numbers_i = [int(round(item * scale)) for item in deltas]
+        except (OverflowError, ValueError):
+            continue
         for variant, sequence in _numeric_variants(numbers_i):
             distinct = len({v for v in sequence
                             if CHANNEL_MIN <= v <= CHANNEL_MAX})
@@ -660,11 +670,27 @@ def reassemble(chunks: Iterable[Chunk]) -> dict:
     - ``"none"``: chunks had no index at all.
     """
     items = [c for c in (chunks or []) if c is not None]
-    indexed = [c for c in items if _field(c, "index") is not None]
-    unindexed = [c for c in items if _field(c, "index") is None]
+    indexed: list[tuple[int, Any]] = []
+    unindexed: list[Any] = []
+    for chunk in items:
+        raw_index = _field(chunk, "index")
+        if raw_index is None:
+            unindexed.append(chunk)
+            continue
+        try:
+            indexed.append((int(raw_index), chunk))
+        except (TypeError, ValueError, OverflowError):
+            unindexed.append(chunk)
 
-    totals = [int(_field(c, "total")) for c in items
-              if _field(c, "total") is not None]
+    totals: list[int] = []
+    for chunk in items:
+        raw_total = _field(chunk, "total")
+        if raw_total is None:
+            continue
+        try:
+            totals.append(int(raw_total))
+        except (TypeError, ValueError, OverflowError):
+            continue
     total = max(totals) if totals else None
 
     ordered: list[Any] = []
@@ -676,13 +702,14 @@ def reassemble(chunks: Iterable[Chunk]) -> dict:
     # （即帧序）拼接全部未去重的分片，missing 置空、complete 仅看是否有载荷。
     echo_id_mode = bool(
         indexed and len(indexed) > 1 and not totals
-        and len({int(_field(c, "index")) for c in indexed}) == 1)
+        and len({index for index, _chunk in indexed}) == 1)
     if echo_id_mode:
-        ordered = list(indexed) + list(unindexed)
+        ordered = [chunk for _index, chunk in indexed] + unindexed
     else:
-        for chunk in sorted(indexed, key=lambda c: (_field(c, "index"),
-                                                    _field(c, "time", 0.0))):
-            index = int(_field(chunk, "index"))
+        for index, chunk in sorted(
+                indexed,
+                key=lambda item: (item[0],
+                                  _as_float(_field(item[1], "time", 0.0)))):
             if index in seen:
                 duplicate_indices.add(index)
                 continue
@@ -697,9 +724,18 @@ def reassemble(chunks: Iterable[Chunk]) -> dict:
         end = max(indices)
         if total is not None:
             end = max(end, total)
+        if end - start + 1 > MAX_MISSING:
+            end = start + MAX_MISSING - 1
         missing = [i for i in range(start, end + 1) if i not in seen]
 
-    data = b"".join(_field(c, "data", b"") or b"" for c in ordered)
+    parts: list[bytes] = []
+    for chunk in ordered:
+        value = _field(chunk, "data", b"") or b""
+        if isinstance(value, (bytes, bytearray, memoryview)):
+            parts.append(bytes(value))
+        elif isinstance(value, str):
+            parts.append(value.encode("latin-1", "replace"))
+    data = b"".join(parts)
     encodings: list[str] = []
     for chunk in ordered:
         encoding = _field(chunk, "encoding", "") or ""
@@ -739,7 +775,7 @@ def group_sessions(entries: Iterable[Sequence[Any]]) -> dict[str, list]:
             items = tuple(entry)
         except TypeError:
             continue
-        if not items:
+        if len(items) < 2:
             continue
         if len(items) == 2:
             qname = str(items[1] or "")

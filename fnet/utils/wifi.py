@@ -17,6 +17,7 @@ from __future__ import annotations
 import re
 import struct
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from fnet.utils.pcap import hex_to_bytes
 
@@ -58,7 +59,7 @@ PMKID_KDE = bytes.fromhex("dd14000fac04")
 
 def normalize_mac(value: str) -> str:
     """Return a lower-case 12 hex digit MAC, or ``""`` when invalid."""
-    text = re.sub(r"(?i)[^0-9a-f]", "", value or "")
+    text = re.sub(r"(?i)[^0-9a-f]", "", str(value or ""))
     return text.lower() if len(text) == 12 else ""
 
 
@@ -69,7 +70,7 @@ def mac_colon(value: str) -> str:
 
 
 def normalize_pmkid(value: str) -> str:
-    text = re.sub(r"(?i)[^0-9a-f]", "", value or "")
+    text = re.sub(r"(?i)[^0-9a-f]", "", str(value or ""))
     return text.lower() if len(text) == 32 else ""
 
 
@@ -125,7 +126,7 @@ def parse_pmkid_kde(value: str) -> list[str]:
     16 byte PMKID and comma separated lists of either form.
     """
     found: list[str] = []
-    for part in re.split(r"[\s,;]+", value or ""):
+    for part in re.split(r"[\s,;]+", str(value or "")):
         raw = _hex_bytes(part)
         if not raw:
             continue
@@ -371,7 +372,7 @@ def handshake_groups(messages: list[EapolMessage]) -> dict[tuple[str, str], list
 def sae_akms(value: str) -> list[int]:
     """Return SAE AKM suite numbers present in a tshark AKM list."""
     found: list[int] = []
-    for part in re.split(r"[\s,;]+", value or ""):
+    for part in re.split(r"[\s,;]+", str(value or "")):
         token = part.strip()
         if not token:
             continue
@@ -753,9 +754,12 @@ def ccmp_decrypt_frame(tk: bytes, frame: bytes) -> dict | None:
     address2 = data[10:16]
     nonce = ccmp_nonce(address2, packet_number, info["priority"])
     aad = ccmp_aad(data[:header_len], header_len, packet_number, key_id)
-    plaintext, valid = ccm_decrypt(
-        bytes(tk or b""), nonce, aad, data[header_len + CCMP_HEADER_LEN:],
-        CCMP_MIC_LEN)
+    try:
+        plaintext, valid = ccm_decrypt(
+            bytes(tk or b""), nonce, aad, data[header_len + CCMP_HEADER_LEN:],
+            CCMP_MIC_LEN)
+    except ValueError:
+        return None
     return {
         "plaintext": plaintext,
         "pn": int.from_bytes(packet_number, "big"),

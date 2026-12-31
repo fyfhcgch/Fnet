@@ -366,19 +366,43 @@ def crypto_frames(plain: bytes) -> list[tuple[int, bytes]]:
     return chunks
 
 
+#: 重组 CRYPTO 帧的硬上限：防止畸形 offset 让缺口填充耗尽内存。
+MAX_CRYPTO_STREAM = 4 * 1024 * 1024
+
+
 def reassemble_crypto(chunks) -> bytes:
     """按 offset 重组 CRYPTO 帧数据为握手流；缺口用 0 填充并继续。"""
     bucket: dict[int, bytes] = {}
-    for offset, data in chunks or []:
-        bucket[int(offset)] = bytes(data)
+    for item in chunks or []:
+        try:
+            offset = int(item[0])
+            raw = item[1]
+        except (TypeError, ValueError, IndexError, KeyError):
+            continue
+        if isinstance(raw, (bytes, bytearray, memoryview)):
+            data = bytes(raw)
+        elif isinstance(raw, str):
+            data = raw.encode("latin-1", "replace")
+        else:
+            continue
+        if offset < 0 or offset > MAX_CRYPTO_STREAM:
+            continue
+        data = data[:MAX_CRYPTO_STREAM - offset]
+        if data:
+            bucket[offset] = data
     stream = b""
     for offset in sorted(bucket):
         data = bucket[offset]
         if offset + len(data) <= len(stream):
             continue                                  # 重复/已被覆盖的分片
         if offset > len(stream):                      # 缺口：补零（记录性损失）
-            stream += b"\x00" * (offset - len(stream))
+            gap = offset - len(stream)
+            if len(stream) + gap > MAX_CRYPTO_STREAM:
+                break
+            stream += b"\x00" * gap
         stream = stream[:offset] + data
+        if len(stream) > MAX_CRYPTO_STREAM:
+            stream = stream[:MAX_CRYPTO_STREAM]
     return stream
 
 
@@ -501,11 +525,28 @@ def initial_forensics(packets, *, limit: int = 200) -> dict:
             order.append(key)
         return item
 
-    for item in packets or []:
+    if isinstance(packets, (bytes, bytearray)):
+        packets = [bytes(packets)]
+    else:
+        try:
+            packets = list(packets or [])
+        except TypeError:
+            packets = []
+    for item in packets:
         if isinstance(item, (bytes, bytearray)):
             label, raw = "", bytes(item)
         else:
-            label, raw = str(item[0]), bytes(item[1])
+            try:
+                label = str(item[0])
+                value = item[1]
+            except (TypeError, IndexError, KeyError):
+                continue
+            if isinstance(value, (bytes, bytearray)):
+                raw = bytes(value)
+            elif isinstance(value, str):
+                raw = value.encode("latin-1", "replace")
+            else:
+                continue
         # 逐个处理合并包：Initial/0-RTT/Handshake 的 Length 给出包尾。
         offset = 0
         while offset < len(raw):

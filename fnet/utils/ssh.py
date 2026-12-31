@@ -310,8 +310,11 @@ def auth_events(messages: list[SshMessage]) -> list[dict]:
 def failure_counts(events: list[dict]) -> dict[str, int]:
     """Failures per username (unknown users grouped under ``""``)."""
     counts: dict[str, int] = {}
-    for event in events:
-        if event.get("kind") == "failure":
-            user = event.get("user") or ""
-            counts[user] = counts.get(user, 0) + 1
+    for event in events or []:
+        if not isinstance(event, dict) or event.get("kind") != "failure":
+            continue
+        user = event.get("user") or ""
+        if not isinstance(user, str):
+            user = str(user)
+        counts[user] = counts.get(user, 0) + 1
     return counts
