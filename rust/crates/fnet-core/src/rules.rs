@@ -168,7 +168,7 @@ fn push_codepoint_escape(out: &mut String, value: u32) {
     }
 }
 
-fn translate_python_regex(pattern: &str) -> String {
+fn translate_python_regex(pattern: &str) -> Option<String> {
     let chars: Vec<char> = pattern.chars().collect();
     let mut out = String::with_capacity(pattern.len());
     let mut index = 0usize;
@@ -253,20 +253,22 @@ fn translate_python_regex(pattern: &str) -> String {
             && chars[index + 1] == '?'
             && chars[index + 2] == '#'
         {
-            // Python comment group (?#...): drop it.
+            // Python comment group (?#...): drop it. An unterminated
+            // comment is invalid and must not compile as an empty pattern.
             index += 3;
             while index < chars.len() && chars[index] != ')' {
                 index += 1;
             }
-            if index < chars.len() {
-                index += 1;
+            if index >= chars.len() {
+                return None;
             }
+            index += 1;
             continue;
         }
         out.push(ch);
         index += 1;
     }
-    out
+    Some(out)
 }
 
 enum NamedGroups {
@@ -370,8 +372,9 @@ fn translate_named_groups(pattern: &str) -> NamedGroups {
                 let Some(number) = names.get(&name) else {
                     return NamedGroups::Invalid;
                 };
-                out.push('\\');
+                out.push_str("(?:\\");
                 out.push_str(&number.to_string());
+                out.push(')');
                 index = end + 1;
                 changed = true;
                 continue;
@@ -455,7 +458,10 @@ fn compile_pattern(pattern: &str, case_insensitive: bool) -> Option<Pattern> {
     if let Some(regex) = build_fast_pattern(pattern, case_insensitive) {
         return Some(Pattern::Fast(regex));
     }
-    let translated = translate_python_regex(pattern);
+    let translated = match translate_python_regex(pattern) {
+        Some(translated) => translated,
+        None => return None,
+    };
     if translated != pattern {
         if let Some(regex) = build_fast_pattern(&translated, case_insensitive) {
             return Some(Pattern::Fast(regex));
@@ -1674,6 +1680,10 @@ mod tests {
         assert!(compiled("password\\=").is_match("password=x"));
         assert!(!compiled("password\\=").is_match("passwordx"));
         assert!(compiled("(?#comment)abc").is_match("abc"));
+        assert!(compile_pattern("(?#unfinished", false).is_none());
+        let trailing_digit = compiled("^(?P<x>a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(?P=x)0$");
+        assert!(trailing_digit.is_match("abcdefghija0"));
+        assert!(!trailing_digit.is_match("abcdefghijj"));
         assert!(compiled("\\101").is_match("A"));
         assert!(compiled("\\x41\\u0042").is_match("AB"));
         assert!(compiled("\\v\\f").is_match("\x0b\x0c"));
