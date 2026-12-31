@@ -7,11 +7,11 @@
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/fyfhcgch/Fnet/pulls)
 
 Fnet 是一个面向 CTF 与流量取证的开源网络流量分析工具箱，使用 **Rust** 实现
-（`rust/` Cargo workspace，二进制 `fnet-rs`）。它把常见赛题里的“找 flag、找凭据、
+（`rust/` Cargo workspace，二进制 `fnet`）。它把常见赛题里的“找 flag、找凭据、
 解协议、还原文件”等操作集中到一个本地 WebUI 与命令行中。除了 pcap / pcapng 抓包，
 也可以直接分析 `.log` / `.txt` / `.jsonl` / `.csv` 文本日志。
 
-**English** — Fnet is a Rust CTF and network forensics toolkit (`fnet-rs` in `rust/`):
+**English** — Fnet is a Rust CTF and network forensics toolkit (`fnet` in `rust/`):
 point it at a pcap/pcapng or a plain-text log, tick the checks you need, and read
 flags, credentials, reassembled files and decrypted traffic in a local WebUI or
 from the CLI. Capture parsing is delegated to `tshark`, while logs are handled by
@@ -23,7 +23,7 @@ a built-in parser.
 
 ### 1. 安装系统依赖
 
-- **Rust stable** 工具链（edition 2021，用于构建 `fnet-rs`）
+- **Rust stable** 工具链（edition 2021，用于构建 `fnet`）
 - **`tshark`**（Wireshark 命令行工具，抓包功能必需；纯文本日志分析不需要）
 
 ### 2. 构建并运行
@@ -31,24 +31,24 @@ a built-in parser.
 ```bash
 git clone https://github.com/fyfhcgch/Fnet
 cd Fnet
-cd rust && cargo build --release && cd ..   # 产物：rust/target/release/fnet-rs
-./rust/target/release/fnet-rs
+cd rust && cargo build --release && cd ..   # 产物：rust/target/release/fnet
+./rust/target/release/fnet
 ```
 
 请从仓库根目录运行（或设置 `FNET_ASSETS=$PWD/rust/assets`），以便找到 WebUI
 静态页面、字典与默认配置。浏览器会自动打开 <http://127.0.0.1:8765>。下文示例把
-`./rust/target/release/fnet-rs` 简写为 `fnet-rs`；也可以
+`./rust/target/release/fnet` 简写为 `fnet`；也可以
 `cargo install --path rust/crates/fnet-cli` 装进 `PATH`，或
-`alias fnet-rs=$PWD/rust/target/release/fnet-rs`。常用参数：
+`alias fnet=$PWD/rust/target/release/fnet`。常用参数：
 
 ```bash
-fnet-rs --no-browser                    # 不自动打开浏览器
-fnet-rs --port 9000                     # 换端口
-fnet-rs capture.pcapng                  # 启动并预选流量包
-fnet-rs access.log                      # 启动并预选文本日志
-fnet-rs capture.pcapng --features checkBox_10,http.extract
-fnet-rs --doctor                        # 检查 tshark / java / hashcat 等
-fnet-rs --list-features                 # 列出 57 个功能与复选框编号
+fnet --no-browser                    # 不自动打开浏览器
+fnet --port 9000                     # 换端口
+fnet capture.pcapng                  # 启动并预选流量包
+fnet access.log                      # 启动并预选文本日志
+fnet capture.pcapng --features checkBox_10,http.extract
+fnet --doctor                        # 检查 tshark / java / hashcat 等
+fnet --list-features                 # 列出 57 个功能与复选框编号
 ```
 
 WebUI 顶栏可切换中文 / English；大文件上传显示进度并可按 `Esc` 取消，
@@ -59,54 +59,54 @@ WebUI 顶栏可切换中文 / English；大文件上传显示进度并可按 `Es
 
 ```bash
 # 运行默认勾选的功能，日志直接打印到终端
-fnet-rs -C capture.pcapng
+fnet -C capture.pcapng
 
 # 运行全部 57 个功能
-fnet-rs -C capture.pcapng --all
+fnet -C capture.pcapng --all
 
 # 直接分析文本日志：默认选中 5 项日志功能，不需要 tshark
-fnet-rs -C /var/log/auth.log
-fnet-rs -C ceph.log --features checkBox_61,checkBox_64
+fnet -C /var/log/auth.log
+fnet -C ceph.log --features checkBox_61,checkBox_64
 
 # 多源日志交叉关联：docker/容器执行日志 + kube-apiserver 审计日志
-fnet-rs -C docker.log --features checkBox_65 \
+fnet -C docker.log --features checkBox_65 \
   --param log_extra_paths=/var/log/kube-apiserver.log,/var/log/ceph.log
 
 # 工控：Modbus 寄存器隐写检测（自动解码藏进寄存器写请求的 ASCII/flag）
-fnet-rs -C modbus_traffic.pcap --features checkBox_11
+fnet -C modbus_traffic.pcap --features checkBox_11
 
 # SNMP：community 凭据、OID/值、SNMPv3 USM 用户与 Trap 目标
-fnet-rs -C snmp_traffic.pcap --features checkBox_67
+fnet -C snmp_traffic.pcap --features checkBox_67
 
 # 只运行指定功能（复选框编号或 handler 均可）
-fnet-rs -C capture.pcapng --features checkBox_10,webshell.decrypt
+fnet -C capture.pcapng --features checkBox_10,webshell.decrypt
 
 # 传入功能参数
-fnet-rs -C capture.pcapng --features checkBox_37 \
+fnet -C capture.pcapng --features checkBox_37 \
   --param webshell_password=pass --param shiro_key=<base64>
 
 # 机器可读输出（任务、findings、统计、产出）
-fnet-rs -C capture.pcapng --features checkBox_10 --json
+fnet -C capture.pcapng --features checkBox_10 --json
 
 # 无状态功能按帧区间分片；已知 WPA PSK / Kerberos 密钥时直接解密
-fnet-rs -C capture.pcapng --features checkBox_10 --shards 4
-fnet-rs -C wifi.pcap --features checkBox_18 --wpa-psk 'password'
-fnet-rs -C krb5.pcap --features checkBox_45 --keytab /etc/krb5.keytab
+fnet -C capture.pcapng --features checkBox_10 --shards 4
+fnet -C wifi.pcap --features checkBox_18 --wpa-psk 'password'
+fnet -C krb5.pcap --features checkBox_45 --keytab /etc/krb5.keytab
 
 # 导入自定义正则/YARA 子集规则，命中写入 findings
-fnet-rs -C capture.pcapng --features checkBox_30 --rules rules.yar
+fnet -C capture.pcapng --features checkBox_30 --rules rules.yar
 
 # 继续已暂停/中断的任务，或对比两个任务的发现
-fnet-rs --resume <job-id>
-fnet-rs --compare <base-job-id> <target-job-id> --json
+fnet --resume <job-id>
+fnet --compare <base-job-id> <target-job-id> --json
 
 # MCP stdio 服务器：把功能列表/分析/findings/帧上下文/报告/对比/续跑/历史暴露为 MCP 工具（JSON-RPC 2.0）
-fnet-rs --mcp
+fnet --mcp
 # 预载默认抓包或日志，analyze 工具可省略 pcap_path
-fnet-rs --mcp capture.pcapng
+fnet --mcp capture.pcapng
 
 # PCAP-over-IP：监听 127.0.0.1:18000 接收 pcap 字节流，连接关闭后自动分析
-fnet-rs --pcap-over-ip 18000 --features checkBox_10
+fnet --pcap-over-ip 18000 --features checkBox_10
 ```
 
 输入校验分三档：正常抓包或日志照常分析；扩展名/魔数合法但内容损坏的抓包会给出
@@ -126,7 +126,7 @@ tshark 字段提取默认启用磁盘缓存与超时重试，可通过 `config.i
 超出后按最近最少使用自动淘汰，也可随时手动清理：
 
 ```bash
-fnet-rs --clean-cache
+fnet --clean-cache
 ```
 
 ## WebUI 界面
@@ -216,12 +216,12 @@ tshark），日志解析带缓存，协议解析与加解密为原生实现。�
 | `etl2pcapng`           | Windows ETL 转 pcapng            | 可选     |
 | `pyrdp-player`         | RDP 会话回放                     | 可选     |
 
-用 `fnet-rs --doctor` 查看本机检测结果；缺失的可选工具只会让对应功能降级，
+用 `fnet --doctor` 查看本机检测结果；缺失的可选工具只会让对应功能降级，
 不影响其它分析。
 
 ## 功能一览
 
-`fnet-rs` 覆盖全部 **57 个复选框功能**、9 个 `protocols.*` 协议处理器与 7 个额外
+`fnet` 覆盖全部 **57 个复选框功能**、9 个 `protocols.*` 协议处理器与 7 个额外
 处理器（共 73 个已注册 handler）。完整列表与每个功能的输入/输出、依赖见
 [`docs/FEATURES.md`](docs/FEATURES.md)。分类概览：
 
@@ -244,11 +244,11 @@ tshark），日志解析带缓存，协议解析与加解密为原生实现。�
 
 ```
 Fnet/
-├── rust/                  Rust 实现（Cargo workspace，fnet-rs）
+├── rust/                  Rust 实现（Cargo workspace，fnet）
 │   ├── crates/fnet-core/      配置/注册表/findings/报告/tshark/pcap/日志/任务/规则
 │   ├── crates/fnet-features/  57 个复选框功能 + protocols.* + 额外处理器
 │   ├── crates/fnet-web/       axum WebUI API、MCP stdio、PCAP-over-IP、实时抓包
-│   ├── crates/fnet-cli/       fnet-rs 二进制
+│   ├── crates/fnet-cli/       fnet 二进制
 │   ├── crates/fnet-bench/     原生 pcap 读取/解码微基准
 │   ├── assets/                字典、Shiro 密钥、图标、默认配置
 │   └── webui/static/          WebUI 单页前端（app.js / style.css / index.html）
@@ -263,7 +263,7 @@ Fnet/
 ```bash
 cd rust
 cargo test --workspace        # 365 项单元/契约/快照测试
-cargo build --release         # 产物：rust/target/release/fnet-rs
+cargo build --release         # 产物：rust/target/release/fnet
 cd ..
 node --check rust/webui/static/app.js
 ```
@@ -271,7 +271,7 @@ node --check rust/webui/static/app.js
 Rust 测试覆盖核心基础设施（82 项）、功能处理器与协议/加解密单元测试（254 项）、
 快照/样例断言（7 项）、WebUI API/MCP（19 项）与 CLI（3 项），共 365 项。CI 在
 ubuntu-24.04 上安装 `tshark` 后运行 `cargo test --workspace --locked`、release
-构建与 CLI 冒烟，并构建/冒烟测试 Docker 镜像（镜像内同样运行 `fnet-rs` + tshark）。
+构建与 CLI 冒烟，并构建/冒烟测试 Docker 镜像（镜像内同样运行 `fnet` + tshark）。
 GitHub Pages 站点由 `master` 根目录的 `index.md`、`manual/` 与 `_config.yml` 构建。
 
 ## 许可证

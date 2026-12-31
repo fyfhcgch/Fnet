@@ -9,16 +9,16 @@ description: Fnet 无界面用法：参数、功能选择、参数传递、批�
 终端，适合批量处理、脚本和没有图形界面的机器。第一次使用建议先跟着
 [实战教程]({{ '/manual/tutorial/' | relative_url }})走一遍。
 
-下文命令使用 `fnet-rs`（构建见[安装与启动]({{ '/manual/install/' | relative_url }})；
-`fnet-rs` 指 `rust/target/release/fnet-rs`，可加入 `PATH` 或设置别名）。
+下文命令使用 `fnet`（构建见[安装与启动]({{ '/manual/install/' | relative_url }})；
+`fnet` 指 `rust/target/release/fnet`，可加入 `PATH` 或设置别名）。
 
 ## 基本用法
 
 ```bash
-fnet-rs -C capture.pcapng                    # 抓包：只跑默认勾选项
-fnet-rs -C access.log                        # 日志：默认跑 5 项日志功能
-fnet-rs -C capture.pcapng --all              # 全部 57 个功能
-fnet-rs -C capture.pcapng --features checkBox_10,http.extract
+fnet -C capture.pcapng                    # 抓包：只跑默认勾选项
+fnet -C access.log                        # 日志：默认跑 5 项日志功能
+fnet -C capture.pcapng --all              # 全部 57 个功能
+fnet -C capture.pcapng --features checkBox_10,http.extract
 ```
 
 `-C` 接受 pcap / pcapng 抓包，也接受 `.log` / `.txt` / `.jsonl` / `.csv` 文本
@@ -45,15 +45,15 @@ HTML 报告: .../report.html
 
 ## 功能与参数覆盖
 
-`fnet-rs` 实现了全部 57 个复选框功能、9 个 `protocols.*` 与 7 个额外处理器，支持
+`fnet` 实现了全部 57 个复选框功能、9 个 `protocols.*` 与 7 个额外处理器，支持
 `--features`、`--all`、`--param`、`--rules`、`--resume`、`--compare`、`--json`、
 `--list-features`、`--doctor`、`--mcp`、`--pcap-over-ip` 与 WebUI 参数。
 
 ```bash
 cd rust && cargo build --release && cd ..
-FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs \
+FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet \
   -C capture.pcapng --features checkBox_10,checkBox_30 --json
-FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs \
+FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet \
   -C access.log --features checkBox_61,checkBox_62,checkBox_63,checkBox_64
 ```
 
@@ -133,7 +133,7 @@ FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs \
 脚本、CI 与流水线消费：
 
 ```bash
-fnet-rs -C capture.pcapng --features checkBox_10 --json > result.json
+fnet -C capture.pcapng --features checkBox_10 --json > result.json
 jq -r '.job.status, .count,
   (.findings[] | select(.kind == "credential" or .kind == "hash" or .kind == "flag")
    | "\(.kind) \(.summary)")' result.json
@@ -147,22 +147,22 @@ JSON 顶层包含 `ok`、`job`、`findings`、`count`、`kinds`、`stats` 与
 任务会在每个功能结束时把进度写进 `job.json`。暂停或中断后可以续跑：
 
 ```bash
-fnet-rs -C capture.pcapng --all
+fnet -C capture.pcapng --all
 # Ctrl+C 或 WebUI 里点“暂停”后，用任务 id 继续
-fnet-rs --resume 3f9c2a1b7d4e5f60
+fnet --resume 3f9c2a1b7d4e5f60
 ```
 
 无状态功能（关键字扫描、协议统计等）支持按帧区间分片，适合大包多核加速：
 
 ```bash
-fnet-rs -C capture.pcapng --features checkBox_10 --shards 4
+fnet -C capture.pcapng --features checkBox_10 --shards 4
 ```
 
 流重组、解密类功能需要完整会话，永远整包执行；分片只影响注册表里
 `shardable=True` 的功能。对比两个任务的发现：
 
 ```bash
-fnet-rs --compare 3f9c2a1b7d4e5f60 8a1b2c3d4e5f6071 --json
+fnet --compare 3f9c2a1b7d4e5f60 8a1b2c3d4e5f6071 --json
 ```
 
 结果包含 `added`、`removed`、`common` 与按类别统计，WebUI 的“任务历史 →
@@ -172,15 +172,15 @@ fnet-rs --compare 3f9c2a1b7d4e5f60 8a1b2c3d4e5f6071 --json
 
 ```bash
 # 已知 Wi-Fi PSK：解密 802.11 数据帧，再把明文送回 HTTP/DNS/凭据分析
-fnet-rs -C wifi.pcap --features checkBox_18 --wpa-psk 'password'
+fnet -C wifi.pcap --features checkBox_18 --wpa-psk 'password'
 
 # Kerberos：keytab、账号口令或原始密钥
-fnet-rs -C krb5.pcap --features checkBox_45 --keytab /etc/krb5.keytab
-fnet-rs -C krb5.pcap --features checkBox_45 \
+fnet -C krb5.pcap --features checkBox_45 --keytab /etc/krb5.keytab
+fnet -C krb5.pcap --features checkBox_45 \
   --kerberos-password 'P@ssw0rd' --kerberos-key 0123456789abcdef
 
 # 自定义规则：逐行正则，或 YARA 子集（strings/condition）
-fnet-rs -C capture.pcapng --features checkBox_30 --rules rules.yar
+fnet -C capture.pcapng --features checkBox_30 --rules rules.yar
 ```
 
 规则命中的结果类别是 `rule`，会出现在 `findings.json`、CSV 与报告里。
@@ -194,7 +194,7 @@ WebUI 导入的规则保存在 `paths.rules_file`，后续任务会自动沿用�
 set -u
 for input in samples/*.pcapng logs/*.log; do
   echo "== $input"
-  fnet-rs -C "$input" --all \
+  fnet -C "$input" --all \
     --param tls_keylog="$HOME/keys/sslkeys.log" || echo "  失败: $?"
 done
 ```
@@ -202,7 +202,7 @@ done
 每个任务有独立目录，互不覆盖。需要把配置、缓存与日志隔离到别处时：
 
 ```bash
-FNET_HOME=/tmp/fnet-batch fnet-rs -C a.pcapng --all
+FNET_HOME=/tmp/fnet-batch fnet -C a.pcapng --all
 ```
 
 ## 退出码

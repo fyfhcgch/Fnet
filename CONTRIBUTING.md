@@ -10,12 +10,12 @@
 
 ```bash
 cd rust
-cargo build --release --workspace          # 产物：rust/target/release/fnet-rs
+cargo build --release --workspace          # 产物：rust/target/release/fnet
 cargo test --workspace                     # 全量测试
 cd ..
-FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet-rs --no-browser
-FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet-rs --list-features
-FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet-rs --doctor
+FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet --no-browser
+FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet --list-features
+FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet --doctor
 node --check rust/webui/static/app.js
 ```
 
@@ -28,7 +28,7 @@ node --check rust/webui/static/app.js
 | `rust/crates/fnet-core/` | 路径/配置/注册表/findings/报告/tshark/pcap/日志/任务/规则/编解码 |
 | `rust/crates/fnet-features/` | 57 个复选框功能、9 个 `protocols.*` 与 7 个额外处理器 |
 | `rust/crates/fnet-web/` | axum WebUI API、MCP stdio、PCAP-over-IP、实时抓包 |
-| `rust/crates/fnet-cli/` | `fnet-rs` 二进制与参数解析 |
+| `rust/crates/fnet-cli/` | `fnet` 二进制与参数解析 |
 | `rust/assets/` | 字典、Shiro 密钥、图标、默认配置 |
 | `rust/webui/static/` | WebUI 单页前端（`index.html` / `app.js` / `style.css`） |
 | `docs/` | 架构、功能、WebUI、安全、Rust 与发布说明 |

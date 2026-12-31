@@ -1,7 +1,7 @@
 # CLI 使用说明
 
-Fnet 使用 Rust 实现 `fnet-rs`（`rust/target/release/fnet-rs`）。下文命令写作
-`fnet-rs`。
+Fnet 使用 Rust 实现 `fnet`（`rust/target/release/fnet`）。下文命令写作
+`fnet`。
 
 Fnet 除了本地 WebUI（见 [docs/WEBUI.md](WEBUI.md)），还提供三种命令行运行
 模式：无界面分析、PCAP-over-IP 接入与 MCP server，共用同一套功能目录、任务管线与
@@ -10,17 +10,17 @@ Fnet 除了本地 WebUI（见 [docs/WEBUI.md](WEBUI.md)），还提供三种命�
 ## 无界面分析（`-C`）
 
 ```bash
-fnet-rs -C capture.pcapng                          # 默认勾选项
-fnet-rs -C access.log                              # 日志默认 5 项
-fnet-rs -C capture.pcapng --features checkBox_10,http.extract
-fnet-rs -C capture.pcapng --json                   # 机器可读输出
+fnet -C capture.pcapng                          # 默认勾选项
+fnet -C access.log                              # 日志默认 5 项
+fnet -C capture.pcapng --features checkBox_10,http.extract
+fnet -C capture.pcapng --json                   # 机器可读输出
 ```
 
 `-C` 的输入既可以是 pcap/pcapng 抓包，也可以是 `.log`/`.txt`/`.out`/`.jsonl`/
 `.ndjson`/`.json`/`.csv`/`.tsv` 文本日志。日志任务使用内置解析器并默认选中
 “日志分析”分类的 5 项功能，不依赖 `tshark`。
 
-完整参数见 `fnet-rs --help` 与 README 的「无界面分析」一节；
+完整参数见 `fnet --help` 与 README 的「无界面分析」一节；
 `--shards` 分片与 `--resume` 断点续跑见 [docs/ARCHITECTURE.md](ARCHITECTURE.md)。
 
 ## tshark 结果缓存
@@ -31,7 +31,7 @@ tshark 字段提取按「命令 + 抓包大小/mtime」缓存成 TSV，默认上
 填 `0` 关闭对应限制；也可以随时手动清理：
 
 ```bash
-fnet-rs --clean-cache
+fnet --clean-cache
 ```
 
 缓存只影响速度，删掉不会丢任何分析结果。
@@ -68,9 +68,9 @@ WebUI 工具栏的「实时抓包」由 tshark 直接抓网卡并写入 `<cache>
 ### 启动监听
 
 ```bash
-fnet-rs --pcap-over-ip 18000                       # 监听 127.0.0.1:18000
-fnet-rs --pcap-over-ip 18000 --features checkBox_10,webshell.decrypt
-fnet-rs --pcap-over-ip 18000 --host 0.0.0.0        # 明确放开监听地址
+fnet --pcap-over-ip 18000                       # 监听 127.0.0.1:18000
+fnet --pcap-over-ip 18000 --features checkBox_10,webshell.decrypt
+fnet --pcap-over-ip 18000 --host 0.0.0.0        # 明确放开监听地址
 ```
 
 * 第一个位置参数之外的 `PORT` 是必填的端口号；监听地址默认
@@ -116,7 +116,7 @@ const sock = net.createConnection(18000, "127.0.0.1", () => {
 创建分析任务——与 WebUI 上传、CLI `-C` 走完全相同的管线：日志、
 `findings.json` / `findings.csv` 与三份报告都写入该任务的输出目录。
 Ctrl+C 退出监听时会逐个打印已完成任务的状态与输出目录；被中断的任务可以
-用 `fnet-rs --resume <job-id>` 继续跑。
+用 `fnet --resume <job-id>` 继续跑。
 
 ### 安全默认
 
@@ -138,9 +138,9 @@ Claude Desktop、Claude Code 或任何支持 stdio transport 的 LLM 客户端�
 ### 启动
 
 ```bash
-fnet-rs --mcp                  # 纯 stdio 服务，等待 JSON-RPC
-fnet-rs --mcp capture.pcapng   # 预载默认抓包或日志，analyze 可省略 pcap_path
-fnet-rs --mcp --features checkBox_10,webshell.decrypt   # 预设默认功能集
+fnet --mcp                  # 纯 stdio 服务，等待 JSON-RPC
+fnet --mcp capture.pcapng   # 预载默认抓包或日志，analyze 可省略 pcap_path
+fnet --mcp --features checkBox_10,webshell.decrypt   # 预设默认功能集
 ```
 
 协议要点（与主流 MCP 客户端的 stdio transport 一致）：
@@ -200,7 +200,7 @@ fnet-rs --mcp --features checkBox_10,webshell.decrypt   # 预设默认功能集
   服务器不写死任何绝对路径；输出目录走 `fnet-core::paths` / `JobManager` 的既有
   机制。客户端能传任意可读路径，等于把本机读权限交给 LLM——只在自己信任
   的机器上接入，敏感抓包或日志建议放在专用目录并用 `FNET_HOME` 隔离任务缓存。
-* **权限对等**：MCP 客户端触发的是本机 `fnet-rs` 进程，会以运行它的账号
+* **权限对等**：MCP 客户端触发的是本机 `fnet` 进程，会以运行它的账号
   调用 tshark 等外部工具；不要在服务器或高权限账号下长期挂 `--mcp`。
 * **同步阻塞**：`analyze`、`resume_job` 等任务结束才返回，大抓包或大日志会让
   这一条工具调用持续较久，客户端侧需要可接受的超时设置。
@@ -213,7 +213,7 @@ fnet-rs --mcp --features checkBox_10,webshell.decrypt   # 预设默认功能集
 {
   "mcpServers": {
     "fnet": {
-      "command": "/path/to/Fnet/rust/target/release/fnet-rs",
+      "command": "/path/to/Fnet/rust/target/release/fnet",
       "args": ["--mcp"],
       "env": {
         "FNET_HOME": "/tmp/fnet-mcp",
@@ -224,13 +224,13 @@ fnet-rs --mcp --features checkBox_10,webshell.decrypt   # 预设默认功能集
 }
 ```
 
-Windows 下把 `command` 换成 `fnet-rs.exe` 的绝对路径，并设置 `FNET_ASSETS`：
+Windows 下把 `command` 换成 `fnet.exe` 的绝对路径，并设置 `FNET_ASSETS`：
 
 ```json
 {
   "mcpServers": {
     "fnet": {
-      "command": "D:\\Fnet\\rust\\target\\release\\fnet-rs.exe",
+      "command": "D:\\Fnet\\rust\\target\\release\\fnet.exe",
       "args": ["--mcp", "D:\\ctf\\wifi.pcap"],
       "env": { "FNET_ASSETS": "D:\\Fnet\\rust\\assets" }
     }

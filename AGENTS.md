@@ -1,12 +1,12 @@
 # AGENTS.md
 
-Fnet is a Rust CTF/forensics traffic analyser (`rust/` Cargo workspace, binary `fnet-rs`). One core (`fnet-core` + `fnet-features` + `fnet-web` + `fnet-cli`) powers both the local WebUI and the headless CLI; `tshark` does all protocol parsing. User-facing docs, UI strings and log assertions are in Chinese — keep them consistent.
+Fnet is a Rust CTF/forensics traffic analyser (`rust/` Cargo workspace, binary `fnet`). One core (`fnet-core` + `fnet-features` + `fnet-web` + `fnet-cli`) powers both the local WebUI and the headless CLI; `tshark` does all protocol parsing. User-facing docs, UI strings and log assertions are in Chinese — keep them consistent.
 
 ## Commands
 
 - Runtime needs Rust stable (edition 2021) and `tshark` on `PATH`. Text-log analysis does not need `tshark`.
-- Run from the repo root: `./rust/target/release/fnet-rs --no-browser` (build first with `cd rust && cargo build --release --workspace`). Running from the repo root lets `fnet-rs` find `rust/assets` and `rust/webui/static`; override assets with `FNET_ASSETS=$PWD/rust/assets`.
-- Headless: `./rust/target/release/fnet-rs -C capture.pcapng --features checkBox_10,webshell.decrypt --param key=value`.
+- Run from the repo root: `./rust/target/release/fnet --no-browser` (build first with `cd rust && cargo build --release --workspace`). Running from the repo root lets `fnet` find `rust/assets` and `rust/webui/static`; override assets with `FNET_ASSETS=$PWD/rust/assets`.
+- Headless: `./rust/target/release/fnet -C capture.pcapng --features checkBox_10,webshell.decrypt --param key=value`.
 - Introspection: `--list-features`, `--list-tools`, `--doctor`.
 - Isolate dev runs with `FNET_HOME=/tmp/fnet-dev ...`; otherwise config/logs/cache go to XDG dirs (`~/.cache/fnet/jobs/<id>/`, `~/.local/state/fnet/logs/`).
 - Tests: `cd rust && cargo test --workspace`

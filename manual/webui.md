@@ -8,13 +8,13 @@ description: Fnet WebUI 完整使用说明：上传与批量、勾选功能、�
 ## 启动与访问
 
 ```bash
-fnet-rs                 # 自动打开 http://127.0.0.1:8765
-fnet-rs --no-browser    # 只启动服务
+fnet                 # 自动打开 http://127.0.0.1:8765
+fnet --no-browser    # 只启动服务
 # 从仓库根目录直接运行二进制（或设置 FNET_ASSETS）
-FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs --no-browser
+FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet --no-browser
 ```
 
-`fnet-rs` 是 Rust 实现，WebUI 与 `/api/*` 均为其原生后端。WebUI 默认只监听本机，
+`fnet` 是 Rust 实现，WebUI 与 `/api/*` 均为其原生后端。WebUI 默认只监听本机，
 启动时生成随机 token 并注入页面，所有写操作都要带 `X-Fnet-Token`。服务用 Ctrl+C
 停止，也可以在“文件”菜单里选择“停止 WebUI 服务”。构建与已知差异见
 [Rust 加速版]({{ '/manual/rust/' | relative_url }})。

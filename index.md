@@ -9,7 +9,7 @@ description: Rust 重写的 CTF 与流量取证工具箱：把 pcap 或文本日
   <p class="tagline">面向 CTF 与流量取证的开源流量分析工具箱</p>
   <p class="lead">
     把 pcap / pcapng 或文本日志拖进浏览器，勾选要查的项，就能拿到 flag、凭据、
-    还原的文件和解密后的流量。使用 <strong>Rust</strong> 实现（<code>fnet-rs</code>），
+    还原的文件和解密后的流量。使用 <strong>Rust</strong> 实现（<code>fnet</code>），
     全部在本机运行；抓包解析交给 tshark，日志分析由内置解析器完成。
   </p>
   <p class="cta-row">
@@ -24,9 +24,9 @@ description: Rust 重写的 CTF 与流量取证工具箱：把 pcap 或文本日
   </p>
 </div>
 
-## Rust 实现 `fnet-rs`
+## Rust 实现 `fnet`
 
-- **完整覆盖**：`rust/` Cargo workspace 实现 `fnet-rs`，覆盖全部 **57 个复选框功能**、
+- **完整覆盖**：`rust/` Cargo workspace 实现 `fnet`，覆盖全部 **57 个复选框功能**、
   9 个 `protocols.*` 处理器与 7 个额外处理器（共 73 个已注册 handler），WebUI、CLI、
   MCP、PCAP-over-IP 与实时抓包均为 Rust 原生实现。
 - **更快**：10 MB 抓包 462 ms（峰值 RSS 161 MB），100 MB 抓包 1.56 s（原生流式
@@ -64,7 +64,7 @@ description: Rust 重写的 CTF 与流量取证工具箱：把 pcap 或文本日
 <div class="feature-grid why-grid">
   <div class="card">
     <h3>一条命令，本地可用</h3>
-    <p><code>fnet-rs</code> 构建后即可运行，无数据库、无云端，断网也能分析。</p>
+    <p><code>fnet</code> 构建后即可运行，无数据库、无云端，断网也能分析。</p>
   </div>
   <div class="card">
     <h3>按赛题组织功能</h3>
@@ -103,9 +103,9 @@ brew install wireshark         # macOS
     <pre><code>git clone https://github.com/fyfhcgch/Fnet
 cd Fnet
 cd rust &amp;&amp; cargo build --release &amp;&amp; cd ..
-./rust/target/release/fnet-rs</code></pre>
+./rust/target/release/fnet</code></pre>
     浏览器会自动打开 <code>http://127.0.0.1:8765</code>。请从仓库根目录运行
-    <code>fnet-rs</code>（或设置 <code>FNET_ASSETS=$PWD/rust/assets</code>）以找到
+    <code>fnet</code>（或设置 <code>FNET_ASSETS=$PWD/rust/assets</code>）以找到
     <code>rust/assets</code> 与 <code>rust/webui/static</code>。
   </li>
   <li>
@@ -120,7 +120,7 @@ cd rust &amp;&amp; cargo build --release &amp;&amp; cd ..
 
 <p class="note">
   <strong>无界面也能用：</strong>
-  <code>./rust/target/release/fnet-rs -C capture.pcapng --features checkBox_10,webshell.decrypt</code>，
+  <code>./rust/target/release/fnet -C capture.pcapng --features checkBox_10,webshell.decrypt</code>，
   结果与报告路径会直接打印在终端。详见<a href="{{ '/manual/cli/' | relative_url }}">命令行手册</a>。
 </p>
 
@@ -262,7 +262,7 @@ cd rust &amp;&amp; cargo build --release &amp;&amp; cd ..
   <li>
     <a href="{{ '/manual/rust/' | relative_url }}">
       <strong>Rust 加速版</strong>
-      <span>构建 fnet-rs、功能覆盖、测试、性能基准与已知差异</span>
+      <span>构建 fnet、功能覆盖、测试、性能基准与已知差异</span>
     </a>
   </li>
   <li>

@@ -225,7 +225,7 @@ fn handle_connection(
     }
 }
 
-/// Blocking listener used by ``fnet-rs --pcap-over-ip PORT``.
+/// Blocking listener used by ``fnet --pcap-over-ip PORT``.
 #[allow(clippy::too_many_arguments)]
 pub fn run_server(
     config: &Config,

@@ -1,6 +1,6 @@
 # Fnet Rust 实现说明
 
-Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet-rs`），覆盖全部
+Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet`），覆盖全部
 **57 个复选框功能**、9 个 `protocols.*` 协议处理器与 7 个额外处理器（共 73 个
 已注册 handler），以及 WebUI HTTP API、MCP stdio、PCAP-over-IP 与实时抓包。
 
@@ -14,22 +14,22 @@ Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet-rs`），覆
 ```bash
 cd rust
 cargo test --workspace        # 365 项单元/契约/快照测试
-cargo build --release         # 产物：rust/target/release/fnet-rs
+cargo build --release         # 产物：rust/target/release/fnet
 cd ..
 
 # 建议用独立 FNET_HOME 隔离配置/缓存/日志；从仓库根目录运行以自动找到 rust/assets 与 rust/webui/static
-FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs \
+FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet \
     -C tests/data/http_ntlm.pcap \
     --features checkBox_10,checkBox_30,checkBox_39 --json
 
 # 日志输入（不需要 tshark）
-FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs \
+FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet \
     -C access.log --features checkBox_61,checkBox_62,checkBox_63,checkBox_64 --json
 
 # WebUI / MCP / PCAP-over-IP
-FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs --no-browser
-FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs --mcp
-FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs --pcap-over-ip 18000
+FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet --no-browser
+FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet --mcp
+FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet --pcap-over-ip 18000
 ```
 
 - 资源查找顺序：`FNET_ASSETS` → 可执行文件同级/向上查找 `assets` 或
@@ -56,7 +56,7 @@ FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs --pcap-over-ip 18000
 - `fnet-web`：axum WebUI HTTP API（`X-Fnet-Token` / `?token=` 鉴权、
   `/api/health` 与静态资源公开、CSP nonce 注入）、MCP stdio（8 个工具）、
   PCAP-over-IP、实时抓包与任务控制。
-- `fnet-cli`：`fnet-rs` 二进制，参数解析、无界面运行、WebUI 启动与退出码。
+- `fnet-cli`：`fnet` 二进制，参数解析、无界面运行、WebUI 启动与退出码。
 - `fnet-bench`：原生 pcap 读取/解码微基准。
 
 ## 功能覆盖
@@ -106,9 +106,9 @@ tshark）、日志解析缓存、原生 TCP 流重组与协议解析、加解密
 - 实时抓包：`GET /api/capture/interfaces`、`GET /api/capture/status`、
   `POST /api/capture/start`、`POST /api/capture/stop`（SIGINT 停止，服务关闭时
   自动收尾）；
-- MCP stdio：`fnet-rs --mcp` 暴露 `list_features`、`analyze`、`get_findings`、
+- MCP stdio：`fnet --mcp` 暴露 `list_features`、`analyze`、`get_findings`、
   `get_packet`、`compare_jobs`、`get_report`、`resume_job`、`list_jobs`；
-- PCAP-over-IP：`fnet-rs --pcap-over-ip PORT` 校验 pcap/pcapng 流、落盘
+- PCAP-over-IP：`fnet --pcap-over-ip PORT` 校验 pcap/pcapng 流、落盘
   `<FNET_HOME>/cache/pcap-over-ip/` 并自动创建分析任务。
 
 ## 已知差异与限制
@@ -138,15 +138,15 @@ tshark）、日志解析缓存、原生 TCP 流重组与协议解析、加解密
 - 需要 Rust stable 与 `tshark`；依赖已提交 `rust/Cargo.lock`，可锁定构建。
 - CI 的 `Rust workspace` job 在 ubuntu-24.04 上安装 tshark 后执行
   `cargo test --workspace --locked`、`cargo build --release --workspace
-  --locked` 以及 `fnet-rs --list-features` 与 `tests/data/http_ntlm.pcap` 冒烟；
+  --locked` 以及 `fnet --list-features` 与 `tests/data/http_ntlm.pcap` 冒烟；
   `Docker image` job 构建 `Dockerfile`（Rust 多阶段构建 + tshark 运行时）并
   冒烟测试 `/api/health`；`Publish image to GHCR` 在标签或手动触发时发布镜像。
 - 当前在 Linux x86_64 上验证；其他平台（macOS/Windows）尚未加入 CI 矩阵。
-- 发布产物：`rust/target/release/fnet-rs` 二进制 + `rust/assets` +
+- 发布产物：`rust/target/release/fnet` 二进制 + `rust/assets` +
   `rust/webui/static`（或容器镜像 `ghcr.io/fyfhcgch/fnet`）。本地复核：
 
 ```bash
 cd rust && cargo test --workspace && cargo build --release --workspace && cd ..
-FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs \
+FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet \
   -C tests/data/http_ntlm.pcap --features checkBox_10,checkBox_30 --json
 ```

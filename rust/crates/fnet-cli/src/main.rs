@@ -1,4 +1,4 @@
-//! ``fnet-rs`` command line entry point: parity port of ``fnet/cli.py``.
+//! ``fnet`` command line entry point: parity port of ``fnet/cli.py``.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,7 +24,7 @@ use serde_json::{json, Map, Value};
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "fnet-rs",
+    name = "fnet",
     disable_version_flag = true,
     about = "Fnet - CTF 流量分析工具箱 2.21.3"
 )]

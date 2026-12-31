@@ -1,13 +1,13 @@
 # 功能说明
 
-Fnet 共 **57 个分析功能**、**14 个分类**，由 Rust 版 `fnet-rs` 实现并覆盖全部
+Fnet 共 **57 个分析功能**、**14 个分类**，由 Rust 版 `fnet` 实现并覆盖全部
 57 项与所有额外处理器。WebUI 侧栏按分类折叠展示；CLI 用复选框编号（`checkBox_10`）
 或 handler（`text_scan.keyword_scan`）选择。
 
 ```bash
-fnet-rs --list-features          # 带 * 的是默认勾选
-fnet-rs -C x.pcap --features checkBox_10,http.extract
-fnet-rs -C access.log            # 日志输入默认运行 5 项日志功能
+fnet --list-features          # 带 * 的是默认勾选
+fnet -C x.pcap --features checkBox_10,http.extract
+fnet -C access.log            # 日志输入默认运行 5 项日志功能
 ```
 
 输入分为两类：**抓包**（pcap/pcapng，协议解析交给 `tshark`）与**文本日志**
@@ -20,9 +20,9 @@ fnet-rs -C access.log            # 日志输入默认运行 5 项日志功能
 日志任务默认选中本分类的 5 项功能；也可以显式指定：
 
 ```bash
-fnet-rs -C ceph.log
-fnet-rs -C access.log --features checkBox_61,checkBox_63
-fnet-rs -C docker.log --features checkBox_65 \
+fnet -C ceph.log
+fnet -C access.log --features checkBox_61,checkBox_63
+fnet -C docker.log --features checkBox_65 \
   --param log_extra_paths=/var/log/kube-apiserver.log
 ```
 
@@ -82,7 +82,7 @@ Webshell 解密不是独立复选框，而是通过 WebUI 的“Webshell 解密�
 `--features webshell.decrypt` 调用：
 
 ```bash
-fnet-rs -C x.pcap --features webshell.decrypt \
+fnet -C x.pcap --features webshell.decrypt \
   --param webshell_mode=auto --param webshell_password=pass
 ```
 
@@ -188,14 +188,14 @@ hashcat -m 5500 ntlm_hashes.txt wordlist.txt   # NetNTLMv1
 | `forensics.timeline` | 认证时间线 | 输出登录成功/失败、文件读写、提权与横向移动事件的时间线，写入 `auth_timeline.txt` |
 
 ```bash
-fnet-rs -C capture.pcapng --features protocols.credentials
-fnet-rs -C capture.pcapng --features protocols.redis
-fnet-rs -C capture.pcapng --features protocols.mongodb
-fnet-rs -C capture.pcapng --features protocols.postgres
-fnet-rs -C capture.pcapng --features protocols.http2
-fnet-rs -C capture.pcapng --features protocols.ldap
-fnet-rs -C capture.pcapng --features protocols.smb2
-fnet-rs -C capture.pcapng --features text_scan.deep
+fnet -C capture.pcapng --features protocols.credentials
+fnet -C capture.pcapng --features protocols.redis
+fnet -C capture.pcapng --features protocols.mongodb
+fnet -C capture.pcapng --features protocols.postgres
+fnet -C capture.pcapng --features protocols.http2
+fnet -C capture.pcapng --features protocols.ldap
+fnet -C capture.pcapng --features protocols.smb2
+fnet -C capture.pcapng --features text_scan.deep
 ```
 
 Redis/MongoDB/PostgreSQL/HTTP/2/LDAP/SMB2 会先用 `tcp.seq` 把每个方向重组为完整
