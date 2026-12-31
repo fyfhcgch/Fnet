@@ -40,6 +40,7 @@ use fnet_core::tshark::{self, ToolBox, TOOL_NAMES};
 use fnet_core::webapi::{self, BatchManager};
 use fnet_core::{APP_DISPLAY_NAME, VERSION};
 use fnet_features::handler_registry;
+use fnet_features::smb3::{self, FieldsSource};
 use futures_util::StreamExt;
 use parking_lot::Mutex;
 use rand::RngCore;
@@ -658,209 +659,709 @@ fn global_log_tail(limit: usize) -> Vec<Value> {
 }
 
 // ---------------------------------------------------------------------------
-// SMB3 hints (subset of fnet/smb_hints.py)
+// SMB3 hints (port of fnet/smb_hints.py)
 // ---------------------------------------------------------------------------
 
-fn empty_smb_hints() -> Value {
-    let mut hints = Map::new();
-    let mut sources = Map::new();
-    for field in SMB_HINT_FIELDS {
-        hints.insert((*field).to_string(), Value::String(String::new()));
-        sources.insert((*field).to_string(), Value::String(String::new()));
+const SMB_KEY_SOURCE_LABEL: &str = "上次 SMB3 解密（smb3_keys.txt）";
+const SMB_MAX_NOTES: usize = 8;
+const SMB_MAX_ACCOUNTS: usize = 64;
+const SMB_MAX_IDENTITY: usize = 128;
+const SMB_MAX_HASH: usize = 200;
+const SMB_MAX_SOURCE: usize = 200;
+const SMB_MAX_PASSWORD: usize = 200;
+const SMB_MAX_NOTE: usize = 400;
+const SMB_NOTHING_NOTE: &str = "没有发现任何可用的 SMB3 解密线索：请先运行 NTLM 验证 / SMB 密码候选 破解 NetNTLMv2，或手动填写账号、密码与会话密钥";
+
+/// Best-effort clipped string; structured/odd values become ``""``.
+fn hint_text(value: Option<&Value>, limit: usize) -> String {
+    let text = match value {
+        Some(Value::String(text)) => text.trim().to_string(),
+        Some(Value::Number(number)) => number.to_string(),
+        _ => return String::new(),
+    };
+    text.chars().take(limit).collect()
+}
+
+fn hint_text_str(value: &str, limit: usize) -> String {
+    value.trim().chars().take(limit).collect()
+}
+
+fn hint_truthy(value: Option<&Value>) -> bool {
+    match value {
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::Number(number)) => number.as_f64().map(|v| v != 0.0).unwrap_or(false),
+        _ => matches!(
+            hint_text(value, 16).to_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        ),
     }
-    json!({
-        "hints": Value::Object(hints),
-        "sources": Value::Object(sources),
-        "accounts": [],
-        "notes": [],
-    })
 }
 
-fn finding_extra(finding: &Value) -> Map<String, Value> {
-    finding
-        .get("extra")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default()
+fn hint_digits(value: Option<&Value>) -> String {
+    hint_digits_str(&hint_text(value, 40))
 }
 
-fn smb_hints_for_job(
-    jobs: &JobManager,
-    job_id: &str,
+fn hint_digits_str(value: &str) -> String {
+    let text: String = value.trim().chars().take(40).collect();
+    if !text.is_empty() && text.chars().all(|ch| ch.is_ascii_digit()) {
+        text
+    } else {
+        String::new()
+    }
+}
+
+fn hint_hex(value: Option<&Value>, allow_64: bool) -> String {
+    hint_hex_str(&hint_text(value, SMB_MAX_HASH), allow_64)
+}
+
+fn hint_hex_str(text: &str, allow_64: bool) -> String {
+    let cleaned: String = text
+        .trim()
+        .chars()
+        .filter(|ch| *ch != ' ' && *ch != ':')
+        .collect::<String>()
+        .to_lowercase();
+    let valid = cleaned.chars().all(|ch| ch.is_ascii_hexdigit())
+        && (cleaned.len() == 32 || (allow_64 && cleaned.len() == 64));
+    if valid {
+        cleaned
+    } else {
+        String::new()
+    }
+}
+
+fn hint_extra(record: &Value) -> Option<&Map<String, Value>> {
+    record.get("extra").and_then(Value::as_object)
+}
+
+fn hint_frame_of(record: &Value, extra: Option<&Map<String, Value>>) -> String {
+    let frame = hint_digits(record.get("frame"));
+    if !frame.is_empty() {
+        frame
+    } else {
+        hint_digits(extra.and_then(|map| map.get("first_frame")))
+    }
+}
+
+fn hint_source(label: &str, frame: &str) -> String {
+    let label = hint_text_str(label, 160);
+    let full = if !frame.is_empty() {
+        format!("{label}（帧 {frame}）")
+    } else {
+        label
+    };
+    full.chars().take(SMB_MAX_SOURCE).collect()
+}
+
+fn hint_account_label(user: &str, domain: &str) -> String {
+    let user = hint_text_str(user, SMB_MAX_IDENTITY);
+    let domain = hint_text_str(domain, SMB_MAX_IDENTITY);
+    if !domain.is_empty() && !user.is_empty() {
+        format!("{domain}\\{user}")
+    } else if !user.is_empty() {
+        user
+    } else {
+        domain
+    }
+}
+
+fn hint_noisy(record: &Value, extra: Option<&Map<String, Value>>) -> bool {
+    if let Some(extra) = extra {
+        if extra.contains_key("candidates") {
+            return true;
+        }
+        let smb = hint_text(extra.get("smb"), 32).to_lowercase();
+        if matches!(
+            smb.as_str(),
+            "negotiate" | "candidate" | "candidates" | "compressed"
+        ) {
+            return true;
+        }
+    }
+    let summary = hint_text(record.get("summary"), 200);
+    if summary.contains("SMB 协商") {
+        return true;
+    }
+    if summary.contains("候选") && (summary.contains("密码") || summary.contains("口令")) {
+        return true;
+    }
+    false
+}
+
+#[derive(Debug, Clone, Default)]
+struct HintAccount {
+    user: String,
+    domain: String,
+    stream: String,
+    password: String,
+    nt_hash: String,
+    hash: String,
+    mode: String,
+    source: String,
+    password_source: String,
+    nt_source: String,
+    hash_rank: u8,
+}
+
+impl HintAccount {
+    fn key(&self) -> (String, String, String) {
+        (
+            self.user.to_uppercase(),
+            self.domain.to_uppercase(),
+            self.stream.clone(),
+        )
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct HintHash {
+    user: String,
+    domain: String,
+    stream: String,
+    value: String,
+    source: String,
+}
+
+#[derive(Debug, Clone, Default)]
+struct HintPassword {
+    user: String,
+    domain: String,
+    stream: String,
+    password: String,
+    source: String,
+}
+
+fn hint_fill_identity(item: &mut HintAccount, user: &str, domain: &str, stream: &str) {
+    if item.user.is_empty() {
+        item.user = hint_text_str(user, SMB_MAX_IDENTITY);
+    }
+    if item.domain.is_empty() {
+        item.domain = hint_text_str(domain, SMB_MAX_IDENTITY);
+    }
+    if item.stream.is_empty() {
+        item.stream = hint_digits_str(stream);
+    }
+}
+
+fn hint_split_account(account: &str, user: &str, domain: &str) -> (String, String) {
+    let account = hint_text_str(account, SMB_MAX_IDENTITY);
+    let mut user = hint_text_str(user, SMB_MAX_IDENTITY);
+    let mut domain = hint_text_str(domain, SMB_MAX_IDENTITY);
+    if user.is_empty() && !account.is_empty() {
+        if let Some((head, tail)) = account.rsplit_once('\\') {
+            user = tail.to_string();
+            if domain.is_empty() {
+                domain = head.to_string();
+            }
+        } else if let Some((head, tail)) = account.split_once('@') {
+            user = head.to_string();
+            if domain.is_empty() {
+                domain = tail.to_string();
+            }
+        } else {
+            user = account;
+        }
+    }
+    (user, domain)
+}
+
+fn hint_get_account(
+    accounts: &mut Vec<HintAccount>,
+    user: &str,
+    domain: &str,
+    stream: &str,
+    account: &str,
+    capped: &mut bool,
+) -> Option<usize> {
+    let (user, domain) = hint_split_account(account, user, domain);
+    let stream = hint_digits_str(stream);
+    let key = (user.to_uppercase(), domain.to_uppercase(), stream.clone());
+    for index in 0..accounts.len() {
+        if accounts[index].key() == key {
+            hint_fill_identity(&mut accounts[index], &user, &domain, &stream);
+            return Some(index);
+        }
+    }
+    if !user.is_empty() || !domain.is_empty() {
+        let upper_user = user.to_uppercase();
+        let upper_domain = domain.to_uppercase();
+        for index in 0..accounts.len() {
+            let same_identity = accounts[index].user.to_uppercase() == upper_user
+                && accounts[index].domain.to_uppercase() == upper_domain;
+            if same_identity && (accounts[index].stream.is_empty() || stream.is_empty()) {
+                hint_fill_identity(&mut accounts[index], &user, &domain, &stream);
+                return Some(index);
+            }
+        }
+    }
+    if accounts.len() >= SMB_MAX_ACCOUNTS {
+        *capped = true;
+        return None;
+    }
+    let mut item = HintAccount::default();
+    hint_fill_identity(&mut item, &user, &domain, &stream);
+    accounts.push(item);
+    Some(accounts.len() - 1)
+}
+
+fn hint_match_account(
+    accounts: &[HintAccount],
+    user: &str,
+    domain: &str,
+    stream: &str,
+) -> Option<usize> {
+    let user = hint_text_str(user, SMB_MAX_IDENTITY).to_uppercase();
+    let domain = hint_text_str(domain, SMB_MAX_IDENTITY).to_uppercase();
+    let stream = hint_digits_str(stream);
+    if user.is_empty() && domain.is_empty() {
+        return None;
+    }
+    let pool: Vec<usize> = if !stream.is_empty() {
+        let selected: Vec<usize> = accounts
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.stream == stream)
+            .map(|(index, _)| index)
+            .collect();
+        if selected.is_empty() {
+            return None;
+        }
+        selected
+    } else {
+        (0..accounts.len()).collect()
+    };
+    for &index in &pool {
+        let item = &accounts[index];
+        if !user.is_empty()
+            && !domain.is_empty()
+            && item.user.to_uppercase() == user
+            && item.domain.to_uppercase() == domain
+        {
+            return Some(index);
+        }
+    }
+    for &index in &pool {
+        let item = &accounts[index];
+        if !user.is_empty() && domain.is_empty() && item.user.to_uppercase() == user {
+            return Some(index);
+        }
+        if !domain.is_empty() && user.is_empty() && item.domain.to_uppercase() == domain {
+            return Some(index);
+        }
+    }
+    None
+}
+
+fn hint_attach_hash(
+    item: &mut HintAccount,
+    extra: Option<&Map<String, Value>>,
+    record: &Value,
+    bare: &mut Vec<HintHash>,
+    rank: u8,
+) {
+    let frame = hint_frame_of(record, extra);
+    let line = hint_text(extra.and_then(|map| map.get("hash")), SMB_MAX_HASH);
+    if !line.is_empty() && line.contains(':') && (item.hash.is_empty() || rank > item.hash_rank)
+    {
+        item.hash = line.clone();
+        let mode = hint_text(extra.and_then(|map| map.get("mode")), 32);
+        item.mode = if mode.is_empty() {
+            "5600".to_string()
+        } else {
+            mode
+        };
+        item.hash_rank = rank;
+    }
+    let bare_line = if line.contains(':') { "" } else { line.as_str() };
+    let mut value = hint_hex(extra.and_then(|map| map.get("nt_hash")), false);
+    if value.is_empty() {
+        value = hint_hex_str(bare_line, false);
+    }
+    if value.is_empty() {
+        return;
+    }
+    if item.nt_hash.is_empty() {
+        item.nt_hash = value.clone();
+        item.nt_source = hint_source("SMB 账号发现", &frame);
+    }
+    if bare.len() < SMB_MAX_ACCOUNTS {
+        bare.push(HintHash {
+            user: item.user.clone(),
+            domain: item.domain.clone(),
+            stream: String::new(),
+            value,
+            source: item.nt_source.clone(),
+        });
+    }
+}
+
+fn hint_same_identity(a_user: &str, a_domain: &str, b_user: &str, b_domain: &str) -> bool {
+    if a_user.is_empty() && a_domain.is_empty() && b_user.is_empty() && b_domain.is_empty() {
+        return false;
+    }
+    if !a_user.is_empty() || !b_user.is_empty() {
+        if a_user.to_uppercase() != b_user.to_uppercase() {
+            return false;
+        }
+    }
+    if !a_domain.is_empty() || !b_domain.is_empty() {
+        if a_domain.to_uppercase() != b_domain.to_uppercase() {
+            return false;
+        }
+    }
+    true
+}
+
+fn hint_stream_sort_key(value: &str) -> (i64, String) {
+    if !value.is_empty() && value.chars().all(|ch| ch.is_ascii_digit()) {
+        match value.parse::<i64>() {
+            Ok(number) => (number, value.to_string()),
+            Err(_) => (i64::MAX, value.to_string()),
+        }
+    } else {
+        (1_000_000_000, value.to_string())
+    }
+}
+
+fn hint_final_accounts(mut accounts: Vec<HintAccount>) -> Vec<HintAccount> {
+    accounts.sort_by(|a, b| {
+        (
+            hint_stream_sort_key(&a.stream),
+            a.user.as_str(),
+            a.domain.as_str(),
+        )
+            .cmp(&(
+                hint_stream_sort_key(&b.stream),
+                b.user.as_str(),
+                b.domain.as_str(),
+            ))
+    });
+    let mut ordered: Vec<HintAccount> = Vec::new();
+    let mut seen: Vec<(String, String, String)> = Vec::new();
+    for item in accounts {
+        let key = item.key();
+        if let Some(position) = seen.iter().position(|existing| *existing == key) {
+            let keep = &mut ordered[position];
+            if keep.user.is_empty() {
+                keep.user = item.user;
+            }
+            if keep.domain.is_empty() {
+                keep.domain = item.domain;
+            }
+            if keep.stream.is_empty() {
+                keep.stream = item.stream;
+            }
+            if keep.password.is_empty() {
+                keep.password = item.password;
+            }
+            if keep.nt_hash.is_empty() {
+                keep.nt_hash = item.nt_hash;
+            }
+            if keep.hash.is_empty() {
+                keep.hash = item.hash;
+            }
+            if keep.mode.is_empty() {
+                keep.mode = item.mode;
+            }
+            if keep.source.is_empty() {
+                keep.source = item.source;
+            }
+        } else {
+            seen.push(key);
+            ordered.push(item);
+        }
+        if ordered.len() >= SMB_MAX_ACCOUNTS {
+            break;
+        }
+    }
+    ordered
+}
+
+fn hint_collect(
+    findings: &[Value],
     stream: &str,
     cracked: &[Value],
+    saved_keys: &[smb3::KeyRecord],
 ) -> Value {
-    let mut hints = empty_smb_hints();
-    let found = match jobs.findings_for(job_id, "", "", "", 1_000_000) {
-        Some(found) => found,
-        None => return hints,
-    };
-    let items = found
-        .get("findings")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let requested = stream.trim().chars().filter(|ch| ch.is_ascii_digit()).collect::<String>();
-    struct Account {
-        user: String,
-        domain: String,
-        stream: String,
-        password: String,
-        password_source: String,
-        nt_hash: String,
-        nt_source: String,
-        hash: String,
-        mode: String,
-        source: String,
-    }
-    let mut accounts: Vec<Account> = Vec::new();
+    let mut accounts: Vec<HintAccount> = Vec::new();
     let mut encrypted: Vec<String> = Vec::new();
-    let get_account = |accounts: &mut Vec<Account>, user: &str, domain: &str, stream_id: &str| -> usize {
-        if let Some(index) = accounts.iter().position(|item| {
-            item.user == user && item.domain == domain && item.stream == stream_id
-        }) {
-            return index;
-        }
-        accounts.push(Account {
-            user: user.to_string(),
-            domain: domain.to_string(),
-            stream: stream_id.to_string(),
-            password: String::new(),
-            password_source: String::new(),
-            nt_hash: String::new(),
-            nt_source: String::new(),
-            hash: String::new(),
-            mode: String::new(),
-            source: String::new(),
-        });
-        accounts.len() - 1
-    };
-    for item in &items {
-        let extra = finding_extra(item);
-        let protocol = value_text(extra.get("protocol")).to_lowercase();
-        if protocol != "smb2" && protocol != "ntlm" {
+    let mut encrypted_frame: BTreeMap<String, String> = BTreeMap::new();
+    let mut hashes: Vec<HintHash> = Vec::new();
+    let mut passwords: Vec<HintPassword> = Vec::new();
+    let mut extra_notes: Vec<String> = Vec::new();
+    let mut capped = false;
+
+    for record in findings {
+        let extra = hint_extra(record);
+        let protocol = hint_text(extra.and_then(|map| map.get("protocol")), 32).to_lowercase();
+        if (protocol != "smb2" && protocol != "ntlm") || hint_noisy(record, extra) {
             continue;
         }
-        let stream_id: String = value_text(extra.get("stream"))
-            .chars()
-            .filter(|ch| ch.is_ascii_digit())
-            .collect();
-        let user = value_text(extra.get("user"));
-        let domain = value_text(extra.get("domain"));
-        let account = value_text(extra.get("account"));
-        let smb = value_text(extra.get("smb")).to_lowercase();
+        let stream_id = hint_digits(extra.and_then(|map| map.get("stream")));
+        let frame = hint_frame_of(record, extra);
+        let user = hint_text(extra.and_then(|map| map.get("user")), SMB_MAX_IDENTITY);
+        let domain = hint_text(extra.and_then(|map| map.get("domain")), SMB_MAX_IDENTITY);
+        let account = hint_text(extra.and_then(|map| map.get("account")), SMB_MAX_IDENTITY);
+        let smb = hint_text(extra.and_then(|map| map.get("smb")), 32).to_lowercase();
         if smb == "encrypted" {
             if !stream_id.is_empty() && !encrypted.contains(&stream_id) {
                 encrypted.push(stream_id.clone());
+                encrypted_frame.insert(stream_id.clone(), frame.clone());
             }
             if user.is_empty() && domain.is_empty() && account.is_empty() {
                 continue;
             }
-        } else if user.is_empty() && domain.is_empty() && account.is_empty() {
+            if let Some(index) = hint_get_account(
+                &mut accounts,
+                &user,
+                &domain,
+                &stream_id,
+                &account,
+                &mut capped,
+            ) {
+                if accounts[index].source.is_empty() {
+                    accounts[index].source = hint_source("SMB3 加密流量", &frame);
+                }
+                hint_attach_hash(&mut accounts[index], extra, record, &mut hashes, 1);
+            }
             continue;
         }
-        let index = get_account(&mut accounts, &user, &domain, &stream_id);
-        let kind = value_text(item.get("kind")).to_lowercase();
-        let label = if smb == "encrypted" {
-            "SMB3 加密流量"
-        } else if protocol == "ntlm" {
-            "NTLM HASH提取"
-        } else if kind == "hash" {
-            "SMB NetNTLMv2 哈希"
-        } else {
-            "SMB NTLM 认证"
-        };
-        if accounts[index].source.is_empty() {
-            accounts[index].source = label.to_string();
+        if user.is_empty() && domain.is_empty() && account.is_empty() {
+            continue;
         }
-        let hash = value_text(extra.get("hash"));
-        let nt_hash = value_text(extra.get("nt_hash"));
-        if accounts[index].hash.is_empty() && !hash.is_empty() {
-            accounts[index].hash = hash.clone();
-        }
-        if accounts[index].mode.is_empty() {
-            let mode = value_text(extra.get("mode"));
-            if !mode.is_empty() {
-                accounts[index].mode = mode;
+        if let Some(index) = hint_get_account(
+            &mut accounts,
+            &user,
+            &domain,
+            &stream_id,
+            &account,
+            &mut capped,
+        ) {
+            if accounts[index].source.is_empty() {
+                let kind = hint_text(record.get("kind"), 32).to_lowercase();
+                let label = if protocol == "ntlm" {
+                    "NTLM HASH提取"
+                } else if kind == "hash" {
+                    "SMB NetNTLMv2 哈希"
+                } else {
+                    "SMB NTLM 认证"
+                };
+                accounts[index].source = hint_source(label, &frame);
             }
-        }
-        let bare = if nt_hash.chars().count() == 32 && nt_hash.chars().all(|ch| ch.is_ascii_hexdigit()) {
-            Some(nt_hash)
-        } else if hash.chars().count() == 32 && hash.chars().all(|ch| ch.is_ascii_hexdigit()) {
-            Some(hash)
-        } else {
-            None
-        };
-        if let Some(value) = bare {
-            if accounts[index].nt_hash.is_empty() {
-                accounts[index].nt_hash = value;
-                accounts[index].nt_source = label.to_string();
-            }
+            hint_attach_hash(
+                &mut accounts[index],
+                extra,
+                record,
+                &mut hashes,
+                if protocol == "ntlm" { 3 } else { 2 },
+            );
         }
     }
-    for entry in cracked {
-        let password = value_text(entry.get("password"));
+
+    for record in findings {
+        let extra = hint_extra(record);
+        if hint_noisy(record, extra) {
+            continue;
+        }
+        let password = hint_text(
+            extra.and_then(|map| map.get("password")),
+            SMB_MAX_PASSWORD,
+        );
         if password.is_empty() {
             continue;
         }
-        let user = value_text(entry.get("user"));
-        let domain = value_text(entry.get("domain"));
-        let stream_id: String = value_text(entry.get("stream"))
-            .chars()
-            .filter(|ch| ch.is_ascii_digit())
-            .collect();
-        let source = {
-            let text = value_text(entry.get("source"));
-            if text.is_empty() { "破解任务结果".to_string() } else { text }
-        };
-        let target = accounts.iter().position(|item| {
-            (!user.is_empty() || !domain.is_empty())
-                && item.user.eq_ignore_ascii_case(&user)
-                && item.domain.eq_ignore_ascii_case(&domain)
-                && (stream_id.is_empty() || item.stream == stream_id)
-        });
-        let target = target.or_else(|| {
-            if accounts.len() == 1
-                && (stream_id.is_empty() || accounts[0].stream == stream_id)
-            {
-                Some(0)
-            } else if !stream_id.is_empty() {
-                let scoped: Vec<usize> = accounts
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, item)| item.stream == stream_id)
-                    .map(|(index, _)| index)
-                    .collect();
-                if scoped.len() == 1 {
-                    Some(scoped[0])
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        });
-        if let Some(index) = target {
-            if accounts[index].password.is_empty() {
-                accounts[index].password = password;
-                accounts[index].password_source = source;
-            }
-        } else if !user.is_empty() || !domain.is_empty() || !stream_id.is_empty() {
-            let index = get_account(&mut accounts, &user, &domain, &stream_id);
-            if accounts[index].source.is_empty() {
-                accounts[index].source = source.clone();
-            }
-            if accounts[index].password.is_empty() {
-                accounts[index].password = password;
-                accounts[index].password_source = source;
-            }
-        } else if accounts.is_empty() {
-            let index = get_account(&mut accounts, "", "", "");
-            accounts[index].source = source.clone();
-            accounts[index].password = password;
-            accounts[index].password_source = source;
+        let kind = hint_text(extra.and_then(|map| map.get("kind")), 32).to_lowercase();
+        let protocol = hint_text(extra.and_then(|map| map.get("protocol")), 32).to_lowercase();
+        if kind == "ntlm-password" || hint_truthy(extra.and_then(|map| map.get("verified"))) {
+            let (user, domain) = hint_split_account(
+                &hint_text(
+                    extra.and_then(|map| map.get("account")),
+                    SMB_MAX_IDENTITY,
+                ),
+                &hint_text(extra.and_then(|map| map.get("user")), SMB_MAX_IDENTITY),
+                &hint_text(extra.and_then(|map| map.get("domain")), SMB_MAX_IDENTITY),
+            );
+            passwords.push(HintPassword {
+                user,
+                domain,
+                stream: hint_digits(extra.and_then(|map| map.get("stream"))),
+                password,
+                source: "NTLM 破解命中".to_string(),
+            });
+        } else if protocol == "smb3" {
+            passwords.push(HintPassword {
+                user: String::new(),
+                domain: String::new(),
+                stream: String::new(),
+                password,
+                source: "SMB3 智能串联解密成功".to_string(),
+            });
         }
     }
+
+    for item in cracked {
+        if !item.is_object() {
+            continue;
+        }
+        let password = hint_text(item.get("password"), SMB_MAX_PASSWORD);
+        if password.is_empty() {
+            continue;
+        }
+        let source = {
+            let text = hint_text(item.get("source"), SMB_MAX_SOURCE);
+            if text.is_empty() {
+                "破解任务结果".to_string()
+            } else {
+                text
+            }
+        };
+        let (user, domain) = hint_split_account(
+            &hint_text(item.get("account"), SMB_MAX_IDENTITY),
+            &hint_text(item.get("user"), SMB_MAX_IDENTITY),
+            &hint_text(item.get("domain"), SMB_MAX_IDENTITY),
+        );
+        let stream_id = hint_digits(item.get("stream"));
+        passwords.push(HintPassword {
+            user: user.clone(),
+            domain: domain.clone(),
+            stream: stream_id.clone(),
+            password,
+            source: source.clone(),
+        });
+        let mut value = hint_hex(item.get("nt_hash"), false);
+        if value.is_empty() {
+            value = hint_hex(item.get("hash"), false);
+        }
+        if !value.is_empty() {
+            hashes.push(HintHash {
+                user,
+                domain,
+                stream: stream_id,
+                value,
+                source,
+            });
+        }
+    }
+
+    for item in &passwords {
+        let mut target = hint_match_account(&accounts, &item.user, &item.domain, &item.stream);
+        if target.is_none()
+            && accounts.len() == 1
+            && (item.stream.is_empty() || item.stream == accounts[0].stream)
+        {
+            target = Some(0);
+        }
+        if target.is_none() && !item.stream.is_empty() {
+            let scoped: Vec<usize> = accounts
+                .iter()
+                .enumerate()
+                .filter(|(_, account)| account.stream == item.stream)
+                .map(|(index, _)| index)
+                .collect();
+            if scoped.len() == 1 {
+                target = Some(scoped[0]);
+            } else if scoped.len() > 1 {
+                extra_notes.push(format!(
+                    "TCP 流 {} 上有多个账号，{} 无法确定归属，已忽略以免串号",
+                    item.stream, item.source
+                ));
+                continue;
+            }
+        }
+        if target.is_none() {
+            if !item.user.is_empty() || !item.domain.is_empty() || !item.stream.is_empty() {
+                target = hint_get_account(
+                    &mut accounts,
+                    &item.user,
+                    &item.domain,
+                    &item.stream,
+                    "",
+                    &mut capped,
+                );
+                if let Some(index) = target {
+                    if accounts[index].source.is_empty() {
+                        accounts[index].source = item.source.clone();
+                    }
+                }
+            } else if accounts.is_empty() {
+                target = hint_get_account(&mut accounts, "", "", "", "", &mut capped);
+                if let Some(index) = target {
+                    accounts[index].source = item.source.clone();
+                }
+            } else {
+                extra_notes.push(format!(
+                    "{} 没有账号/流信息，现有 {} 个候选账号，已忽略以免串号",
+                    item.source,
+                    accounts.len()
+                ));
+                continue;
+            }
+        }
+        if let Some(index) = target {
+            if accounts[index].password.is_empty() {
+                accounts[index].password = item.password.clone();
+                accounts[index].password_source = item.source.clone();
+            }
+        }
+    }
+
+    for item in &hashes {
+        let mut target = hint_match_account(&accounts, &item.user, &item.domain, &item.stream);
+        if target.is_none() && accounts.len() == 1 {
+            target = Some(0);
+        }
+        if let Some(index) = target {
+            if accounts[index].nt_hash.is_empty() {
+                accounts[index].nt_hash = item.value.clone();
+                accounts[index].nt_source = if item.source.is_empty() {
+                    "SMB 账号发现".to_string()
+                } else {
+                    item.source.clone()
+                };
+            }
+        }
+    }
+
+    if capped {
+        extra_notes.push(format!(
+            "候选账号超过 {SMB_MAX_ACCOUNTS} 条，仅保留前 {SMB_MAX_ACCOUNTS} 条"
+        ));
+    }
+    let accounts = hint_final_accounts(accounts);
+    hint_select(
+        accounts,
+        &encrypted,
+        &encrypted_frame,
+        &hashes,
+        &passwords,
+        stream,
+        saved_keys,
+        &extra_notes,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn hint_select(
+    accounts: Vec<HintAccount>,
+    encrypted: &[String],
+    encrypted_frame: &BTreeMap<String, String>,
+    hashes: &[HintHash],
+    passwords: &[HintPassword],
+    stream: &str,
+    saved_keys: &[smb3::KeyRecord],
+    extra_notes: &[String],
+) -> Value {
+    let mut h = Map::new();
+    let mut s = Map::new();
+    for field in SMB_HINT_FIELDS {
+        h.insert((*field).to_string(), Value::String(String::new()));
+        s.insert((*field).to_string(), Value::String(String::new()));
+    }
+    let requested = hint_digits_str(stream);
+    let mut ordered_streams: Vec<String> = encrypted.to_vec();
+    ordered_streams.sort_by(|a, b| hint_stream_sort_key(a).cmp(&hint_stream_sort_key(b)));
+    ordered_streams.dedup();
+    let mut extra_notes: Vec<String> = extra_notes.to_vec();
     let mut chosen_stream = requested.clone();
     let mut stream_source = if requested.is_empty() {
         String::new()
@@ -868,30 +1369,58 @@ fn smb_hints_for_job(
         "用户指定的 TCP 流".to_string()
     };
     if chosen_stream.is_empty() {
-        chosen_stream = accounts
-            .iter()
-            .find(|item| !item.stream.is_empty() && encrypted.contains(&item.stream))
-            .map(|item| item.stream.clone())
-            .or_else(|| encrypted.first().cloned())
-            .unwrap_or_default();
+        for item in &ordered_streams {
+            if accounts.iter().any(|account| account.stream == *item) {
+                chosen_stream = item.clone();
+                break;
+            }
+        }
+        if chosen_stream.is_empty() && !ordered_streams.is_empty() {
+            chosen_stream = ordered_streams[0].clone();
+        }
         if !chosen_stream.is_empty() {
-            stream_source = "SMB3 加密流量".to_string();
+            stream_source = hint_source(
+                "SMB3 加密流量",
+                encrypted_frame
+                    .get(&chosen_stream)
+                    .map(String::as_str)
+                    .unwrap_or(""),
+            );
+        }
+        if ordered_streams.len() > 1 {
+            let chosen = if !chosen_stream.is_empty() {
+                chosen_stream.clone()
+            } else {
+                ordered_streams[0].clone()
+            };
+            extra_notes.push(format!(
+                "发现 {} 条 SMB3 加密流（{}），默认选择流 {chosen}；可用 stream 参数指定其它流",
+                ordered_streams.len(),
+                ordered_streams.join(", ")
+            ));
         }
     }
-    let account = if !chosen_stream.is_empty() {
-        accounts.iter().find(|item| item.stream == chosen_stream)
-    } else {
-        None
+
+    let mut account_index: Option<usize> = None;
+    if !chosen_stream.is_empty() {
+        account_index = accounts
+            .iter()
+            .position(|item| item.stream == chosen_stream);
     }
-    .or_else(|| accounts.iter().find(|item| !item.user.is_empty() || !item.domain.is_empty()))
-    .or_else(|| accounts.first());
-    let mut h = Map::new();
-    let mut s = Map::new();
-    for field in SMB_HINT_FIELDS {
-        h.insert((*field).to_string(), Value::String(String::new()));
-        s.insert((*field).to_string(), Value::String(String::new()));
+    if account_index.is_none() && requested.is_empty() {
+        for item in &ordered_streams {
+            if let Some(index) = accounts.iter().position(|entry| entry.stream == *item) {
+                account_index = Some(index);
+                break;
+            }
+        }
     }
-    if let Some(account) = account {
+    if account_index.is_none() && !accounts.is_empty() {
+        account_index = Some(0);
+    }
+
+    if let Some(index) = account_index {
+        let account = &accounts[index];
         if !account.user.is_empty() || !account.domain.is_empty() {
             h.insert("user".into(), Value::String(account.user.clone()));
             h.insert("domain".into(), Value::String(account.domain.clone()));
@@ -903,45 +1432,160 @@ fn smb_hints_for_job(
             s.insert("user".into(), Value::String(source.clone()));
             s.insert("domain".into(), Value::String(source));
         }
-        if !account.password.is_empty() {
-            h.insert("password".into(), Value::String(account.password.clone()));
-            let source = if account.password_source.is_empty() {
-                "SMB 凭据结果".to_string()
-            } else {
-                account.password_source.clone()
-            };
-            s.insert("password".into(), Value::String(source));
-        }
-        if !account.nt_hash.is_empty() {
-            h.insert("nt_hash".into(), Value::String(account.nt_hash.clone()));
-            let source = if account.nt_source.is_empty() {
-                "SMB 账号发现".to_string()
-            } else {
-                account.nt_source.clone()
-            };
-            s.insert("nt_hash".into(), Value::String(source));
-        }
-    } else if let Some(first) = cracked.iter().find(|entry| !value_text(entry.get("password")).is_empty()) {
-        h.insert("password".into(), Value::String(value_text(first.get("password"))));
-        let source = {
-            let text = value_text(first.get("source"));
-            if text.is_empty() { "破解任务结果".to_string() } else { text }
-        };
-        s.insert("password".into(), Value::String(source));
     }
     if !chosen_stream.is_empty() {
         h.insert("stream".into(), Value::String(chosen_stream.clone()));
         let source = if stream_source.is_empty() {
             "SMB3 加密流量".to_string()
         } else {
-            stream_source
+            stream_source.clone()
         };
         s.insert("stream".into(), Value::String(source));
     }
-    let mut notes: Vec<String> = Vec::new();
+
+    let mut password = String::new();
+    let mut password_source = String::new();
+    if let Some(index) = account_index {
+        if !accounts[index].password.is_empty() {
+            password = accounts[index].password.clone();
+            password_source = if accounts[index].password_source.is_empty() {
+                "SMB 凭据结果".to_string()
+            } else {
+                accounts[index].password_source.clone()
+            };
+        }
+    }
+    if password.is_empty() {
+        for item in passwords {
+            if let Some(index) = account_index {
+                let account = &accounts[index];
+                if !hint_same_identity(
+                    &item.user,
+                    &item.domain,
+                    &account.user,
+                    &account.domain,
+                ) {
+                    continue;
+                }
+                if !item.stream.is_empty()
+                    && !account.stream.is_empty()
+                    && item.stream != account.stream
+                {
+                    continue;
+                }
+            }
+            if !item.password.is_empty() {
+                password = item.password.clone();
+                password_source = item.source.clone();
+                break;
+            }
+        }
+    }
+    if !password.is_empty() {
+        h.insert("password".into(), Value::String(password));
+        s.insert("password".into(), Value::String(password_source));
+    }
+
+    let mut nt_hash = String::new();
+    let mut nt_source = String::new();
+    if let Some(index) = account_index {
+        if !accounts[index].nt_hash.is_empty() {
+            nt_hash = accounts[index].nt_hash.clone();
+            nt_source = if accounts[index].nt_source.is_empty() {
+                "SMB 账号发现".to_string()
+            } else {
+                accounts[index].nt_source.clone()
+            };
+        }
+    }
+    if nt_hash.is_empty() {
+        for item in hashes {
+            if let Some(index) = account_index {
+                let account = &accounts[index];
+                if !hint_same_identity(
+                    &item.user,
+                    &item.domain,
+                    &account.user,
+                    &account.domain,
+                ) {
+                    continue;
+                }
+            }
+            if !item.value.is_empty() {
+                nt_hash = item.value.clone();
+                nt_source = if item.source.is_empty() {
+                    "SMB 账号发现".to_string()
+                } else {
+                    item.source.clone()
+                };
+                break;
+            }
+        }
+    }
+    if !nt_hash.is_empty() {
+        h.insert("nt_hash".into(), Value::String(nt_hash));
+        s.insert("nt_hash".into(), Value::String(nt_source));
+    }
+
+    let mut valid: Vec<(&smb3::KeyRecord, String)> = Vec::new();
+    for item in saved_keys {
+        let clipped = hint_text_str(&item.session_key, SMB_MAX_HASH);
+        let value = hint_hex_str(&clipped, true);
+        if !value.is_empty() {
+            valid.push((item, value));
+        }
+    }
+    let mut picked: Option<String> = None;
+    if !valid.is_empty() {
+        if !chosen_stream.is_empty() {
+            let matching: Vec<usize> = valid
+                .iter()
+                .enumerate()
+                .filter(|(_, (item, _))| hint_digits_str(&item.stream) == chosen_stream)
+                .map(|(index, _)| index)
+                .collect();
+            if !matching.is_empty() {
+                picked = Some(valid[matching[0]].1.clone());
+            } else if valid.len() == 1 {
+                picked = Some(valid[0].1.clone());
+            } else {
+                extra_notes.push(format!(
+                    "有 {} 个会话密钥但都不属于 TCP 流 {chosen_stream}，已忽略以免用错密钥",
+                    valid.len()
+                ));
+            }
+        } else if valid.len() == 1 {
+            picked = Some(valid[0].1.clone());
+        } else {
+            let streams: std::collections::HashSet<String> = valid
+                .iter()
+                .map(|(item, _)| hint_digits_str(&item.stream))
+                .collect();
+            if streams.len() == 1 {
+                picked = Some(valid[0].1.clone());
+            } else {
+                extra_notes.push(format!(
+                    "发现 {} 个会话密钥且无法确定对应 TCP 流，已忽略",
+                    valid.len()
+                ));
+            }
+        }
+    }
+    if let Some(value) = picked {
+        h.insert("session_key".into(), Value::String(value));
+        s.insert(
+            "session_key".into(),
+            Value::String(SMB_KEY_SOURCE_LABEL.to_string()),
+        );
+    }
+
     let get = |map: &Map<String, Value>, key: &str| -> String {
-        map.get(key).and_then(Value::as_str).unwrap_or("").to_string()
+        map.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
     };
+    let mut notes: Vec<String> = Vec::new();
     if !get(&h, "password").is_empty() {
         notes.push(format!(
             "明文密码 {} 来自 {}",
@@ -956,13 +1600,15 @@ fn smb_hints_for_job(
             get(&s, "nt_hash")
         ));
     }
+    if !get(&h, "session_key").is_empty() {
+        notes.push(format!("会话密钥来自 {}", get(&s, "session_key")));
+    }
     if !get(&h, "user").is_empty() || !get(&h, "domain").is_empty() {
-        let label = if !get(&h, "domain").is_empty() && !get(&h, "user").is_empty() {
-            format!("{}\\{}", get(&h, "domain"), get(&h, "user"))
-        } else {
-            format!("{}{}", get(&h, "domain"), get(&h, "user"))
-        };
+        let label = hint_account_label(&get(&h, "user"), &get(&h, "domain"));
         notes.push(format!("账号 {label} 来自 {}", get(&s, "user")));
+    }
+    if !get(&h, "domain").is_empty() {
+        notes.push(format!("域 {} 来自 {}", get(&h, "domain"), get(&s, "domain")));
     }
     if !get(&h, "stream").is_empty() {
         notes.push(format!(
@@ -973,10 +1619,23 @@ fn smb_hints_for_job(
     }
     let any_hint = SMB_HINT_FIELDS.iter().any(|field| !get(&h, field).is_empty());
     if !any_hint {
+        notes.push(SMB_NOTHING_NOTE.to_string());
+    } else if get(&h, "password").is_empty()
+        && accounts.iter().any(|item| !item.hash.is_empty())
+    {
         notes.push(
-            "没有发现任何可用的 SMB3 解密线索：请先运行 NTLM 验证 / SMB 密码候选 破解 NetNTLMv2，或手动填写账号、密码与会话密钥".into(),
+            "只找到 NetNTLMv2 抓哈希，先用 NTLM 验证 / hashcat -m 5600 破解成明文密码再来解密"
+                .to_string(),
         );
     }
+    for extra in &extra_notes {
+        let text = hint_text_str(extra, SMB_MAX_NOTE);
+        if !text.is_empty() && !notes.contains(&text) {
+            notes.push(text);
+        }
+    }
+    notes.truncate(SMB_MAX_NOTES);
+
     let accounts_json: Vec<Value> = accounts
         .iter()
         .map(|item| {
@@ -992,11 +1651,31 @@ fn smb_hints_for_job(
             })
         })
         .collect();
-    hints["hints"] = Value::Object(h);
-    hints["sources"] = Value::Object(s);
-    hints["accounts"] = Value::Array(accounts_json);
-    hints["notes"] = Value::Array(notes.into_iter().map(Value::String).collect());
-    hints
+    json!({
+        "hints": Value::Object(h),
+        "sources": Value::Object(s),
+        "accounts": accounts_json,
+        "notes": notes,
+    })
+}
+
+fn smb_hints_for_job(
+    jobs: &JobManager,
+    job_id: &str,
+    stream: &str,
+    cracked: &[Value],
+) -> Value {
+    let mut findings: Vec<Value> = Vec::new();
+    if let Some(found) = jobs.findings_for(job_id, "", "", "", 1_000_000) {
+        if let Some(items) = found.get("findings").and_then(Value::as_array) {
+            findings = items.clone();
+        }
+    }
+    let saved_keys = jobs
+        .output_dir_for(job_id)
+        .map(|dir| smb3::read_keys_file(&dir.join(smb3::KEYS_FILE_NAME)))
+        .unwrap_or_default();
+    hint_collect(&findings, stream, cracked, &saved_keys)
 }
 
 // ---------------------------------------------------------------------------
@@ -3376,9 +4055,9 @@ async fn smb_decrypt(
     let Some(pcap) = state.jobs.pcap_for(&job_id).filter(|path| !path.is_empty()) else {
         return error_response(StatusCode::NOT_FOUND, "任务不存在或流量包已被删除");
     };
-    if state.toolbox.path("tshark").is_none() {
+    let Some(tshark) = state.toolbox.tshark() else {
         return error_response(StatusCode::BAD_REQUEST, "未找到 tshark，无法读取流量包");
-    }
+    };
     let mut values: BTreeMap<String, String> = BTreeMap::new();
     values.insert("password".into(), value_text(data.get("password")));
     let nt_hash = {
@@ -3455,20 +4134,31 @@ async fn smb_decrypt(
             );
         }
     }
-    let _ = pcap;
-    let text = "SMB3 解密在 Rust 版本中尚未实现";
-    json_reply(json!({
-        "ok": false,
-        "job": job_id,
-        "text": text,
-        "log": autofill,
-        "files": [],
-        "keys": [],
-        "flags": [],
-        "sessions": [],
-        "decrypted": 0,
-        "error": text,
-    }))
+    let output_dir = state.jobs.output_dir_for(&job_id);
+    let result = smb3::decrypt_capture_with(
+        Some(&tshark as &dyn FieldsSource),
+        &pcap,
+        None,
+        values.get("password").map(String::as_str).unwrap_or(""),
+        values.get("nt_hash").map(String::as_str).unwrap_or(""),
+        values.get("session_key").map(String::as_str).unwrap_or(""),
+        values.get("user").map(String::as_str).unwrap_or(""),
+        values.get("domain").map(String::as_str).unwrap_or(""),
+        values.get("stream").map(String::as_str).unwrap_or(""),
+        output_dir.as_deref(),
+    );
+    let ok = result.ok;
+    let mut payload = result.to_json();
+    let mut log = autofill;
+    log.extend(result.log.iter().cloned());
+    if let Some(map) = payload.as_object_mut() {
+        map.insert("job".into(), Value::String(job_id));
+        map.insert("log".into(), json!(log));
+        if !ok && result.error.is_empty() {
+            map.insert("error".into(), Value::String("SMB3 解密失败".into()));
+        }
+    }
+    json_reply(payload)
 }
 
 async fn history_delete(
@@ -4207,6 +4897,7 @@ pub fn serve_blocking_with(
 mod tests {
     use super::*;
     use axum::http::Request;
+    use fnet_features::crypto_w1e::{aes_gcm_encrypt, hmac_md5, rc4, utf16le};
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 
@@ -5008,5 +5699,1441 @@ mod tests {
             let version = fnet_core::tshark::tool_version(&path, 10);
             assert!(!version.is_empty());
         }
+    }
+
+    // -- SMB3 hints / decrypt ------------------------------------------------
+
+    const NETNTLMV2: &str = "alice::CORP:1122334455667788:aabbccddeeff00112233445566778899:0101000000000000";
+    const NT_HASH_TEST: &str = "8846f7eaee8fb117ad06bdd830b7586c";
+    const BASE_KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    const CIPHER_KEY: &str = "a2f5e80e5d59103034f32e52f698e5ec";
+    const SYNTH_USER: &str = "alice";
+    const SYNTH_DOMAIN: &str = "LAB";
+    const SYNTH_PASSWORD: &str = "Password123";
+    const SYNTH_SESSION_KEY: [u8; 16] = [
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+        0xee, 0xff,
+    ];
+
+    fn prepared_findings(records: &[Value]) -> Vec<Value> {
+        records
+            .iter()
+            .filter_map(|record| findings::normalise(record, "", ""))
+            .map(|item| findings::to_json(&item))
+            .collect()
+    }
+
+    fn hint_credential(
+        frame: &str,
+        user: &str,
+        domain: &str,
+        stream: &str,
+        with_hash: bool,
+    ) -> Value {
+        let mut extra = json!({
+            "protocol": "smb2",
+            "account": format!("{domain}\\{user}"),
+            "user": user,
+            "domain": domain,
+            "workstation": "WS01",
+            "auth": "NTLM",
+            "stream": stream,
+            "server": "10.0.0.2:445",
+        });
+        if with_hash {
+            extra["hash"] = json!(NETNTLMV2);
+            extra["mode"] = json!("5600");
+        }
+        json!({
+            "kind": "credential",
+            "summary": format!("SMB 账号 {domain}\\{user}"),
+            "frame": frame,
+            "level": "good",
+            "detail": "x",
+            "extra": extra,
+        })
+    }
+
+    fn hint_hash_finding(frame: &str, user: &str, domain: &str, stream: &str) -> Value {
+        json!({
+            "kind": "hash",
+            "summary": format!("SMB NetNTLMv2 {domain}\\{user}"),
+            "frame": frame,
+            "level": "good",
+            "detail": NETNTLMV2,
+            "extra": {
+                "protocol": "smb2",
+                "account": format!("{domain}\\{user}"),
+                "user": user,
+                "domain": domain,
+                "stream": stream,
+                "hash": NETNTLMV2,
+                "mode": "5600",
+            },
+        })
+    }
+
+    fn hint_encrypted_traffic(stream: &str, frame: &str) -> Value {
+        json!({
+            "kind": "protocol",
+            "summary": "SMB3 加密流量",
+            "frame": frame,
+            "level": "warn",
+            "detail": format!("stream={stream} 加密消息=40"),
+            "extra": {
+                "protocol": "smb2",
+                "smb": "encrypted",
+                "stream": stream,
+                "session_id": "0x4000",
+                "transforms": 40,
+                "nonce": "01000000000000000000000000000000",
+                "first_frame": frame,
+            },
+        })
+    }
+
+    fn hint_ntlm_password(password: &str, user: &str, domain: &str, frame: &str) -> Value {
+        json!({
+            "kind": "credential",
+            "summary": format!("NTLM 密码 {password}"),
+            "frame": frame,
+            "level": "good",
+            "detail": "NetNTLMv2 密码验证命中",
+            "extra": {
+                "kind": "ntlm-password",
+                "account": format!("{domain}\\{user}"),
+                "user": user,
+                "domain": domain,
+                "password": password,
+            },
+        })
+    }
+
+    fn hint_smb3_success(password: &str) -> Value {
+        json!({
+            "kind": "grade",
+            "summary": format!("SMB3 解密成功（密码 {password:?}）"),
+            "level": "good",
+            "detail": format!("password={password} 解密 4 条"),
+            "extra": {
+                "protocol": "smb3",
+                "password": password,
+                "decrypted": 4,
+                "sessions": 1,
+                "session": {"0": {"stream": "3", "user": "alice", "session_key": CIPHER_KEY}},
+            },
+        })
+    }
+
+    fn saved_key(stream: &str, session_key: &str) -> smb3::KeyRecord {
+        smb3::KeyRecord {
+            stream: stream.into(),
+            session_id: "0x4000".into(),
+            cipher: "AES-GCM".into(),
+            key_source: "ntlmv2+key-exchange:SMBC2SCipherKey:16".into(),
+            session_key: session_key.into(),
+            cipher_key: CIPHER_KEY.into(),
+            user: "alice".into(),
+            domain: "CORP".into(),
+            decrypted: 4,
+        }
+    }
+
+    fn ntlm_line(user: &str, domain: &str, seed: &str) -> String {
+        format!(
+            "{user}::{domain}:1122334455667788:{seed}00112233445566778899:{seed}aabbccddeeff"
+        )
+    }
+
+    fn ntlm_hash_extract(user: &str, domain: &str, frame: &str) -> Value {
+        let line = ntlm_line(user, domain, "aa");
+        json!({
+            "kind": "hash",
+            "summary": format!("{domain}\\{user} NTLM HASH提取"),
+            "frame": frame,
+            "level": "good",
+            "detail": line,
+            "extra": {
+                "protocol": "ntlm",
+                "account": format!("{domain}\\{user}"),
+                "domain": domain,
+                "hash": line,
+                "mode": "5600",
+            },
+        })
+    }
+
+    fn verified_hit(label: &str, password: &str, frame: &str) -> Value {
+        json!({
+            "kind": "credential",
+            "summary": format!("NTLM 密码验证命中 {label}"),
+            "frame": frame,
+            "level": "good",
+            "detail": format!("password={password}"),
+            "extra": {
+                "protocol": "smb2",
+                "account": label,
+                "password": password,
+                "verified": true,
+                "mode": "5600",
+            },
+        })
+    }
+
+    fn intel_account(user: &str, domain: &str, stream: &str, frame: &str) -> Value {
+        let label = format!("{domain}\\{user}");
+        json!({
+            "kind": "credential",
+            "summary": format!("SMB NTLM 账号 {label} (stream={stream})"),
+            "frame": frame,
+            "level": "good",
+            "detail": format!("user={user} domain={domain} stream={stream}"),
+            "extra": {
+                "protocol": "smb2",
+                "account": label,
+                "user": user,
+                "domain": domain,
+                "stream": stream,
+                "challenge": "1122334455667788",
+                "nt_response": "aa".repeat(32),
+                "session": {stream: {"stream": stream, "user": user}},
+            },
+        })
+    }
+
+    fn encrypted_with_identity(
+        stream: &str,
+        user: &str,
+        domain: &str,
+        frame: &str,
+    ) -> Value {
+        let label = format!("{domain}\\{user}");
+        json!({
+            "kind": "protocol",
+            "summary": "SMB3 加密流量",
+            "frame": frame,
+            "level": "warn",
+            "detail": format!("stream={stream} 加密消息=40"),
+            "extra": {
+                "protocol": "smb2",
+                "smb": "encrypted",
+                "stream": stream,
+                "account": label,
+                "user": user,
+                "domain": domain,
+                "hash": ntlm_line(user, domain, "bb"),
+                "mode": "5600",
+                "session_id": format!("0x8{stream}"),
+                "first_frame": frame,
+            },
+        })
+    }
+
+    fn legacy_candidates(stream: &str, user: &str, domain: &str) -> Value {
+        let label = format!("{domain}\\{user}");
+        json!({
+            "kind": "protocol",
+            "summary": format!("SMB 候选密码 流 {stream}"),
+            "level": "info",
+            "detail": format!("账号={label} 样例=LEGACY_SENTINEL_{stream}"),
+            "extra": {
+                "protocol": "smb2",
+                "stream": stream,
+                "account": label,
+                "candidates": (0..50)
+                    .map(|index| format!("LEGACY_SENTINEL_{stream}_{index}"))
+                    .collect::<Vec<_>>(),
+            },
+        })
+    }
+
+    fn legacy_negotiate(stream: &str) -> Value {
+        json!({
+            "kind": "protocol",
+            "summary": "SMB 协商 SMB 3.1.1",
+            "level": "info",
+            "detail": format!("stream={stream}"),
+            "extra": {
+                "protocol": "smb2",
+                "smb": "negotiate",
+                "stream": stream,
+                "dialect": "SMB 3.1.1",
+            },
+        })
+    }
+
+    fn screenshot_findings() -> Vec<Value> {
+        vec![
+            ntlm_hash_extract("Administrator", "LAB", "8"),
+            ntlm_hash_extract("winuser", "LAB", "9"),
+            legacy_candidates("0", "winuser", "LAB"),
+            legacy_candidates("1", "Administrator", "LAB"),
+            legacy_negotiate("0"),
+            legacy_negotiate("1"),
+            encrypted_with_identity("0", "winuser", "LAB", "21"),
+            encrypted_with_identity("1", "Administrator", "LAB", "22"),
+            intel_account("winuser", "LAB", "0", "12"),
+            intel_account("Administrator", "LAB", "1", "14"),
+            verified_hit("LAB\\winuser", "WinPass123", "33"),
+            verified_hit("LAB\\Administrator", "AdminPass456", "34"),
+        ]
+    }
+
+    fn hint_job(records: &[Value]) -> (tempfile::TempDir, JobManager, String) {
+        isolate_home();
+        let dir = tempfile::tempdir().unwrap();
+        let config = Arc::new(Config::new(Some(dir.path().join("config.ini"))));
+        let toolbox = ToolBox::new(config.clone());
+        let jobs = JobManager::with_handlers(config, toolbox, Arc::new(handler_registry()))
+            .with_cache_dir(dir.path().join("cache"));
+        let capture = dir.path().join("sample.log");
+        fs::write(&capture, "hello\n").unwrap();
+        let job = jobs
+            .create(
+                &capture.to_string_lossy(),
+                &["checkBox_10".to_string()],
+                Map::new(),
+                1,
+            )
+            .unwrap();
+        let job_id = job.lock().id.clone();
+        job.lock().findings = prepared_findings(records)
+            .iter()
+            .filter_map(|record| findings::normalise(record, "", ""))
+            .collect();
+        (dir, jobs, job_id)
+    }
+
+    #[test]
+    fn smb_hints_shape_and_nothing_note() {
+        let result = hint_collect(&[], "", &[], &[]);
+        assert_eq!(result.as_object().unwrap().len(), 4);
+        for field in SMB_HINT_FIELDS {
+            assert_eq!(result["hints"][*field], "");
+            assert_eq!(result["sources"][*field], "");
+        }
+        assert_eq!(result["accounts"], json!([]));
+        assert_eq!(result["notes"], json!([SMB_NOTHING_NOTE]));
+    }
+
+    #[test]
+    fn smb_hints_joins_account_password_and_stream() {
+        let records = prepared_findings(&[
+            hint_credential("12", "alice", "CORP", "3", true),
+            hint_hash_finding("12", "alice", "CORP", "3"),
+            hint_encrypted_traffic("3", "21"),
+            hint_ntlm_password("Passw0rd!", "alice", "CORP", "33"),
+        ]);
+        let result = hint_collect(&records, "", &[], &[]);
+        let hints = &result["hints"];
+        assert_eq!(hints["user"], "alice");
+        assert_eq!(hints["domain"], "CORP");
+        assert_eq!(hints["stream"], "3");
+        assert_eq!(hints["password"], "Passw0rd!");
+        assert_eq!(result["sources"]["user"], "SMB NTLM 认证（帧 12）");
+        assert_eq!(result["sources"]["password"], "NTLM 破解命中");
+        assert!(result["sources"]["stream"]
+            .as_str()
+            .unwrap()
+            .starts_with("SMB3 加密流量（帧 21）"));
+        let accounts = result["accounts"].as_array().unwrap();
+        assert_eq!(accounts.len(), 1, "{accounts:?}");
+        let account = &accounts[0];
+        assert_eq!(account.as_object().unwrap().len(), 8);
+        assert_eq!(account["hash"], NETNTLMV2);
+        assert_eq!(account["mode"], "5600");
+        assert_eq!(account["password"], "Passw0rd!");
+        let notes = result["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item.as_str().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(notes.contains("账号 CORP\\alice 来自"), "{notes}");
+        assert!(notes.contains("TCP 流 3 来自"), "{notes}");
+    }
+
+    #[test]
+    fn smb_hints_netntlmv2_never_lands_in_nt_hash() {
+        let records = prepared_findings(&[
+            hint_credential("12", "alice", "CORP", "3", true),
+            hint_hash_finding("12", "alice", "CORP", "3"),
+        ]);
+        let result = hint_collect(&records, "", &[], &[]);
+        assert_eq!(result["hints"]["nt_hash"], "");
+        assert_eq!(result["accounts"][0]["nt_hash"], "");
+        assert_eq!(result["accounts"][0]["hash"], NETNTLMV2);
+
+        let record = json!({
+            "kind": "credential",
+            "summary": "SMB 账号 CORP\\alice",
+            "frame": "12",
+            "extra": {
+                "protocol": "smb2",
+                "account": "CORP\\alice",
+                "user": "alice",
+                "domain": "CORP",
+                "stream": "3",
+                "nt_hash": NT_HASH_TEST.to_uppercase(),
+            },
+        });
+        let records = prepared_findings(&[record, hint_encrypted_traffic("3", "21")]);
+        let result = hint_collect(&records, "", &[], &[]);
+        assert_eq!(result["hints"]["nt_hash"], NT_HASH_TEST);
+        assert_eq!(result["accounts"][0]["nt_hash"], NT_HASH_TEST);
+        assert!(result["sources"]["nt_hash"]
+            .as_str()
+            .unwrap()
+            .starts_with("SMB 账号发现"));
+    }
+
+    #[test]
+    fn smb_hints_smb3_success_password_and_stringified_session() {
+        let records = prepared_findings(&[
+            hint_credential("12", "alice", "CORP", "3", false),
+            hint_encrypted_traffic("3", "21"),
+            hint_smb3_success("Passw0rd!"),
+        ]);
+        let result = hint_collect(&records, "", &[], &[]);
+        assert_eq!(result["hints"]["password"], "Passw0rd!");
+        assert_eq!(result["sources"]["password"], "SMB3 智能串联解密成功");
+        assert_eq!(result["hints"]["session_key"], "");
+        assert_eq!(result["hints"]["nt_hash"], "");
+
+        let records = prepared_findings(&[hint_smb3_success("Passw0rd!")]);
+        let result = hint_collect(&records, "", &[], &[]);
+        assert_eq!(result["hints"]["password"], "Passw0rd!");
+        assert_eq!(result["sources"]["password"], "SMB3 智能串联解密成功");
+        assert_eq!(result["hints"]["user"], "");
+        assert_eq!(result["accounts"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            result["accounts"][0]["source"],
+            "SMB3 智能串联解密成功"
+        );
+    }
+
+    #[test]
+    fn smb_hints_ambiguous_password_ignored() {
+        let records = prepared_findings(&[
+            hint_credential("12", "alice", "CORP", "3", false),
+            hint_credential("14", "bob", "CORP", "4", false),
+            hint_smb3_success("Passw0rd!"),
+        ]);
+        let result = hint_collect(&records, "", &[], &[]);
+        assert_eq!(result["hints"]["password"], "");
+        let notes = result["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item.as_str().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(notes.contains("忽略"), "{notes}");
+    }
+
+    #[test]
+    fn smb_hints_hash_without_password_tells_user_to_crack() {
+        let records = prepared_findings(&[
+            hint_credential("12", "alice", "CORP", "3", true),
+            hint_encrypted_traffic("3", "21"),
+        ]);
+        let result = hint_collect(&records, "", &[], &[]);
+        assert_eq!(result["hints"]["password"], "");
+        assert_eq!(result["hints"]["user"], "alice");
+        let notes = result["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item.as_str().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(notes.contains("5600"), "{notes}");
+    }
+
+    #[test]
+    fn smb_hints_cracked_entry_attaches_case_insensitively() {
+        let records = prepared_findings(&[
+            hint_credential("12", "alice", "CORP", "3", false),
+            hint_encrypted_traffic("3", "21"),
+        ]);
+        let cracked = vec![json!({
+            "user": "ALICE",
+            "domain": "corp",
+            "password": "hunter2",
+            "stream": "3",
+            "source": "hashcat 任务 7",
+        })];
+        let result = hint_collect(&records, "", &cracked, &[]);
+        assert_eq!(result["hints"]["password"], "hunter2");
+        assert_eq!(result["sources"]["password"], "hashcat 任务 7");
+        assert_eq!(result["accounts"][0]["password"], "hunter2");
+
+        let cracked = vec![json!({
+            "user": "bob",
+            "domain": "LAB",
+            "password": "x",
+            "stream": "5",
+            "source": "本地 NTLM 破解",
+        })];
+        let result = hint_collect(&[], "", &cracked, &[]);
+        assert_eq!(result["hints"]["user"], "bob");
+        assert_eq!(result["hints"]["domain"], "LAB");
+        assert_eq!(result["hints"]["password"], "x");
+    }
+
+    #[test]
+    fn smb_hints_saved_keys_selection() {
+        let records = prepared_findings(&[
+            hint_credential("12", "alice", "CORP", "3", false),
+            hint_encrypted_traffic("3", "21"),
+        ]);
+        let keys = vec![
+            saved_key("7", NT_HASH_TEST),
+            saved_key("3", BASE_KEY),
+        ];
+        let result = hint_collect(&records, "", &[], &keys);
+        assert_eq!(result["hints"]["session_key"], BASE_KEY);
+        assert_eq!(
+            result["sources"]["session_key"],
+            "上次 SMB3 解密（smb3_keys.txt）"
+        );
+        let notes = result["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item.as_str().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(notes.contains("会话密钥来自"), "{notes}");
+
+        let records = prepared_findings(&[hint_credential("12", "alice", "CORP", "3", false)]);
+        let keys = vec![saved_key("3", BASE_KEY), saved_key("7", NT_HASH_TEST)];
+        let result = hint_collect(&records, "7", &[], &keys);
+        assert_eq!(result["hints"]["session_key"], NT_HASH_TEST);
+        assert_eq!(result["hints"]["stream"], "7");
+
+        let keys = vec![saved_key("3", BASE_KEY)];
+        let result = hint_collect(&[], "", &[], &keys);
+        assert_eq!(result["hints"]["session_key"], BASE_KEY);
+
+        let keys = vec![saved_key("3", "zzzz"), saved_key("9", BASE_KEY)];
+        let result = hint_collect(&[], "", &[], &keys);
+        assert_eq!(result["hints"]["session_key"], BASE_KEY);
+        let keys = vec![saved_key("3", ""), saved_key("9", "不是十六进制")];
+        let result = hint_collect(&[], "", &[], &keys);
+        assert_eq!(result["hints"]["session_key"], "");
+        assert_eq!(result["sources"]["session_key"], "");
+
+        let records = prepared_findings(&[
+            hint_credential("12", "alice", "CORP", "3", false),
+            hint_encrypted_traffic("3", "21"),
+        ]);
+        let keys = vec![saved_key("0", NT_HASH_TEST), saved_key("1", BASE_KEY)];
+        let result = hint_collect(&records, "9", &[], &keys);
+        assert_eq!(result["hints"]["session_key"], "");
+        let notes = result["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item.as_str().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(notes.contains("会话密钥"), "{notes}");
+        assert!(notes.contains("忽略"), "{notes}");
+    }
+
+    #[test]
+    fn smb_hints_screenshot_multiple_streams_no_cross_account() {
+        let records = prepared_findings(&screenshot_findings());
+        let result = hint_collect(&records, "0", &[], &[]);
+        assert_eq!(result["hints"]["user"], "winuser");
+        assert_eq!(result["hints"]["domain"], "LAB");
+        assert_eq!(result["hints"]["stream"], "0");
+        assert_eq!(result["hints"]["password"], "WinPass123");
+        assert_ne!(result["hints"]["password"], "AdminPass456");
+        assert_eq!(result["hints"]["nt_hash"], "");
+        let account = result["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["user"] == "winuser")
+            .unwrap();
+        assert_eq!(account["stream"], "0");
+        assert_eq!(account["password"], "WinPass123");
+        assert_eq!(account["hash"], ntlm_line("winuser", "LAB", "aa"));
+        assert_eq!(account["mode"], "5600");
+
+        let result = hint_collect(&records, "1", &[], &[]);
+        assert_eq!(result["hints"]["user"], "Administrator");
+        assert_eq!(result["hints"]["password"], "AdminPass456");
+        assert_eq!(result["hints"]["stream"], "1");
+
+        let first = hint_collect(&records, "", &[], &[]);
+        let reversed_records = prepared_findings(
+            &screenshot_findings().into_iter().rev().collect::<Vec<_>>(),
+        );
+        let second = hint_collect(&reversed_records, "", &[], &[]);
+        assert_eq!(first["hints"], second["hints"]);
+        assert_eq!(first["hints"]["stream"], "0");
+        assert_eq!(first["hints"]["user"], "winuser");
+        let notes = first["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item.as_str().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(notes.contains("2 条 SMB3 加密流"), "{notes}");
+        assert_eq!(first["accounts"].as_array().unwrap().len(), 2);
+        let blob = serde_json::to_string(&first).unwrap();
+        assert!(!blob.contains("LEGACY_SENTINEL"), "{blob}");
+        for account in first["accounts"].as_array().unwrap() {
+            let expected = if account["user"] == "winuser" {
+                "WinPass123"
+            } else {
+                "AdminPass456"
+            };
+            assert_eq!(account["password"], expected);
+            assert_eq!(account["nt_hash"], "");
+        }
+    }
+
+    #[test]
+    fn smb_hints_guards_and_caps() {
+        let colon_line = vec!["ab"; 16].join(":");
+        let record = json!({
+            "kind": "credential",
+            "summary": "SMB 账号 CORP\\alice",
+            "extra": {
+                "protocol": "smb2",
+                "user": "alice",
+                "domain": "CORP",
+                "stream": "3",
+                "hash": colon_line,
+            },
+        });
+        let records = prepared_findings(&[record]);
+        let result = hint_collect(&records, "", &[], &[]);
+        assert_eq!(result["hints"]["nt_hash"], "");
+        assert_eq!(result["accounts"][0]["hash"], colon_line);
+
+        let records: Vec<Value> = (0..100)
+            .map(|index| {
+                json!({
+                    "kind": "credential",
+                    "summary": format!("SMB 账号 LAB\\u{index}"),
+                    "extra": {
+                        "protocol": "smb2",
+                        "user": format!("u{index}"),
+                        "domain": "LAB",
+                        "stream": (index % 3).to_string(),
+                        "hash": ntlm_line(&format!("u{index}"), "LAB", "aa"),
+                    },
+                })
+            })
+            .collect();
+        let records = prepared_findings(&records);
+        let result = hint_collect(&records, "", &[], &[]);
+        let accounts = result["accounts"].as_array().unwrap();
+        assert!(accounts.len() <= 64);
+        assert!(result["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note.as_str().unwrap_or("").contains("64")));
+        let keys: Vec<(String, String, String)> = accounts
+            .iter()
+            .map(|item| {
+                (
+                    item["stream"].as_str().unwrap().to_string(),
+                    item["user"].as_str().unwrap().to_string(),
+                    item["domain"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        let mut sorted = keys.clone();
+        sorted.sort_by_key(|(stream, user, domain)| {
+            (
+                stream.parse::<i64>().unwrap_or(1_000_000_000),
+                user.clone(),
+                domain.clone(),
+            )
+        });
+        assert_eq!(keys, sorted);
+        assert!(result["notes"].as_array().unwrap().len() <= SMB_MAX_NOTES);
+    }
+
+    #[test]
+    fn smb_hints_for_job_reads_findings_and_key_file() {
+        let (_dir, jobs, job_id) = hint_job(&[
+            hint_credential("12", "alice", "CORP", "3", false),
+            hint_encrypted_traffic("3", "21"),
+        ]);
+        let output = jobs.output_dir_for(&job_id).unwrap();
+        fs::write(
+            output.join(smb3::KEYS_FILE_NAME),
+            smb3::keys_file_text(&[saved_key("3", BASE_KEY)]),
+        )
+        .unwrap();
+        let result = smb_hints_for_job(&jobs, &job_id, "", &[]);
+        assert_eq!(result["hints"]["user"], "alice");
+        assert_eq!(result["hints"]["domain"], "CORP");
+        assert_eq!(result["hints"]["stream"], "3");
+        assert_eq!(result["hints"]["session_key"], BASE_KEY);
+        assert_eq!(
+            result["sources"]["session_key"],
+            "上次 SMB3 解密（smb3_keys.txt）"
+        );
+
+        let result = smb_hints_for_job(&jobs, &job_id, "9", &[]);
+        assert_eq!(result["hints"]["stream"], "9");
+
+        let missing = smb_hints_for_job(&jobs, "0123456789abcdef", "", &[]);
+        assert_eq!(missing["accounts"], json!([]));
+        assert_eq!(missing["notes"], json!([SMB_NOTHING_NOTE]));
+    }
+
+    // -- synthetic SMB3 capture for endpoint tests --------------------------
+
+    fn push_u16_le(out: &mut Vec<u8>, value: u16) {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn push_u32_le(out: &mut Vec<u8>, value: u32) {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn push_u64_le(out: &mut Vec<u8>, value: u64) {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn synth_header(command: u16, flags: u32, message_id: u64, session_id: u64) -> Vec<u8> {
+        let mut out = Vec::with_capacity(64);
+        out.extend_from_slice(b"\xfeSMB");
+        push_u16_le(&mut out, 64);
+        push_u16_le(&mut out, 1);
+        push_u32_le(&mut out, 0);
+        push_u16_le(&mut out, command);
+        push_u16_le(&mut out, 1);
+        push_u32_le(&mut out, flags);
+        push_u32_le(&mut out, 0);
+        push_u64_le(&mut out, message_id);
+        push_u32_le(&mut out, 0);
+        push_u32_le(&mut out, 0);
+        push_u64_le(&mut out, session_id);
+        out.extend_from_slice(&[0u8; 16]);
+        out
+    }
+
+    fn synth_nbss(payload: &[u8]) -> Vec<u8> {
+        let mut out = vec![
+            0u8,
+            (payload.len() >> 16) as u8,
+            (payload.len() >> 8) as u8,
+            payload.len() as u8,
+        ];
+        out.extend_from_slice(payload);
+        out
+    }
+
+    fn synth_negotiate_request() -> Vec<u8> {
+        let mut body = Vec::new();
+        push_u16_le(&mut body, 36);
+        push_u16_le(&mut body, 1);
+        push_u16_le(&mut body, 0x03);
+        push_u16_le(&mut body, 0);
+        push_u32_le(&mut body, 0x40);
+        body.extend_from_slice(&[0u8; 16]);
+        push_u32_le(&mut body, 0);
+        push_u32_le(&mut body, 0);
+        push_u16_le(&mut body, 0x0311);
+        let mut message = synth_header(0, 0, 1, 1);
+        message.extend_from_slice(&body);
+        message
+    }
+
+    fn synth_negotiate_response() -> Vec<u8> {
+        let mut body = Vec::new();
+        push_u16_le(&mut body, 65);
+        push_u16_le(&mut body, 0x03);
+        push_u16_le(&mut body, 0x0311);
+        push_u16_le(&mut body, 0);
+        body.extend_from_slice(&[0u8; 16]);
+        push_u32_le(&mut body, 0x40);
+        push_u32_le(&mut body, 0);
+        let mut message = synth_header(0, 0x1, 1, 1);
+        message.extend_from_slice(&body);
+        message
+    }
+
+    fn synth_put_ntlm(
+        blob: &mut [u8],
+        payload: &mut Vec<u8>,
+        offset: &mut usize,
+        length_at: usize,
+        offset_at: usize,
+        value: &[u8],
+    ) {
+        let length = value.len() as u16;
+        blob[length_at..length_at + 2].copy_from_slice(&length.to_le_bytes());
+        blob[length_at + 2..length_at + 4].copy_from_slice(&length.to_le_bytes());
+        blob[offset_at..offset_at + 4].copy_from_slice(&(*offset as u32).to_le_bytes());
+        payload.extend_from_slice(value);
+        *offset += value.len();
+    }
+
+    fn synth_type3(nt_response: &[u8], encrypted_key: &[u8]) -> Vec<u8> {
+        let domain = utf16le(SYNTH_DOMAIN);
+        let user = utf16le(SYNTH_USER);
+        let workstation: Vec<u8> = Vec::new();
+        let mut blob = vec![0u8; 64];
+        blob[0..8].copy_from_slice(b"NTLMSSP\0");
+        blob[8..12].copy_from_slice(&3u32.to_le_bytes());
+        let mut offset = 64usize;
+        let mut payload: Vec<u8> = Vec::new();
+        synth_put_ntlm(&mut blob, &mut payload, &mut offset, 28, 32, &domain);
+        synth_put_ntlm(&mut blob, &mut payload, &mut offset, 36, 40, &user);
+        synth_put_ntlm(&mut blob, &mut payload, &mut offset, 44, 48, &workstation);
+        synth_put_ntlm(&mut blob, &mut payload, &mut offset, 20, 24, nt_response);
+        synth_put_ntlm(&mut blob, &mut payload, &mut offset, 52, 56, encrypted_key);
+        blob[60..64].copy_from_slice(&(0x00088235u32 | 0x40000000).to_le_bytes());
+        let mut out = blob;
+        out.extend_from_slice(&payload);
+        out
+    }
+
+    fn synth_session_setup_request(blob: &[u8]) -> Vec<u8> {
+        let mut body = Vec::new();
+        push_u16_le(&mut body, 25);
+        body.push(0);
+        body.push(1);
+        push_u32_le(&mut body, 0);
+        push_u32_le(&mut body, 0);
+        push_u16_le(&mut body, 64 + 24);
+        push_u16_le(&mut body, blob.len() as u16);
+        push_u64_le(&mut body, 0);
+        body.extend_from_slice(blob);
+        let mut message = synth_header(1, 0, 2, 1);
+        message.extend_from_slice(&body);
+        message
+    }
+
+    fn synth_session_setup_response() -> Vec<u8> {
+        let mut body = Vec::new();
+        push_u16_le(&mut body, 9);
+        body.push(0);
+        body.push(0);
+        push_u32_le(&mut body, 0);
+        push_u32_le(&mut body, 0);
+        push_u16_le(&mut body, 64);
+        push_u16_le(&mut body, 0);
+        push_u64_le(&mut body, 0);
+        let mut message = synth_header(1, 0x1, 2, 0x41);
+        message.extend_from_slice(&body);
+        message
+    }
+
+    fn synth_preauth_hash(messages: &[&[u8]]) -> Vec<u8> {
+        let mut digest = vec![0u8; 64];
+        for raw in messages {
+            let mut raw = raw.to_vec();
+            if raw.len() >= 64 {
+                for byte in &mut raw[48..64] {
+                    *byte = 0;
+                }
+            }
+            let mut input = digest.clone();
+            input.extend_from_slice(&raw);
+            digest = fnet_features::crypto_w1e::sha512(&input).to_vec();
+        }
+        digest
+    }
+
+    fn synth_transform(key: &[u8], plaintext: &[u8], session_id: u64) -> Vec<u8> {
+        let nonce: [u8; 16] = [
+            1, 0, 0, 0, 0, 0, 0, 0, 0x11, 0x11, 0x11, 0x11, 0, 0, 0, 0,
+        ];
+        let mut header = Vec::with_capacity(52);
+        header.extend_from_slice(b"\xfdSMB");
+        header.extend_from_slice(&[0u8; 16]);
+        header.extend_from_slice(&nonce);
+        header.extend_from_slice(&(plaintext.len() as u32).to_le_bytes());
+        header.extend_from_slice(&[0u8, 0u8]);
+        header.extend_from_slice(&1u16.to_le_bytes());
+        header.extend_from_slice(&session_id.to_le_bytes());
+        let aad = header[20..52].to_vec();
+        let sealed = aes_gcm_encrypt(plaintext, key, &nonce[..12], &aad, 16);
+        let split = sealed.len() - 16;
+        header[4..20].copy_from_slice(&sealed[split..]);
+        let mut out = header;
+        out.extend_from_slice(&sealed[..split]);
+        out
+    }
+
+    fn synth_create_request(name: &str, message_id: u64) -> Vec<u8> {
+        let raw = utf16le(name);
+        let mut body = Vec::new();
+        push_u16_le(&mut body, 57);
+        body.push(0);
+        body.push(0);
+        push_u32_le(&mut body, 2);
+        push_u64_le(&mut body, 0);
+        push_u64_le(&mut body, 0);
+        for _ in 0..5 {
+            push_u32_le(&mut body, 0);
+        }
+        push_u16_le(&mut body, 64 + 56);
+        push_u16_le(&mut body, raw.len() as u16);
+        push_u32_le(&mut body, 0);
+        push_u32_le(&mut body, 0);
+        body.extend_from_slice(&raw);
+        let mut message = synth_header(5, 0, message_id, 1);
+        message.extend_from_slice(&body);
+        message
+    }
+
+    fn synth_create_response(file_id: &[u8], message_id: u64) -> Vec<u8> {
+        let mut body = Vec::new();
+        push_u16_le(&mut body, 89);
+        body.push(0);
+        body.push(0);
+        push_u32_le(&mut body, 1);
+        for _ in 0..6 {
+            push_u64_le(&mut body, 0);
+        }
+        push_u32_le(&mut body, 0x20);
+        push_u32_le(&mut body, 0);
+        body.extend_from_slice(file_id);
+        push_u32_le(&mut body, 0);
+        push_u32_le(&mut body, 0);
+        let mut message = synth_header(5, 0x1, message_id, 1);
+        message.extend_from_slice(&body);
+        message
+    }
+
+    fn synth_read_request(file_id: &[u8], length: u32, message_id: u64) -> Vec<u8> {
+        let mut body = Vec::new();
+        push_u16_le(&mut body, 49);
+        body.push(0);
+        body.push(0);
+        push_u32_le(&mut body, length);
+        push_u64_le(&mut body, 0);
+        body.extend_from_slice(file_id);
+        push_u32_le(&mut body, 0);
+        push_u32_le(&mut body, 0);
+        push_u16_le(&mut body, 0);
+        push_u16_le(&mut body, 0);
+        push_u32_le(&mut body, 0);
+        let mut message = synth_header(8, 0, message_id, 1);
+        message.extend_from_slice(&body);
+        message
+    }
+
+    fn synth_read_response(data: &[u8], message_id: u64) -> Vec<u8> {
+        let mut body = Vec::new();
+        push_u16_le(&mut body, 17);
+        body.push(64 + 16);
+        body.push(0);
+        push_u32_le(&mut body, data.len() as u32);
+        push_u32_le(&mut body, 0);
+        push_u32_le(&mut body, 0);
+        body.extend_from_slice(data);
+        let mut message = synth_header(8, 0x1, message_id, 1);
+        message.extend_from_slice(&body);
+        message
+    }
+
+    fn ip_checksum(data: &[u8]) -> u16 {
+        let mut sum = 0u32;
+        let mut chunks = data.chunks_exact(2);
+        for chunk in &mut chunks {
+            sum += u16::from_be_bytes([chunk[0], chunk[1]]) as u32;
+        }
+        let remainder = chunks.remainder();
+        if !remainder.is_empty() {
+            sum += (remainder[0] as u32) << 8;
+        }
+        while (sum >> 16) != 0 {
+            sum = (sum & 0xffff) + (sum >> 16);
+        }
+        !(sum as u16)
+    }
+
+    fn tcp_ip_packet(
+        src: [u8; 4],
+        dst: [u8; 4],
+        sport: u16,
+        dport: u16,
+        seq: u32,
+        ack: u32,
+        payload: &[u8],
+    ) -> Vec<u8> {
+        let mut tcp = Vec::with_capacity(20 + payload.len());
+        tcp.extend_from_slice(&sport.to_be_bytes());
+        tcp.extend_from_slice(&dport.to_be_bytes());
+        tcp.extend_from_slice(&seq.to_be_bytes());
+        tcp.extend_from_slice(&ack.to_be_bytes());
+        tcp.push(0x50);
+        tcp.push(0x18);
+        tcp.extend_from_slice(&0xffffu16.to_be_bytes());
+        tcp.extend_from_slice(&0u16.to_be_bytes());
+        tcp.extend_from_slice(&0u16.to_be_bytes());
+        tcp.extend_from_slice(payload);
+        let tcp_len = tcp.len() as u16;
+        let mut pseudo = Vec::with_capacity(12 + tcp.len());
+        pseudo.extend_from_slice(&src);
+        pseudo.extend_from_slice(&dst);
+        pseudo.push(0);
+        pseudo.push(6);
+        pseudo.extend_from_slice(&tcp_len.to_be_bytes());
+        pseudo.extend_from_slice(&tcp);
+        let checksum = ip_checksum(&pseudo);
+        tcp[16..18].copy_from_slice(&checksum.to_be_bytes());
+        let total_len = (20 + tcp.len()) as u16;
+        let mut ip = Vec::with_capacity(20);
+        ip.push(0x45);
+        ip.push(0);
+        ip.extend_from_slice(&total_len.to_be_bytes());
+        ip.extend_from_slice(&1u16.to_be_bytes());
+        ip.extend_from_slice(&0x4000u16.to_be_bytes());
+        ip.push(64);
+        ip.push(6);
+        ip.extend_from_slice(&0u16.to_be_bytes());
+        ip.extend_from_slice(&src);
+        ip.extend_from_slice(&dst);
+        let header_checksum = ip_checksum(&ip);
+        ip[10..12].copy_from_slice(&header_checksum.to_be_bytes());
+        let mut packet = ip;
+        packet.extend_from_slice(&tcp);
+        packet
+    }
+
+    fn write_pcap(path: &Path, frames: &[(u32, Vec<u8>)]) {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&0xa1b2c3d4u32.to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&4u16.to_le_bytes());
+        bytes.extend_from_slice(&0i32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&65535u32.to_le_bytes());
+        bytes.extend_from_slice(&101u32.to_le_bytes());
+        for (frame, packet) in frames {
+            bytes.extend_from_slice(&(1_700_000_000u32 + frame).to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&(packet.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(&(packet.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(packet);
+        }
+        fs::write(path, bytes).unwrap();
+    }
+
+    fn write_smb3_pcap(path: &Path, password: &str) {
+        let nt_hash = smb3::nt_hash_from_password(password);
+        let response_key = hmac_md5(
+            &nt_hash,
+            &utf16le(&(SYNTH_USER.to_uppercase() + SYNTH_DOMAIN)),
+        );
+        let challenge = hex::decode("1122334455667788").unwrap();
+        let mut nt_blob = hex::decode("0101000000000000").unwrap();
+        nt_blob.extend_from_slice(&[0x22u8; 8]);
+        let mut challenge_blob = challenge;
+        challenge_blob.extend_from_slice(&nt_blob);
+        let proof = hmac_md5(&response_key, &challenge_blob);
+        let mut nt_response = proof.clone();
+        nt_response.extend_from_slice(&nt_blob);
+        let session_base = hmac_md5(&response_key, &proof);
+        let exchange = hmac_md5(&session_base, b"session key exchange");
+        let encrypted_key = rc4(&exchange, &SYNTH_SESSION_KEY);
+        let blob = synth_type3(&nt_response, &encrypted_key);
+
+        let neg_req = synth_negotiate_request();
+        let neg_resp = synth_negotiate_response();
+        let ses_req = synth_session_setup_request(&blob);
+        let ses_resp = synth_session_setup_response();
+        let preauth = synth_preauth_hash(&[&neg_req, &neg_resp, &ses_req, &ses_resp]);
+        let c2s_key = smb3::kdf(&SYNTH_SESSION_KEY, "SMBC2SCipherKey", &preauth, 16);
+        let s2c_key = smb3::kdf(&SYNTH_SESSION_KEY, "SMBS2CCipherKey", &preauth, 16);
+        let file_id: Vec<u8> = (0u8..16).collect();
+        let payload = b"flag{smb3_decrypted}";
+        let client = vec![
+            neg_req,
+            ses_req,
+            synth_transform(&c2s_key, &synth_create_request("docs\\secret.txt", 3), 0x41),
+            synth_transform(&c2s_key, &synth_read_request(&file_id, payload.len() as u32, 4), 0x41),
+        ];
+        let server = vec![
+            neg_resp,
+            ses_resp,
+            synth_transform(&s2c_key, &synth_create_response(&file_id, 3), 0x41),
+            synth_transform(&s2c_key, &synth_read_response(payload, 4), 0x41),
+        ];
+
+        let mut frames: Vec<(u32, Vec<u8>)> = Vec::new();
+        let mut cseq = 1000u32;
+        let mut sseq = 5000u32;
+        for index in 0..client.len() {
+            let cdata = synth_nbss(&client[index]);
+            frames.push((
+                1 + (index as u32) * 2,
+                tcp_ip_packet(
+                    [10, 0, 0, 1],
+                    [10, 0, 0, 2],
+                    50000,
+                    445,
+                    cseq,
+                    sseq,
+                    &cdata,
+                ),
+            ));
+            cseq = cseq.wrapping_add(cdata.len() as u32);
+            if index < server.len() {
+                let sdata = synth_nbss(&server[index]);
+                frames.push((
+                    2 + (index as u32) * 2,
+                    tcp_ip_packet(
+                        [10, 0, 0, 2],
+                        [10, 0, 0, 1],
+                        445,
+                        50000,
+                        sseq,
+                        cseq,
+                        &sdata,
+                    ),
+                ));
+                sseq = sseq.wrapping_add(sdata.len() as u32);
+            }
+        }
+        write_pcap(path, &frames);
+    }
+
+    async fn post_json(router: &Router, uri: &str, payload: Value) -> (StatusCode, Value) {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("X-Fnet-Token", "test-token")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        (status, body_json(response).await)
+    }
+
+    async fn get_json(router: &Router, uri: &str) -> (StatusCode, Value) {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .header("X-Fnet-Token", "test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        (status, body_json(response).await)
+    }
+
+    #[tokio::test]
+    async fn smb_decrypt_endpoint_validation_and_errors() {
+        if fnet_core::tshark::find_tool("tshark", "").is_none() {
+            return;
+        }
+        let (dir, state) = test_state();
+        let capture = dir.path().join("smb2_deep.pcap");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("tests")
+            .join("data")
+            .join("smb2_deep.pcap");
+        fs::copy(&source, &capture).unwrap();
+        let job = state
+            .jobs
+            .create(
+                &capture.to_string_lossy(),
+                &["checkBox_49".to_string()],
+                Map::new(),
+                1,
+            )
+            .unwrap();
+        let job_id = job.lock().id.clone();
+
+        let empty_capture = dir.path().join("no_payload.pcap");
+        write_pcap(
+            &empty_capture,
+            &[(
+                1,
+                tcp_ip_packet([10, 0, 0, 1], [10, 0, 0, 2], 50000, 445, 1000, 5000, &[]),
+            )],
+        );
+        let empty_job = state
+            .jobs
+            .create(
+                &empty_capture.to_string_lossy(),
+                &["checkBox_49".to_string()],
+                Map::new(),
+                1,
+            )
+            .unwrap();
+        let empty_job_id = empty_job.lock().id.clone();
+
+        let router = build_router(state);
+
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/smb/decrypt")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(json!({"job": job_id}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        let (status, body) = post_json(&router, "/api/smb/decrypt", json!({})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["ok"], false);
+        assert!(body["error"].as_str().unwrap().contains("缺少任务 ID"));
+
+        let (status, body) = post_json(
+            &router,
+            "/api/smb/decrypt",
+            json!({"job": "0123456789abcdef"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["ok"], false);
+        assert_eq!(body["error"], "任务不存在或流量包已被删除");
+
+        let (status, body) = post_json(&router, "/api/smb/decrypt", json!({"job": job_id})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["ok"], false);
+        assert!(body["error"]
+            .as_str()
+            .unwrap()
+            .contains("缺少 NT 哈希、密码或会话密钥"));
+
+        let (status, body) = post_json(
+            &router,
+            "/api/smb/decrypt",
+            json!({"job": job_id, "password": "wrong", "stream": "abc"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["ok"], false);
+        assert_eq!(body["error"], "TCP 流编号必须是数字");
+        assert_eq!(body["job"], job_id);
+        assert_eq!(body["text"], "");
+        assert_eq!(body["log"], json!([]));
+        assert_eq!(body["files"], json!([]));
+        assert_eq!(body["keys"], json!([]));
+        assert_eq!(body["flags"], json!([]));
+        assert_eq!(body["sessions"], json!([]));
+        assert_eq!(body["decrypted"], 0);
+
+        let (status, body) = post_json(
+            &router,
+            "/api/smb/decrypt",
+            json!({"job": empty_job_id, "password": "wrong"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["ok"], false);
+        assert_eq!(body["error"], "流量包中没有 TCP 载荷");
+        assert_eq!(body["decrypted"], 0);
+        assert_eq!(body["files"], json!([]));
+
+        let (status, body) = post_json(
+            &router,
+            "/api/smb/decrypt",
+            json!({"job": job_id, "password": "wrong", "nt_hash": "", "stream": "0"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["ok"], false);
+        assert_eq!(body["decrypted"], 0);
+        assert!(body["error"].as_str().unwrap().len() > 0);
+        for key in [
+            "ok",
+            "job",
+            "text",
+            "log",
+            "files",
+            "keys",
+            "flags",
+            "sessions",
+            "decrypted",
+            "error",
+        ] {
+            assert!(body.get(key).is_some(), "missing {key}");
+        }
+        assert!(body["files"].is_array());
+        assert!(body["keys"].is_array());
+        assert!(body["flags"].is_array());
+        assert!(body["sessions"].is_array());
+        assert!(body["log"].is_array());
+    }
+
+    #[tokio::test]
+    async fn smb_decrypt_endpoint_success_and_autofill() {
+        if fnet_core::tshark::find_tool("tshark", "").is_none() {
+            return;
+        }
+        let (dir, state) = test_state();
+        let capture = dir.path().join("smb3_synth.pcap");
+        write_smb3_pcap(&capture, SYNTH_PASSWORD);
+        let job = state
+            .jobs
+            .create(
+                &capture.to_string_lossy(),
+                &["checkBox_49".to_string()],
+                Map::new(),
+                1,
+            )
+            .unwrap();
+        let job_id = job.lock().id.clone();
+        let output_dir = job.lock().output_dir.clone();
+        let router = build_router(state);
+
+        let (status, body) = post_json(
+            &router,
+            "/api/smb/decrypt",
+            json!({"job": job_id, "password": "wrong"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["ok"], false);
+        assert_eq!(body["decrypted"], 0);
+        assert_eq!(body["keys"], json!([]));
+        assert_eq!(body["files"], json!([]));
+        assert!(body["error"].as_str().unwrap().contains("没有解密"));
+        assert!(!output_dir.join("smb3_keys.txt").exists());
+
+        let (status, body) = post_json(
+            &router,
+            "/api/smb/decrypt",
+            json!({"job": job_id, "password": SYNTH_PASSWORD}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["ok"], true, "{body}");
+        assert_eq!(body["job"], job_id);
+        assert_eq!(body["decrypted"], 4);
+        assert_eq!(body["flags"], json!(["flag{smb3_decrypted}"]));
+        assert_eq!(body["error"], "");
+        assert!(body["text"].as_str().unwrap().contains("解密 4 条"));
+        assert!(body["log"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|line| line.as_str().unwrap_or("").contains("解密成功")));
+        let sessions = body["sessions"].as_array().unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0]["user"], SYNTH_USER);
+        assert_eq!(sessions[0]["domain"], SYNTH_DOMAIN);
+        assert_eq!(sessions[0]["dialect"], "SMB 3.1.1");
+        assert_eq!(sessions[0]["cipher"], "AES-GCM");
+        assert_eq!(sessions[0]["decrypted"], 4);
+        assert!(sessions[0]["preauth_frames"].is_array());
+        let keys = body["keys"].as_array().unwrap();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0]["session_key"], hex::encode(SYNTH_SESSION_KEY));
+        assert_eq!(keys[0]["cipher_key"], sessions[0]["session_key"]);
+        assert_eq!(keys[0]["user"], SYNTH_USER);
+        assert_eq!(keys[0]["domain"], SYNTH_DOMAIN);
+        assert_eq!(keys[0]["cipher"], "AES-GCM");
+        let files = body["files"].as_array().unwrap();
+        let file_names: Vec<&str> = files
+            .iter()
+            .map(|item| item["name"].as_str().unwrap())
+            .collect();
+        for expected in [
+            "smb3_decrypted.txt",
+            "smb3_files.txt",
+            "smb3_keys.txt",
+            "smb3_file_1_secret.txt.bin",
+        ] {
+            assert!(file_names.contains(&expected), "{file_names:?}");
+        }
+        for item in files {
+            assert!(item["size"].as_u64().unwrap() > 0, "{item}");
+        }
+        assert_eq!(
+            fs::read(output_dir.join("smb3_file_1_secret.txt.bin")).unwrap(),
+            b"flag{smb3_decrypted}"
+        );
+        assert!(fs::read_to_string(output_dir.join("smb3_files.txt"))
+            .unwrap()
+            .contains("secret.txt"));
+        assert!(fs::read_to_string(output_dir.join("smb3_decrypted.txt"))
+            .unwrap()
+            .contains("CREATE"));
+        assert!(fs::read_to_string(output_dir.join("smb3_keys.txt"))
+            .unwrap()
+            .starts_with("# stream\t"));
+
+        let (status, body) =
+            post_json(&router, "/api/smb/decrypt", json!({"job": job_id})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["ok"], true, "{body}");
+        assert_eq!(body["decrypted"], 4);
+        let log = body["log"].as_array().unwrap();
+        assert!(log.iter().any(|line| line
+            .as_str()
+            .unwrap_or("")
+            .contains("已自动填入：会话密钥 来自 上次 SMB3 解密（smb3_keys.txt）")), "{log:?}");
+        assert!(log
+            .iter()
+            .any(|line| line.as_str().unwrap_or("").contains("流 0:")));
+
+        let nt_hash = hex::encode(smb3::nt_hash_from_password(SYNTH_PASSWORD));
+        let (status, body) = post_json(
+            &router,
+            "/api/smb/decrypt",
+            json!({"job": job_id, "nt_hash": nt_hash}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["ok"], true, "{body}");
+        let (status, body) = post_json(
+            &router,
+            "/api/smb/decrypt",
+            json!({"job": job_id, "hash": nt_hash}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["ok"], true, "{body}");
+
+        let (status, body) = post_json(
+            &router,
+            "/api/smb/decrypt",
+            json!({"job": job_id, "session_key": hex::encode(SYNTH_SESSION_KEY)}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["ok"], true, "{body}");
+        assert_eq!(body["decrypted"], 4);
+
+        let (status, hints) =
+            get_json(&router, &format!("/api/smb/hints?job={job_id}")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(hints["ok"], true);
+        assert_eq!(hints["hints"]["session_key"], hex::encode(SYNTH_SESSION_KEY));
+        assert_eq!(
+            hints["sources"]["session_key"],
+            "上次 SMB3 解密（smb3_keys.txt）"
+        );
     }
 }
