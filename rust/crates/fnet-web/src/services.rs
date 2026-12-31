@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -2293,6 +2294,27 @@ fn decode_chain(text: &str, rounds: usize) -> Vec<String> {
     seen
 }
 
+fn read_decompressed(mut reader: impl Read) -> Option<String> {
+    const MAX_DECOMPRESSED: u64 = 8 * 1024 * 1024;
+    let mut out = Vec::new();
+    (&mut reader)
+        .take(MAX_DECOMPRESSED)
+        .read_to_end(&mut out)
+        .ok()?;
+    if out.is_empty() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+fn gzip_text(raw: &[u8]) -> Option<String> {
+    read_decompressed(flate2::read::GzDecoder::new(raw))
+}
+
+fn zlib_text(raw: &[u8]) -> Option<String> {
+    read_decompressed(flate2::read::ZlibDecoder::new(raw))
+}
+
 pub fn decode_text(text: &str) -> Value {
     let mut candidates: Vec<Value> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
@@ -2326,6 +2348,12 @@ pub fn decode_text(text: &str) -> Value {
     }
     if let Some(raw) = base64_decode_py(&padded) {
         if !raw.is_empty() {
+            if let Some(decoded) = gzip_text(&raw) {
+                add("Gzip", decoded, 0.75, &mut candidates, &mut seen);
+            }
+            if let Some(decoded) = zlib_text(&raw) {
+                add("Zlib", decoded, 0.75, &mut candidates, &mut seen);
+            }
             for (key, out) in xor_candidates(&raw, 3) {
                 let decoded: String = out.iter().map(|byte| *byte as char).collect();
                 let alpha = decoded.chars().filter(|ch| ch.is_alphabetic()).count();
@@ -2821,6 +2849,69 @@ pub fn replay_script(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decode_text_supports_gzip_and_zlib() {
+        use base64::Engine;
+        use std::io::Write;
+
+        let text = b"flag{gzip_zlib_decode}";
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(text).unwrap();
+        let gz = gz.finish().unwrap();
+        let gz_b64 = base64::engine::general_purpose::STANDARD.encode(&gz);
+        let decoded = decode_text(&gz_b64);
+        let labels: Vec<&str> = decoded["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["label"].as_str().unwrap())
+            .collect();
+        assert!(labels.contains(&"Gzip"), "{labels:?}");
+        let gzip = decoded["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["label"] == "Gzip")
+            .unwrap();
+        assert!(gzip["value"].as_str().unwrap().contains("flag{gzip_zlib_decode}"));
+        assert!(decoded["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|flag| flag == "flag{gzip_zlib_decode}"));
+
+        let mut zl = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        zl.write_all(b"zlib payload token=ok").unwrap();
+        let zl = zl.finish().unwrap();
+        let zl_b64 = base64::engine::general_purpose::STANDARD.encode(&zl);
+        let decoded = decode_text(&zl_b64);
+        let labels: Vec<&str> = decoded["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["label"].as_str().unwrap())
+            .collect();
+        assert!(labels.contains(&"Zlib"), "{labels:?}");
+        let zlib = decoded["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["label"] == "Zlib")
+            .unwrap();
+        assert!(zlib["value"].as_str().unwrap().contains("zlib payload token=ok"));
+
+        let garbage = base64::engine::general_purpose::STANDARD.encode(b"not compressed");
+        let garbage_decoded = decode_text(&garbage);
+        let labels: Vec<&str> = garbage_decoded["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["label"].as_str().unwrap())
+            .collect();
+        assert!(!labels.contains(&"Gzip"));
+        assert!(!labels.contains(&"Zlib"));
+    }
 
     #[test]
     fn decode_text_matches_python_samples() {

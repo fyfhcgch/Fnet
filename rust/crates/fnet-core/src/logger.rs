@@ -145,16 +145,19 @@ impl JobLog {
 
     pub fn records_since(&self, cursor: u64, limit: Option<usize>) -> Vec<LogRecord> {
         let inner = self.inner.lock();
-        let mut out: Vec<LogRecord> = inner
+        let target = cursor.saturating_add(1);
+        let start = match inner.records.binary_search_by(|record| record.seq.cmp(&target)) {
+            Ok(index) => index,
+            Err(index) => index,
+        };
+        let take = limit.unwrap_or(usize::MAX);
+        inner
             .records
             .iter()
-            .filter(|record| record.seq > cursor)
+            .skip(start)
+            .take(take)
             .cloned()
-            .collect();
-        if let Some(limit) = limit {
-            out.truncate(limit);
-        }
-        out
+            .collect()
     }
 
     pub fn records(&self) -> Vec<LogRecord> {
@@ -301,4 +304,24 @@ mod tests {
         assert_eq!(dict["text"], "ok");
         assert_eq!(dict["time"], "12:00:00");
     }
+    #[test]
+    fn records_since_uses_cursor_and_limit() {
+        let log = JobLog::new("abc123", 10);
+        for index in 0..6 {
+            log.info(&format!("line {index}"));
+        }
+        let all = log.records_since(0, None);
+        assert_eq!(all.len(), 6);
+        assert_eq!(all[0].seq, 1);
+        let after = log.records_since(3, None);
+        assert_eq!(after.len(), 3);
+        assert_eq!(after[0].seq, 4);
+        assert_eq!(after[0].text, "line 3");
+        let limited = log.records_since(2, Some(2));
+        assert_eq!(limited.len(), 2);
+        assert_eq!(limited[0].seq, 3);
+        assert!(log.records_since(6, None).is_empty());
+        assert!(log.records_since(u64::MAX, None).is_empty());
+    }
+
 }

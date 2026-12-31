@@ -436,9 +436,9 @@ impl CrackManager {
         if job_id.is_empty() {
             return Err("缺少任务 ID".into());
         }
-        let found = self
+        let items = self
             .jobs
-            .findings_for(job_id, "", "", "", 1_000_000)
+            .findings_snapshot(job_id)
             .ok_or_else(|| "任务不存在".to_string())?;
         let wanted = match seq {
             Some(Value::Number(number)) => number.to_string(),
@@ -452,15 +452,10 @@ impl CrackManager {
         if number <= 0 {
             return Err("seq 必须是正整数".to_string());
         }
-        let finding = found
-            .get("findings")
-            .and_then(Value::as_array)
-            .and_then(|items| {
-                items
-                    .iter()
-                    .find(|item| item.get("seq").and_then(Value::as_i64) == Some(number))
-            })
-            .cloned()
+        let finding = items
+            .iter()
+            .find(|item| item.seq == Some(number))
+            .map(fnet_core::findings::to_json)
             .ok_or_else(|| "找不到该分析结果".to_string())?;
         let (mode, hash_line) =
             crack_target(&finding).ok_or_else(|| "该结果不是可直接破解的哈希格式".to_string())?;
@@ -800,19 +795,17 @@ fn run_crack_task(task: Arc<Mutex<CrackTask>>, argv: Vec<String>) {
 
 fn streams_by_seq(jobs: &JobManager, job_id: &str) -> HashMap<i64, String> {
     let mut streams = HashMap::new();
-    let Some(found) = jobs.findings_for(job_id, "", "", "", 1_000_000) else {
+    let Some(items) = jobs.findings_snapshot(job_id) else {
         return streams;
     };
-    if let Some(items) = found.get("findings").and_then(Value::as_array) {
-        for item in items {
-            let stream = item
-                .get("extra")
-                .and_then(|extra| extra.get("stream"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let seq = item.get("seq").and_then(Value::as_i64).unwrap_or(0);
+    for item in items.iter() {
+        let stream = item
+            .extra
+            .as_ref()
+            .and_then(|extra| extra.get("stream"))
+            .map(|value| value.trim().to_string())
+            .unwrap_or_default();
+        if let Some(seq) = item.seq {
             if seq != 0 && !stream.is_empty() {
                 streams.insert(seq, stream);
             }
@@ -991,9 +984,9 @@ impl NtlmCrackManager {
         if job_id.is_empty() {
             return Err("缺少任务 ID".into());
         }
-        let found = self
+        let items = self
             .jobs
-            .findings_for(job_id, "", "", "", 1_000_000)
+            .findings_snapshot(job_id)
             .ok_or_else(|| "任务不存在".to_string())?;
         let wanted = match seq {
             Some(Value::Number(number)) => number.to_string(),
@@ -1001,24 +994,16 @@ impl NtlmCrackManager {
             Some(other) => other.to_string(),
             None => String::new(),
         };
-        let items = found
-            .get("findings")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
         let number: Option<i64> = wanted.parse().ok();
         let finding = items
             .iter()
-            .find(|item| {
-                number.is_some() && item.get("seq").and_then(Value::as_i64) == number
-            })
+            .find(|item| number.is_some() && item.seq == number)
             .or_else(|| {
                 items.iter().find(|item| {
-                    item.get("id").and_then(Value::as_str) == Some(wanted.as_str())
-                        && !wanted.is_empty()
+                    item.id.as_deref() == Some(wanted.as_str()) && !wanted.is_empty()
                 })
             })
-            .cloned()
+            .map(fnet_core::findings::to_json)
             .ok_or_else(|| "找不到该分析结果".to_string())?;
         let extra = finding.get("extra").and_then(Value::as_object);
         let get_extra = |key: &str| -> String {

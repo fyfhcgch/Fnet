@@ -5,15 +5,15 @@
 //! core keeps the job lifecycle in ``job.rs``; everything the HTTP layer needs
 //! on top of it lives here so ``fnet-web`` stays a thin transport adapter.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::time::SystemTime;
 use std::thread;
 use std::time::Duration;
 
 use parking_lot::Mutex;
-use regex::Regex;
 use serde_json::{json, Map, Value};
 
 use crate::context::CancelToken;
@@ -38,32 +38,44 @@ pub struct ReportSource {
     pub findings: Vec<Finding>,
 }
 
-fn assign_seq(mut items: Vec<Finding>) -> Vec<Finding> {
+#[derive(Clone)]
+pub struct RenderedReport {
+    pub filename: String,
+    pub content: Arc<str>,
+    pub content_type: String,
+    pub sections: Vec<String>,
+}
+
+fn assign_seq(items: &mut [Finding]) {
     for (index, item) in items.iter_mut().enumerate() {
         let seq = (index + 1) as i64;
         item.seq = Some(seq);
         item.id = Some(format!("f{seq:05}"));
     }
-    items
 }
 
 /// Structured metadata, logs, artifacts and findings for one live or
 /// historical job (mirrors ``JobManager.report_source``).
 pub fn report_source(manager: &JobManager, job_id: &str) -> Option<ReportSource> {
     if let Some(live) = manager.get(job_id) {
-        let (meta, logs, job_value, raw_findings, output) = {
+        let (meta, logs, job_value, mut items, output) = {
             let job = live.lock();
-            let raw: Vec<Value> = job.findings.iter().map(findings::to_json).collect();
+            let items: Vec<Finding> = job
+                .findings
+                .iter()
+                .filter(|item| !item.summary.is_empty())
+                .cloned()
+                .collect();
             (
                 job.report_meta(None),
                 job.log.records_since(0, Some(MAX_LOG_RECORDS)),
                 job.snapshot(),
-                findings::normalise_all(&raw),
+                items,
                 job.output_dir.clone(),
             )
         };
         let artifacts = JobManager::artifacts_in(&output);
-        let mut items = assign_seq(raw_findings);
+        assign_seq(&mut items);
         merge_annotations_findings(manager, job_id, &mut items);
         return Some(ReportSource {
             job: job_value,
@@ -73,36 +85,14 @@ pub fn report_source(manager: &JobManager, job_id: &str) -> Option<ReportSource>
             findings: items,
         });
     }
-    let detail = manager.history_detail(job_id)?;
-    let job_value = detail.get("job")?.clone();
+    let output = manager.output_dir_for(job_id)?;
+    let job_value = manager.job_entry(job_id)?;
     let meta = ReportMeta::from_value(&job_value);
-    let logs = report::parse_report_text(
-        detail.get("report").and_then(Value::as_str).unwrap_or(""),
-    );
-    let artifacts: Vec<Artifact> = detail
-        .get("artifacts")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .map(|item| Artifact {
-                    name: item
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
-                    size: item.get("size").and_then(Value::as_u64).unwrap_or(0),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let found = manager.findings_for(job_id, "", "", "", MAX_REPORT_FINDINGS)?;
-    let raw = found
-        .get("findings")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let mut items = assign_seq(findings::normalise_all(&raw));
+    let (report_text, _) = crate::job::read_report_preview(&output.join("report.txt"), 200_000);
+    let logs = report::parse_report_text(&report_text);
+    let artifacts = JobManager::artifacts_in(&output);
+    let snapshot = manager.findings_snapshot(job_id)?;
+    let mut items: Vec<Finding> = snapshot.iter().take(MAX_REPORT_FINDINGS).cloned().collect();
     merge_annotations_findings(manager, job_id, &mut items);
     Some(ReportSource {
         job: job_value,
@@ -113,6 +103,195 @@ pub fn report_source(manager: &JobManager, job_id: &str) -> Option<ReportSource>
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ReportCacheKey {
+    job_id: String,
+    fmt: String,
+    sections: Vec<String>,
+    fingerprint: String,
+}
+
+struct ReportCache {
+    entries: HashMap<ReportCacheKey, RenderedReport>,
+    order: VecDeque<ReportCacheKey>,
+    bytes: usize,
+}
+
+const REPORT_CACHE_MAX_ENTRIES: usize = 16;
+const REPORT_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+fn report_cache() -> &'static Mutex<ReportCache> {
+    static CACHE: OnceLock<Mutex<ReportCache>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        Mutex::new(ReportCache {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            bytes: 0,
+        })
+    })
+}
+
+fn report_cache_lookup(key: &ReportCacheKey) -> Option<RenderedReport> {
+    report_cache().lock().entries.get(key).cloned()
+}
+
+fn report_cache_store(key: ReportCacheKey, value: RenderedReport) {
+    let mut cache = report_cache().lock();
+    let bytes = value.content.len();
+    if let Some(old) = cache.entries.insert(key.clone(), value) {
+        cache.bytes = cache.bytes.saturating_sub(old.content.len());
+    } else {
+        cache.order.push_back(key);
+    }
+    cache.bytes = cache.bytes.saturating_add(bytes);
+    while cache.entries.len() > REPORT_CACHE_MAX_ENTRIES || cache.bytes > REPORT_CACHE_MAX_BYTES {
+        let Some(oldest) = cache.order.pop_front() else {
+            break;
+        };
+        if let Some(removed) = cache.entries.remove(&oldest) {
+            cache.bytes = cache.bytes.saturating_sub(removed.content.len());
+        }
+    }
+}
+
+pub fn invalidate_report_cache(job_id: &str) {
+    let mut cache = report_cache().lock();
+    let removed: Vec<ReportCacheKey> = cache
+        .entries
+        .keys()
+        .filter(|key| key.job_id == job_id)
+        .cloned()
+        .collect();
+    for key in removed {
+        if let Some(entry) = cache.entries.remove(&key) {
+            cache.bytes = cache.bytes.saturating_sub(entry.content.len());
+        }
+    }
+    cache.order.retain(|key| key.job_id != job_id);
+}
+
+fn stamp_text(path: &Path) -> String {
+    match fs::metadata(path) {
+        Ok(meta) => {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0);
+            format!("{}:{mtime}", meta.len())
+        }
+        Err(_) => "missing".to_string(),
+    }
+}
+
+fn artifacts_fingerprint(output: &Path) -> String {
+    let mut text = String::new();
+    for artifact in JobManager::artifacts_in(output) {
+        text.push_str(&artifact.name);
+        text.push(':');
+        text.push_str(&artifact.size.to_string());
+        text.push(';');
+    }
+    text
+}
+
+fn report_fingerprint(manager: &JobManager, job_id: &str, output: &Path) -> Option<String> {
+    if let Some(job) = manager.get(job_id) {
+        let prefix = {
+            let guard = job.lock();
+            if !matches!(guard.status.as_str(), "done" | "error" | "cancelled") {
+                return None;
+            }
+            format!(
+                "live|{}|{}|{}|{}|{}|{}",
+                guard.status,
+                guard.log.last_seq(),
+                guard.findings.len(),
+                guard.started.as_deref().unwrap_or(""),
+                guard.finished.as_deref().unwrap_or(""),
+                stamp_text(&output.join("annotations.json")),
+            )
+        };
+        return Some(format!("{prefix}|{}", artifacts_fingerprint(output)));
+    }
+    let job_json = stamp_text(&output.join("job.json"));
+    if job_json == "missing" {
+        return None;
+    }
+    Some(format!(
+        "hist|{}|{}|{}|{}|{}",
+        job_json,
+        stamp_text(&output.join("findings.json")),
+        stamp_text(&output.join("report.txt")),
+        stamp_text(&output.join("annotations.json")),
+        artifacts_fingerprint(output),
+    ))
+}
+
+/// Render one report (Markdown or self-contained HTML) with a bounded cache
+/// keyed on the job state/annotations/files it was rendered from.
+pub fn render_report(
+    manager: &JobManager,
+    job_id: &str,
+    fmt: &str,
+    sections: Option<&str>,
+) -> Option<RenderedReport> {
+    let output = manager.output_dir_for(job_id)?;
+    let raw = fmt.trim().to_lowercase();
+    let markdown = matches!(raw.as_str(), "md" | "markdown" | "text/markdown");
+    let (suffix, content_type) = if markdown {
+        ("md", "text/markdown; charset=utf-8")
+    } else {
+        ("html", "text/html; charset=utf-8")
+    };
+    let normalized_sections = report::normalise_sections(sections);
+    let cache_key = report_fingerprint(manager, job_id, &output).map(|fingerprint| {
+        ReportCacheKey {
+            job_id: job_id.to_string(),
+            fmt: suffix.to_string(),
+            sections: normalized_sections.clone(),
+            fingerprint,
+        }
+    });
+    if let Some(key) = &cache_key {
+        if let Some(hit) = report_cache_lookup(key) {
+            return Some(hit);
+        }
+    }
+    let source = report_source(manager, job_id)?;
+    let content = if markdown {
+        report::render_markdown(
+            &source.meta,
+            &source.logs,
+            &source.artifacts,
+            sections,
+            None,
+            &source.findings,
+        )
+    } else {
+        report::render_html(
+            &source.meta,
+            &source.logs,
+            &source.artifacts,
+            sections,
+            None,
+            &source.findings,
+        )
+    };
+    let short: String = job_id.chars().take(8).collect();
+    let rendered = RenderedReport {
+        filename: format!("fnet-report-{short}.{suffix}"),
+        content: Arc::from(content),
+        content_type: content_type.to_string(),
+        sections: normalized_sections,
+    };
+    if let Some(key) = cache_key {
+        report_cache_store(key, rendered.clone());
+    }
+    Some(rendered)
+}
+
 /// Render one report (Markdown or self-contained HTML) for ``/api/report``
 /// and the MCP ``get_report`` tool.
 pub fn export_report(
@@ -121,42 +300,12 @@ pub fn export_report(
     fmt: &str,
     sections: Option<&str>,
 ) -> Option<Value> {
-    let source = report_source(manager, job_id)?;
-    let raw = fmt.trim().to_lowercase();
-    let markdown = matches!(raw.as_str(), "md" | "markdown" | "text/markdown");
-    let (suffix, content_type, content) = if markdown {
-        (
-            "md",
-            "text/markdown; charset=utf-8",
-            report::render_markdown(
-                &source.meta,
-                &source.logs,
-                &source.artifacts,
-                sections,
-                None,
-                &source.findings,
-            ),
-        )
-    } else {
-        (
-            "html",
-            "text/html; charset=utf-8",
-            report::render_html(
-                &source.meta,
-                &source.logs,
-                &source.artifacts,
-                sections,
-                None,
-                &source.findings,
-            ),
-        )
-    };
-    let short: String = job_id.chars().take(8).collect();
+    let rendered = render_report(manager, job_id, fmt, sections)?;
     Some(json!({
-        "filename": format!("fnet-report-{short}.{suffix}"),
-        "content": content,
-        "content_type": content_type,
-        "sections": report::normalise_sections(sections),
+        "filename": rendered.filename,
+        "content": rendered.content.as_ref(),
+        "content_type": rendered.content_type,
+        "sections": rendered.sections,
     }))
 }
 
@@ -187,6 +336,7 @@ pub fn merged_report(
     if sources.is_empty() {
         return None;
     }
+    let source_count = sources.len();
     let mut logs: Vec<LogRecord> = Vec::new();
     let mut artifacts: Vec<Artifact> = Vec::new();
     let mut findings_out: Vec<Finding> = Vec::new();
@@ -194,8 +344,14 @@ pub fn merged_report(
     let mut checkboxes: Vec<String> = Vec::new();
     let mut created: Vec<String> = Vec::new();
     let mut finished: Vec<String> = Vec::new();
-    for source in &sources {
-        let job = &source.job;
+    for source in sources {
+        let ReportSource {
+            job,
+            logs: source_logs,
+            artifacts: source_artifacts,
+            findings: source_findings,
+            ..
+        } = source;
         let name = job
             .get("pcap_name")
             .and_then(Value::as_str)
@@ -210,15 +366,14 @@ pub fn merged_report(
             "info".to_string(),
             format!("===== 批量任务：{name} ====="),
         ));
-        logs.extend(source.logs.iter().cloned());
-        for item in &source.artifacts {
+        logs.extend(source_logs);
+        for item in source_artifacts {
             artifacts.push(Artifact {
                 name: format!("{name}/{}", item.name),
                 size: item.size,
             });
         }
-        for item in &source.findings {
-            let mut entry = item.clone();
+        for mut entry in source_findings {
             entry.feature = format!("{name} · {}", entry.feature);
             findings_out.push(entry);
         }
@@ -272,8 +427,8 @@ pub fn merged_report(
     let finished_max = finished.iter().max().cloned().unwrap_or_default();
     let meta = ReportMeta {
         id: format!("batch-{}", short_ids.join("-")),
-        pcap: format!("批量分析汇总（{} 个流量包）", sources.len()),
-        pcap_name: format!("批量分析汇总（{} 个任务）", sources.len()),
+        pcap: format!("批量分析汇总（{source_count} 个流量包）"),
+        pcap_name: format!("批量分析汇总（{source_count} 个任务）"),
         kind: "pcap".into(),
         features: checkboxes,
         feature_titles: titles,
@@ -325,11 +480,11 @@ pub fn merged_report(
         )
     };
     Some(json!({
-        "filename": format!("fnet-batch-{}-jobs.{suffix}", sources.len()),
+        "filename": format!("fnet-batch-{source_count}-jobs.{suffix}"),
         "content": content,
         "content_type": content_type,
         "sections": report::normalise_sections(sections),
-        "count": sources.len(),
+        "count": source_count,
         "jobs": ordered,
     }))
 }
@@ -346,19 +501,74 @@ pub fn annotations_file(manager: &JobManager, job_id: &str) -> Option<PathBuf> {
         .map(|output| output.join("annotations.json"))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AnnotationStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+struct AnnotationCacheEntry {
+    stamp: Option<AnnotationStamp>,
+    notes: Arc<Map<String, Value>>,
+}
+
+fn annotation_cache() -> &'static Mutex<HashMap<PathBuf, AnnotationCacheEntry>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, AnnotationCacheEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn annotation_stamp(path: &Path) -> Option<AnnotationStamp> {
+    let meta = fs::metadata(path).ok()?;
+    Some(AnnotationStamp {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+    })
+}
+
+/// Cached annotations shared between `/api/findings`, reports and
+/// `/api/annotations` (invalidated by file stamp or on write).
+pub fn load_annotations_shared(
+    manager: &JobManager,
+    job_id: &str,
+) -> Option<Arc<Map<String, Value>>> {
+    let path = annotations_file(manager, job_id)?;
+    let stamp = annotation_stamp(&path);
+    if let Some(entry) = annotation_cache().lock().get(&path) {
+        if entry.stamp == stamp {
+            return Some(entry.notes.clone());
+        }
+    }
+    let notes = match stamp {
+        None => Arc::new(Map::new()),
+        Some(_) => {
+            let text = fs::read_to_string(&path).unwrap_or_default();
+            match serde_json::from_str::<Value>(&text) {
+                Ok(Value::Object(map)) => Arc::new(map),
+                _ => Arc::new(Map::new()),
+            }
+        }
+    };
+    {
+        let mut cache = annotation_cache().lock();
+        if cache.len() >= 128 && !cache.contains_key(&path) {
+            cache.clear();
+        }
+        cache.insert(
+            path,
+            AnnotationCacheEntry {
+                stamp,
+                notes: notes.clone(),
+            },
+        );
+    }
+    Some(notes)
+}
+
 /// Persisted human annotations keyed by finding ``seq``.
 ///
 /// ``None`` when the job does not exist, ``{}`` when it has no annotations.
 pub fn load_annotations(manager: &JobManager, job_id: &str) -> Option<Map<String, Value>> {
-    let path = annotations_file(manager, job_id)?;
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(_) => return Some(Map::new()),
-    };
-    match serde_json::from_str::<Value>(&text) {
-        Ok(Value::Object(map)) => Some(map),
-        _ => Some(Map::new()),
-    }
+    load_annotations_shared(manager, job_id).map(|notes| (*notes).clone())
 }
 
 fn seq_number(value: Option<&Value>) -> Result<i64, String> {
@@ -414,6 +624,8 @@ pub fn set_annotation(
     let body = serde_json::to_string_pretty(&Value::Object(notes.clone()))
         .map_err(|err| format!("标注写入失败: {err}"))?;
     report::atomic_write(&path, &body).map_err(|err| format!("标注写入失败: {err}"))?;
+    annotation_cache().lock().remove(&path);
+    invalidate_report_cache(job_id);
     refresh_reports(manager, job_id);
     Ok(Some(json!({"ok": true, "text": text, "annotations": notes})))
 }
@@ -428,7 +640,7 @@ fn seq_key(item: &Value) -> String {
 
 /// Attach persisted annotations onto finding JSON objects (in place, by seq).
 pub fn merge_annotations(manager: &JobManager, job_id: &str, items: &mut [Value]) {
-    let Some(notes) = load_annotations(manager, job_id) else {
+    let Some(notes) = load_annotations_shared(manager, job_id) else {
         return;
     };
     if notes.is_empty() {
@@ -448,7 +660,7 @@ pub fn merge_annotations(manager: &JobManager, job_id: &str, items: &mut [Value]
 }
 
 fn merge_annotations_findings(manager: &JobManager, job_id: &str, items: &mut [Finding]) {
-    let Some(notes) = load_annotations(manager, job_id) else {
+    let Some(notes) = load_annotations_shared(manager, job_id) else {
         return;
     };
     if notes.is_empty() {
@@ -630,628 +842,26 @@ fn refresh_reports(manager: &JobManager, job_id: &str) {
 }
 
 // ---------------------------------------------------------------------------
-// Custom rules (regex + YARA subset)
+// Custom rules (delegates to the shared fancy-regex aware engine in rules.rs)
 // ---------------------------------------------------------------------------
 
-pub const MAX_RULES: usize = 2000;
-pub const MAX_MATCHES: usize = 2000;
-pub const MAX_RULE_FILE: u64 = 8 * 1024 * 1024;
-pub const MAX_SNIPPET: usize = 240;
-
-/// tshark fields used to recover payload text from a capture.
-pub const SCAN_FIELDS: [&str; 9] = [
-    "frame.number",
-    "frame.time_relative",
-    "_ws.col.protocol",
-    "data.data",
-    "tcp.payload",
-    "udp.payload",
-    "dns.qry.name",
-    "http.request.full_uri",
-    "http.host",
-];
-
-#[derive(Debug, Clone, Default)]
-pub struct Rule {
-    pub name: String,
-    pub patterns: Vec<Regex>,
-    pub mode: String,
-    pub count: i64,
-    pub expression: String,
-    pub level: String,
-    pub tags: Vec<String>,
-    pub description: String,
-}
-
-fn compile_regex(pattern: &str, ignore_case: bool) -> Option<Regex> {
-    regex::RegexBuilder::new(pattern)
-        .multi_line(true)
-        .case_insensitive(ignore_case)
-        .size_limit(8 * 1024 * 1024)
-        .build()
-        .ok()
-}
-
-fn python_scalar_string(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        Value::Bool(flag) => if *flag { "True" } else { "False" }.to_string(),
-        Value::Null => "None".to_string(),
-        other => other.to_string(),
-    }
-}
-
-fn json_rule_count(value: Option<&Value>) -> i64 {
-    let truthy = match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(Value::Number(number)) => number.as_f64().map(|v| v != 0.0).unwrap_or(false),
-        Some(Value::Array(items)) => !items.is_empty(),
-        Some(Value::Object(map)) => !map.is_empty(),
-    };
-    if !truthy {
-        return 1;
-    }
-    match value {
-        Some(Value::Number(number)) => number
-            .as_i64()
-            .or_else(|| number.as_f64().map(|v| v as i64))
-            .unwrap_or(1),
-        Some(Value::String(text)) => text.trim().parse::<i64>().unwrap_or(1),
-        Some(Value::Bool(_)) => 1,
-        _ => 1,
-    }
-}
-
-fn parse_json_rules(text: &str) -> Vec<Rule> {
-    let data: Value = match serde_json::from_str(text) {
-        Ok(data) => data,
-        Err(_) => return Vec::new(),
-    };
-    let items = match &data {
-        Value::Object(map) => map
-            .get("rules")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default(),
-        Value::Array(items) => items.clone(),
-        _ => return Vec::new(),
-    };
-    let mut rules = Vec::new();
-    for item in items.iter().take(MAX_RULES) {
-        let Some(object) = item.as_object() else {
-            continue;
-        };
-        let name = object
-            .get("name")
-            .or_else(|| object.get("id"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        if name.is_empty() {
-            continue;
-        }
-        let raw_patterns = ["patterns", "pattern", "regex"]
-            .iter()
-            .filter_map(|key| object.get(*key))
-            .find(|value| match value {
-                Value::Null => false,
-                Value::Bool(flag) => *flag,
-                Value::String(text) => !text.is_empty(),
-                Value::Number(number) => number.as_f64().map(|v| v != 0.0).unwrap_or(false),
-                Value::Array(items) => !items.is_empty(),
-                Value::Object(map) => !map.is_empty(),
-            });
-        let patterns: Vec<String> = match raw_patterns {
-            Some(Value::String(text)) => vec![text.clone()],
-            Some(Value::Array(items)) => {
-                items.iter().map(python_scalar_string).collect()
-            }
-            _ => continue,
-        };
-        let compiled: Vec<Regex> = patterns
-            .iter()
-            .filter_map(|pattern| compile_regex(pattern, false))
-            .collect();
-        if compiled.is_empty() {
-            continue;
-        }
-        let tags = match object.get("tags") {
-            Some(Value::String(text)) if !text.is_empty() => vec![text.clone()],
-            Some(Value::Array(items)) => items
-                .iter()
-                .map(python_scalar_string)
-                .collect(),
-            _ => Vec::new(),
-        };
-        let mode = match object.get("mode") {
-            Some(Value::Null) | None => "any".to_string(),
-            Some(value) => python_scalar_string(value).to_lowercase(),
-        };
-        let mode = if matches!(mode.as_str(), "any" | "all" | "count") {
-            mode
-        } else {
-            "any".to_string()
-        };
-        let level = match object.get("level") {
-            Some(Value::Null) | None => "warn".to_string(),
-            Some(value) => {
-                let text = python_scalar_string(value);
-                if text.is_empty() {
-                    "warn".to_string()
-                } else {
-                    text.to_lowercase()
-                }
-            }
-        };
-        let description = match object.get("description") {
-            Some(Value::Null) | None => String::new(),
-            Some(value) => python_scalar_string(value),
-        };
-        rules.push(Rule {
-            name,
-            patterns: compiled,
-            mode,
-            count: json_rule_count(object.get("count")),
-            expression: String::new(),
-            level,
-            tags,
-            description,
-        });
-    }
-    rules
-}
-
-fn string_to_pattern(value: &str, modifiers: &str) -> Option<Regex> {
-    let mut pattern = value.to_string();
-    let lower = modifiers.to_lowercase();
-    let ignore_case = lower.contains("nocase") || lower.split_whitespace().any(|item| item == "i");
-    if lower.contains("wide") {
-        pattern = pattern
-            .chars()
-            .map(|ch| ch.to_string())
-            .collect::<Vec<_>>()
-            .join("\0");
-    }
-    let body = if pattern.starts_with('/') && pattern.ends_with('/') && pattern.len() >= 2 {
-        pattern[1..pattern.len() - 1].to_string()
-    } else {
-        regex::escape(&pattern)
-    };
-    compile_regex(&body, ignore_case)
-}
-
-/// Extract one YARA block (``meta:`` / ``strings:`` / ``condition:``) without
-/// look-around regexes (the Rust ``regex`` crate does not support them).
-fn yara_section(body: &str, section: &str, stops: &[&str]) -> Option<String> {
-    let mut lines = body.split_inclusive('\n');
-    let mut collected = String::new();
-    let mut found = false;
-    for line in lines.by_ref() {
-        let trimmed = line.trim_start();
-        if let Some(rest) = trimmed.strip_prefix(section) {
-            let rest = rest.trim_start();
-            if let Some(after_colon) = rest.strip_prefix(':') {
-                found = true;
-                let inline = after_colon.trim();
-                if !inline.is_empty() {
-                    collected.push_str(inline);
-                    collected.push('\n');
-                }
-                break;
-            }
-        }
-    }
-    if !found {
-        return None;
-    }
-    for line in lines {
-        let trimmed = line.trim_start();
-        let mut stop = false;
-        for name in stops {
-            if let Some(rest) = trimmed.strip_prefix(name) {
-                if rest.trim_start().starts_with(':') {
-                    stop = true;
-                    break;
-                }
-            }
-        }
-        if stop {
-            break;
-        }
-        collected.push_str(line);
-    }
-    Some(collected)
-}
-
-fn parse_yara_rules(text: &str) -> Vec<Rule> {
-    let Ok(header_re) = Regex::new(
-        r"(?ms)^\s*rule\s+([A-Za-z0-9_]+)\s*(?::\s*([\w\s,]+))?\{",
-    ) else {
-        return Vec::new();
-    };
-    let mut rules = Vec::new();
-    let mut rest = text;
-    while let Some(captures) = header_re.captures(rest) {
-        let whole = captures.get(0).unwrap();
-        let name = captures.get(1).map(|m| m.as_str().to_string()).unwrap_or_default();
-        let tags: Vec<String> = captures
-            .get(2)
-            .map(|m| {
-                m.as_str()
-                    .split(|ch: char| ch.is_whitespace() || ch == ',')
-                    .filter(|part| !part.is_empty())
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let body_start = whole.end();
-        let after = &rest[body_start..];
-        // Find the closing brace at the start of a line (Python regex requires
-        // ``^\s*\}``); rules without one are rejected like Python.
-        let mut end_offset = after.len();
-        let mut line_start = 0usize;
-        let mut brace_end = after.len();
-        let mut closed = false;
-        for line in after.split_inclusive('\n') {
-            let trimmed = line.trim_start();
-            if trimmed.starts_with('}') {
-                end_offset = line_start;
-                brace_end = line_start + (line.len() - trimmed.len()) + 1;
-                closed = true;
-                break;
-            }
-            line_start += line.len();
-        }
-        let body = &after[..end_offset];
-        let consumed = body_start + brace_end;
-        rest = if consumed <= rest.len() {
-            &rest[consumed..]
-        } else {
-            ""
-        };
-        if !closed {
-            continue;
-        }
-        if rules.len() >= MAX_RULES {
-            break;
-        }
-        let mut rule = Rule {
-            name,
-            patterns: Vec::new(),
-            mode: "any".into(),
-            count: 1,
-            expression: String::new(),
-            level: "warn".into(),
-            tags,
-            description: String::new(),
-        };
-        if let Some(meta_text) = yara_section(body, "meta", &["strings", "condition"]) {
-            if let Ok(pair_re) = Regex::new(r#"(\w+)\s*=\s*"([^"]*)""#) {
-                for pair in pair_re.captures_iter(&meta_text) {
-                    let key = pair.get(1).map(|m| m.as_str()).unwrap_or("");
-                    let value = pair.get(2).map(|m| m.as_str()).unwrap_or("");
-                    if key == "description" || key == "desc" {
-                        rule.description = value.to_string();
-                    } else if key == "severity" || key == "level" {
-                        rule.level = value.trim().to_lowercase();
-                    }
-                }
-            }
-        }
-        let mut patterns: Vec<Regex> = Vec::new();
-        if let Some(strings_text) = yara_section(body, "strings", &["condition"]) {
-            for line in strings_text.lines() {
-                let line = line.trim();
-                if !line.starts_with('$') {
-                    continue;
-                }
-                let Some((_, value)) = line.split_once('=') else {
-                    continue;
-                };
-                let mut value = value.trim().to_string();
-                let mut modifiers = String::new();
-                if value.starts_with('/') {
-                    if let Some(end) = value.rfind('/') {
-                        if end > 0 {
-                            modifiers = value[end + 1..].to_string();
-                            value = value[..=end].to_string();
-                        }
-                    }
-                } else if value.starts_with('"') {
-                    if let Some(end) = value[1..].find('"') {
-                        let end = end + 1;
-                        modifiers = value[end + 1..].to_string();
-                        value = value[..=end].to_string();
-                    }
-                }
-                if value.starts_with('"') && value.ends_with('"') && value.len() >= 2 {
-                    value = value[1..value.len() - 1].to_string();
-                }
-                if let Some(pattern) = string_to_pattern(&value, &modifiers) {
-                    patterns.push(pattern);
-                }
-            }
-        }
-        rule.patterns = patterns;
-        if let Some(condition_text) = yara_section(body, "condition", &[]) {
-            let text_condition = condition_text.trim();
-            let lowered = text_condition.to_lowercase();
-            let count_re = Regex::new(r"(\d+)\s+of\s+them").ok();
-            if let Some(captures) = count_re.as_ref().and_then(|re| re.captures(&lowered)) {
-                rule.mode = "count".into();
-                rule.count = captures
-                    .get(1)
-                    .and_then(|m| m.as_str().parse::<i64>().ok())
-                    .unwrap_or(1);
-            } else if lowered.contains("all of them") {
-                rule.mode = "all".into();
-            } else if lowered.contains("any of them") {
-                rule.mode = "any".into();
-            } else if !text_condition.is_empty() && text_condition.contains('$') {
-                rule.mode = "expr".into();
-                rule.expression = text_condition.to_string();
-            } else if !rule.patterns.is_empty() {
-                rule.mode = "any".into();
-            }
-        }
-        if !rule.patterns.is_empty() {
-            rules.push(rule);
-        }
-    }
-    rules
-}
-
-fn parse_line_rules(text: &str) -> Vec<Rule> {
-    let Ok(named_re) = Regex::new(r"^([A-Za-z0-9_.\-]+)\s*[=:]\s*(.+)$") else {
-        return Vec::new();
-    };
-    let mut rules = Vec::new();
-    for (index, raw) in text.lines().enumerate() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if rules.len() >= MAX_RULES {
-            break;
-        }
-        let number = index + 1;
-        let mut name = format!("line_{number}");
-        let mut body = line.to_string();
-        if !line.starts_with('(') && !line.starts_with('[') && !line.starts_with('\\') {
-            if let Some(captures) = named_re.captures(line) {
-                name = captures.get(1).map(|m| m.as_str()).unwrap_or("").to_string();
-                body = captures
-                    .get(2)
-                    .map(|m| m.as_str().trim().to_string())
-                    .unwrap_or_default();
-            }
-        }
-        if let Some(pattern) = compile_regex(&body, false) {
-            rules.push(Rule {
-                name,
-                patterns: vec![pattern],
-                mode: "any".into(),
-                count: 1,
-                expression: String::new(),
-                level: "warn".into(),
-                tags: Vec::new(),
-                description: String::new(),
-            });
-        }
-    }
-    rules
-}
+pub use crate::rules::{
+    Rule, RuleMatch, MAX_MATCHES, MAX_RULE_FILE, MAX_RULES, MAX_SNIPPET, SCAN_FIELDS,
+};
 
 /// Detect the rule syntax and parse it into rules.
 pub fn parse_rules(text: &str, suffix: &str) -> Vec<Rule> {
-    let trimmed = text.trim_start();
-    if suffix.eq_ignore_ascii_case(".json")
-        || trimmed.starts_with('{')
-        || trimmed.starts_with('[')
-    {
-        return parse_json_rules(text);
-    }
-    let is_yara = Regex::new(r"(?m)^\s*rule\s+[A-Za-z0-9_]+\s*(?::|\{)")
-        .map(|re| re.is_match(text))
-        .unwrap_or(false);
-    if is_yara {
-        parse_yara_rules(text)
-    } else {
-        parse_line_rules(text)
-    }
+    crate::rules::parse_rules(text, suffix)
 }
 
 /// Load and validate a rule file, returning a Chinese error on bad input.
 pub fn load_rules(path: &str) -> Result<Vec<Rule>, String> {
     let target = paths::expanduser(path);
-    if !target.is_file() {
-        return Err(format!("规则文件不存在: {}", target.display()));
-    }
-    if let Ok(meta) = fs::metadata(&target) {
-        if meta.len() > MAX_RULE_FILE {
-            return Err("规则文件过大（上限 8 MiB）".to_string());
-        }
-    }
-    let text = fs::read_to_string(&target).unwrap_or_default();
-    let suffix = target
-        .extension()
-        .map(|ext| format!(".{}", ext.to_string_lossy()))
-        .unwrap_or_default();
-    let rules = parse_rules(&text, &suffix);
-    if rules.is_empty() {
-        return Err("规则文件中没有可用的规则".to_string());
-    }
-    Ok(rules)
+    crate::rules::load_rules(&target)
 }
 
 pub fn rule_names(rules: &[Rule], limit: usize) -> Vec<String> {
     rules.iter().take(limit).map(|rule| rule.name.clone()).collect()
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct RuleMatch {
-    pub rule: String,
-    pub tags: Vec<String>,
-    pub level: String,
-    pub frame: String,
-    pub time: String,
-    pub protocol: String,
-    pub hits: usize,
-    pub summary: String,
-    pub detail: String,
-}
-
-enum ExprToken {
-    And,
-    Or,
-    Not,
-    LParen,
-    RParen,
-    Value(bool),
-}
-
-fn eval_rule_expression(expression: &str, flags: &[bool]) -> bool {
-    let fallback = || flags.iter().any(|flag| *flag);
-    let Ok(token_re) = Regex::new(r"\$[A-Za-z0-9_]+|and|or|not|\(|\)") else {
-        return fallback();
-    };
-    let lowered = expression.to_lowercase();
-    let mut tokens: Vec<ExprToken> = Vec::new();
-    for found in token_re.find_iter(&lowered) {
-        let token = found.as_str();
-        tokens.push(match token {
-            "and" => ExprToken::And,
-            "or" => ExprToken::Or,
-            "not" => ExprToken::Not,
-            "(" => ExprToken::LParen,
-            ")" => ExprToken::RParen,
-            _ => {
-                let name = &token[1..];
-                let value = if let Some(rest) = name.strip_prefix('s') {
-                    rest.parse::<usize>()
-                        .ok()
-                        .filter(|index| *index >= 1 && *index <= flags.len())
-                        .map(|index| flags[index - 1])
-                        .unwrap_or(false)
-                } else if name.len() == 1 {
-                    let letter = name.chars().next().unwrap_or('a');
-                    let index = (letter as usize).saturating_sub('a' as usize);
-                    flags.get(index).copied().unwrap_or(false)
-                } else {
-                    false
-                };
-                ExprToken::Value(value)
-            }
-        });
-    }
-    if tokens.is_empty() {
-        return fallback();
-    }
-    struct Parser<'a> {
-        tokens: &'a [ExprToken],
-        index: usize,
-    }
-    impl<'a> Parser<'a> {
-        fn peek(&self) -> Option<&ExprToken> {
-            self.tokens.get(self.index)
-        }
-        fn parse_or(&mut self) -> Option<bool> {
-            let mut value = self.parse_and()?;
-            while matches!(self.peek(), Some(ExprToken::Or)) {
-                self.index += 1;
-                let right = self.parse_and()?;
-                value = value || right;
-            }
-            Some(value)
-        }
-        fn parse_and(&mut self) -> Option<bool> {
-            let mut value = self.parse_not()?;
-            while matches!(self.peek(), Some(ExprToken::And)) {
-                self.index += 1;
-                let right = self.parse_not()?;
-                value = value && right;
-            }
-            Some(value)
-        }
-        fn parse_not(&mut self) -> Option<bool> {
-            if matches!(self.peek(), Some(ExprToken::Not)) {
-                self.index += 1;
-                return self.parse_not().map(|value| !value);
-            }
-            self.parse_primary()
-        }
-        fn parse_primary(&mut self) -> Option<bool> {
-            match self.peek() {
-                Some(ExprToken::Value(value)) => {
-                    let value = *value;
-                    self.index += 1;
-                    Some(value)
-                }
-                Some(ExprToken::LParen) => {
-                    self.index += 1;
-                    let value = self.parse_or()?;
-                    if !matches!(self.peek(), Some(ExprToken::RParen)) {
-                        return None;
-                    }
-                    self.index += 1;
-                    Some(value)
-                }
-                _ => None,
-            }
-        }
-    }
-    let mut parser = Parser {
-        tokens: &tokens,
-        index: 0,
-    };
-    match parser.parse_or() {
-        Some(value) if parser.index == tokens.len() => value,
-        _ => fallback(),
-    }
-}
-
-impl Rule {
-    /// Return ``(matched, hit_count)`` for one text blob.
-    pub fn matches(&self, text: &str) -> (bool, usize) {
-        if self.patterns.is_empty() {
-            return (false, 0);
-        }
-        let flags: Vec<bool> = self
-            .patterns
-            .iter()
-            .map(|pattern| pattern.is_match(text))
-            .collect();
-        let hits = flags.iter().filter(|matched| **matched).count();
-        let matched = match self.mode.as_str() {
-            "all" => hits == self.patterns.len(),
-            "count" => hits as i64 >= self.count.max(1),
-            "expr" => eval_rule_expression(&self.expression, &flags),
-            _ => hits > 0,
-        };
-        (matched, hits)
-    }
-}
-
-fn snippet(text: &str, pattern: Option<&Regex>) -> String {
-    if let Some(re) = pattern {
-        if let Some(found) = re.find(text) {
-            let char_start = text[..found.start()].chars().count();
-            let start = char_start.saturating_sub(40);
-            return text
-                .chars()
-                .skip(start)
-                .take(MAX_SNIPPET)
-                .collect::<String>()
-                .replace('\n', " ");
-        }
-    }
-    text.chars()
-        .take(MAX_SNIPPET)
-        .collect::<String>()
-        .replace('\n', " ")
 }
 
 /// Match every rule against one payload and return finding dictionaries.
@@ -1262,66 +872,12 @@ pub fn match_text(
     time: &str,
     protocol: &str,
 ) -> Vec<RuleMatch> {
-    if text.is_empty() {
-        return Vec::new();
-    }
-    let mut hits = Vec::new();
-    for rule in rules {
-        let (matched, count) = rule.matches(text);
-        if !matched {
-            continue;
-        }
-        let excerpt = snippet(text, rule.patterns.first());
-        let label = if rule.description.is_empty() {
-            rule.name.clone()
-        } else {
-            format!("{}（{}）", rule.name, rule.description)
-        };
-        let level = if findings::is_valid_level(&rule.level) {
-            rule.level.clone()
-        } else {
-            "warn".to_string()
-        };
-        let protocol_label = if protocol.is_empty() { "数据" } else { protocol };
-        let frame_label = if frame.is_empty() { "-" } else { frame };
-        hits.push(RuleMatch {
-            rule: rule.name.clone(),
-            tags: rule.tags.clone(),
-            level,
-            frame: frame.to_string(),
-            time: time.to_string(),
-            protocol: protocol.to_string(),
-            hits: count,
-            summary: format!("自定义规则命中：{label}"),
-            detail: format!(
-                "{protocol_label} 帧 {frame_label} 命中 {count}/{} 个表达式；片段：{excerpt}",
-                rule.patterns.len()
-            ),
-        });
-        if hits.len() >= MAX_MATCHES {
-            break;
-        }
-    }
-    hits
+    crate::rules::match_text(rules, text, frame, time, protocol)
 }
 
 /// Decode one tshark hex payload field, tolerating separators.
 pub fn decode_payload(value: &str) -> String {
-    let raw: String = value.chars().filter(|ch| ch.is_ascii_hexdigit()).collect();
-    if raw.len() < 2 || raw.len() % 2 != 0 {
-        return String::new();
-    }
-    let chars: Vec<char> = raw.chars().collect();
-    let mut bytes = Vec::with_capacity(chars.len() / 2);
-    for pair in chars.chunks_exact(2) {
-        let high = pair[0].to_digit(16).unwrap_or(0) as u8;
-        let low = pair[1].to_digit(16).unwrap_or(0) as u8;
-        bytes.push((high << 4) | low);
-    }
-    match String::from_utf8(bytes.clone()) {
-        Ok(text) => text,
-        Err(_) => bytes.iter().map(|byte| *byte as char).collect(),
-    }
+    crate::rules::decode_payload(value)
 }
 
 /// Scan packet payloads in a capture and return rule hits.
@@ -1332,49 +888,7 @@ pub fn scan_pcap(
     cancel: Option<&CancelToken>,
     limit: usize,
 ) -> Vec<RuleMatch> {
-    let Some(tshark) = tshark else {
-        return Vec::new();
-    };
-    if rules.is_empty() {
-        return Vec::new();
-    }
-    let fields: Vec<String> = SCAN_FIELDS.iter().map(|item| item.to_string()).collect();
-    let rows = tshark.fields(pcap, &fields, "", None, cancel, false);
-    let mut found: Vec<RuleMatch> = Vec::new();
-    for row in rows {
-        if cancel.map(|token| token.is_set()).unwrap_or(false) {
-            break;
-        }
-        let mut values = row;
-        values.resize(fields.len(), String::new());
-        let frame = values[0].clone();
-        let time = values[1].clone();
-        let protocol = values[2].clone();
-        let mut chunks: Vec<String> = Vec::new();
-        for (index, field_value) in values.iter().enumerate().skip(3) {
-            if field_value.is_empty() {
-                continue;
-            }
-            let text = if index <= 5 {
-                decode_payload(field_value)
-            } else {
-                field_value.clone()
-            };
-            if !text.is_empty() {
-                chunks.push(text);
-            }
-        }
-        if chunks.is_empty() {
-            continue;
-        }
-        let payload = chunks.join("\n");
-        found.extend(match_text(rules, &payload, &frame, &time, &protocol));
-        if found.len() >= limit {
-            break;
-        }
-    }
-    found.truncate(limit);
-    found
+    crate::rules::scan_pcap(rules, pcap, tshark, cancel, limit)
 }
 
 // ---------------------------------------------------------------------------
