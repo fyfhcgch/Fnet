@@ -111,7 +111,7 @@ pub fn convert_pcap(
     _cancel: Option<&CancelToken>,
 ) -> Option<PathBuf> {
     log("调用 PyRDP 将 PCAP 转换为回放文件", "info");
-    log("无法导入 PyRDP，请安装：pip install pyrdp-mitm", "error");
+    log("无法导入 PyRDP，请安装 pyrdp-mitm（提供 pyrdp-player）", "error");
     None
 }
 
@@ -237,7 +237,7 @@ pub fn handler(ctx: &mut FeatureContext) {
         ctx.report("请在设置中指定 RDP 私钥或 Key log 文件", "error");
         return;
     }
-    ctx.report("RDP 重放：需要 PyRDP（pip install pyrdp-mitm）", "info");
+    ctx.report("RDP 重放：需要 PyRDP（pyrdp-mitm 提供的 pyrdp-player）", "info");
     let server_ip = param_truthy_string(ctx, "server_ip");
     let port = match ctx.params.get("port").filter(|value| is_truthy(value)) {
         Some(Value::Number(number)) => number

@@ -1039,7 +1039,7 @@ impl NtlmCrackManager {
                     .contains("NetNTLMv1"))
         {
             return Err(
-                "该结果是 NetNTLMv1，纯 Python 回退不支持 DES 运算；请改用 hashcat -m 5500"
+                "该结果是 NetNTLMv1，本地 Rust 回退不支持 DES 运算；请改用 hashcat -m 5500"
                     .into(),
             );
         }
@@ -1311,7 +1311,7 @@ fn run_ntlm_task(task: Arc<Mutex<NtlmTask>>) {
         &log,
         &format!("上限: 最多尝试 {max_attempts} 次 / 超时 {timeout} 秒\n"),
     );
-    append_log(&log, "提示: 纯 Python 本地计算较慢，大量候选请改用 hashcat。\n");
+    append_log(&log, "提示: 本地 Rust 计算较慢，大量候选请改用 hashcat。\n");
     let Some(challenge) = hex_decode(&challenge_hex) else {
         let mut guard = task.lock();
         guard.status = "error".into();

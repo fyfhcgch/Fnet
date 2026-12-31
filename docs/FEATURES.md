@@ -1,9 +1,8 @@
 # 功能说明
 
-Fnet 共 **57 个分析功能**、**14 个分类**。主实现为 Rust 版 `fnet-rs`，已覆盖全部
-57 项与所有额外处理器；Python 版（`python3 -m fnet`）保留为差分 oracle，参数与
-输出契约一致。WebUI 侧栏按分类折叠展示；CLI 用复选框编号（`checkBox_10`）或
-handler（`text_scan.keyword_scan`）选择。
+Fnet 共 **57 个分析功能**、**14 个分类**，由 Rust 版 `fnet-rs` 实现并覆盖全部
+57 项与所有额外处理器。WebUI 侧栏按分类折叠展示；CLI 用复选框编号（`checkBox_10`）
+或 handler（`text_scan.keyword_scan`）选择。
 
 ```bash
 fnet-rs --list-features          # 带 * 的是默认勾选
@@ -12,7 +11,7 @@ fnet-rs -C access.log            # 日志输入默认运行 5 项日志功能
 ```
 
 输入分为两类：**抓包**（pcap/pcapng，协议解析交给 `tshark`）与**文本日志**
-（`.log`/`.txt`/`.jsonl`/`.csv`，由 `fnet/utils/logfile.py` 内置解析，无需
+（`.log`/`.txt`/`.jsonl`/`.csv`，由 `fnet-core` 日志解析器内置处理，无需
 `tshark`）。所有功能都可以在 WebUI 中运行；标记“需要”的工具缺失时，功能仍会
 执行并给出明确提示，不会影响其它功能。
 
@@ -89,7 +88,7 @@ fnet-rs -C x.pcap --features webshell.decrypt \
 
 支持明文/Base64 载荷识别，以及哥斯拉（Godzilla，AES_BASE64/AES_RAW/XOR）、
 冰蝎（Behinder 3.x/4.x）、蚁剑（AntSword）、菜刀（Caidao）、天蝎（Tianxie）
-等常见变体；规则表位于 `fnet/utils/webshell.py`，密钥推导与解密按规则选择。
+等常见变体；规则表位于 `rust/crates/fnet-features/src/webshell_rules.rs`，密钥推导与解密按规则选择。
 请求与响应会按会话配对，响应中的命令、回显、文件操作与 flag 会被结构化；
 冰蝎 4.x 的二进制 POST、Godzilla/Behinder 内存马常见 Servlet 容器类名
 （`StandardContext`、`FilterDef`、`内存马` 等）会作为告警写入结构化结果。
@@ -245,7 +244,7 @@ Wi-Fi 处理器默认只做识别和取证，不会自动跑大字典：
   并保留等价命令；
 - 只有传入 `wifi_crack=1`（aircrack-ng）或 `wifi_run=1`（hashcat）才真正
   执行破解；
-- 参数：`wordlist`（默认 `fnet/assets/wordlists/wifi_top2000.txt`）。
+- 参数：`wordlist`（默认 `rust/assets/wordlists/wifi_top2000.txt`）。
 - 已知 PSK 时传入 `--wpa-psk <口令|64 位 PMK>`：处理器用 SSID 派生 PMK、
   由 M1/M2 nonce 派生 CCMP PTK，解密 802.11 数据帧并写出
   `wifi_decrypted_<bssid>_<sta>.pcap`，再把明文重新送入 HTTP/DNS/认证头
@@ -283,11 +282,11 @@ KeyUpdate 提示。私钥仅适用于非前向保密套件：处理器会用证�
 凭据/Cookie/JWT、表单、HTTP/2 与 WebSocket 分析与文件清单提取，分别写入
 `tls_decrypted_http.csv`、`tls_http2.csv`、`tls_websocket.txt` 与
 `tls_http_objects.csv`。另外，处理器会为每个 Client Hello 按 Salesforce JA3 与
-FoxIO JA4+ 规范计算 JA3/JA4 指纹（纯 stdlib 实现，见 `fnet/utils/tlsdeep.py`），
+FoxIO JA4+ 规范计算 JA3/JA4 指纹（原生实现见 `rust/crates/fnet-features/src/tlsdeep.rs`），
 并在“TLS 握手”表中追加 JA3/JA4 列、记录 `tls_fingerprint` 发现、输出
 `tls_fingerprints.csv`（含匹配到的 Server Hello 的 JA4S/JA3S）。在没有 keylog
 （或 keylog 解不出该连接）时，处理器还会用 RFC 9001 的 QUIC Initial 已知保护密钥
-（纯 stdlib 实现于 `fnet/utils/tlsdeep.py`）直接解出 Initial 包中的 Client Hello，
+（原生实现于 `rust/crates/fnet-features/src/tlsdeep.rs`）直接解出 Initial 包中的 Client Hello，
 输出“无需 keylog 的 Initial 元数据提取”日志、`tls_fingerprint` 发现与
 `quic_initial_fingerprints.csv`（SNI/ALPN/JA3/JA4，JA4 使用 QUIC 的 `q` 前缀）。
 

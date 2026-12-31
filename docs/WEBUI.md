@@ -1,9 +1,8 @@
 # WebUI 使用与接口
 
 Fnet 启动后在本地开一个 HTTP 服务（默认 `http://127.0.0.1:8765`），浏览器
-加载单页应用，所有分析通过 JSON API 驱动。主实现为 Rust 版 `fnet-rs`（`axum`），
-Python 版（`python3 -m fnet`）保留为差分 oracle，两者复用同一静态前端与 `/api/*`
-契约；下文命令默认写作 `fnet-rs`。
+加载单页应用（`rust/webui/static`），所有分析通过 JSON API 驱动。后端为 Rust
+`fnet-web`（`axum`），下文命令写作 `fnet-rs`。
 
 ## 启动
 

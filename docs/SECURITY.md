@@ -49,9 +49,9 @@ Fnet 不会：
 - 执行日志中的命令或脚本内容；
 - 把抓包字段或日志行拼接进 shell 命令。
 
-外部工具通过参数数组调用（`subprocess.run([...])`，无 `shell=True`）。抓包的
-协议解析交给 `tshark`；文本日志由 `fnet/utils/logfile.py` 按行读取并用标准库
-解析。解密算法（AES/RC4/MD4/RSA/GCM）是纯 Python 实现，只做字节变换。
+外部工具通过参数数组调用（`std::process::Command`，无 shell）。抓包的
+协议解析交给 `tshark`；文本日志由 `fnet-core` 的日志解析器按行读取并解析。
+解密算法（AES/RC4/MD4/RSA/GCM）是纯 Rust 实现，只做字节变换。
 
 ## 子进程与取消
 

@@ -255,7 +255,7 @@ Fnet/
 ├── docs/                  架构、功能、WebUI、安全、Rust 与发布说明
 ├── manual/                GitHub Pages 用户教程源文件
 ├── tests/data/            样例抓包与日志夹具（Rust 测试使用）
-└── packaging 已移除；安装/构建见 README 与 manual/install.md
+└── 安装/构建见 README 与 manual/install.md
 ```
 
 ## 开发与测试

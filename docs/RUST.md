@@ -4,9 +4,8 @@ Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet-rs`），覆
 **57 个复选框功能**、9 个 `protocols.*` 协议处理器与 7 个额外处理器（共 73 个
 已注册 handler），以及 WebUI HTTP API、MCP stdio、PCAP-over-IP 与实时抓包。
 
-> 历史说明：迁移阶段曾保留 Python 实现作为差分 oracle，并以
-> `scripts/rust_parity.py` 做过 21/21 用例对齐；Python 实现与相关脚本现已全部移除，
-> 仓库只保留 Rust 实现、WebUI 前端静态资源与抓包夹具。
+> 功能覆盖与输出契约由 `cargo test --workspace` 的单元/快照测试与
+> `tests/data` 样例夹具校验；仓库只包含 Rust 实现、WebUI 前端静态资源与抓包夹具。
 
 ## 构建与运行
 

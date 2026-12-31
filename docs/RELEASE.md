@@ -1,8 +1,7 @@
 # 发布说明
 
 Fnet 使用 Rust 实现，发布产物是 `fnet-rs` 二进制、配套资源（`rust/assets`、
-`rust/webui/static`）以及可选的容器镜像 `ghcr.io/fyfhcgch/fnet`。仓库不再提供
-Python 包或 PyPI 发布。
+`rust/webui/static`）以及可选的容器镜像 `ghcr.io/fyfhcgch/fnet`。
 
 ## 版本号
 

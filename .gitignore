@@ -1,18 +1,3 @@
-# Python
-__pycache__/
-*.py[cod]
-*.egg-info/
-*.egg
-build/
-dist/
-.venv/
-venv/
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-.coverage
-htmlcov/
-
 # Runtime / user data
 *.log
 *.pid

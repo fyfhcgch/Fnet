@@ -6,7 +6,7 @@
 ## 开发环境
 
 - Rust stable 工具链（edition 2021）与 `tshark`（`sudo apt install tshark`）
-- 不需要 Python；仓库只包含 Rust 实现、WebUI 静态前端与抓包夹具
+- 仓库只包含 Rust 实现、WebUI 静态前端与抓包夹具，不需要其他运行时
 
 ```bash
 cd rust
@@ -53,7 +53,7 @@ node --check rust/webui/static/app.js
 
 - 界面文案、日志、报告使用中文，保持术语一致；HTML 报告必须对来自抓包的所有文本
   做 HTML 转义。
-- 不引入新的 Python 代码或脚本；需要工具时优先复用 `tshark` 与可选外部工具探测。
+- 不引入其他语言的运行时代码或脚本；需要工具时优先复用 `tshark` 与可选外部工具探测。
 - 报告渲染与 WebUI API 的错误格式保持一致：`{"ok": false, "error": "..."}`。
 - 提交前跑通 `cd rust && cargo test --workspace`；单个处理函数失败会被记录并继续，
   测试应断言日志与产出，而不是断言异常。

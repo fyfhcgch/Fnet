@@ -6,7 +6,7 @@ FROM rust:1-slim-bookworm AS build
 WORKDIR /src
 COPY rust ./rust
 WORKDIR /src/rust
-RUN cargo build --release --locked --bin fnet-rs
+RUN cargo build --release --locked -p fnet-cli --bin fnet-rs
 
 FROM debian:bookworm-slim
 

@@ -1,12 +1,11 @@
 # CLI 使用说明
 
-Fnet 的主实现是 Rust 版 `fnet-rs`（`rust/target/release/fnet-rs`），Python 版
-（`python3 -m fnet`）保留为差分 oracle；两者参数、输出目录与报告格式一致。下文命令
-默认写作 `fnet-rs`，Python 版等价替换即可。
+Fnet 使用 Rust 实现 `fnet-rs`（`rust/target/release/fnet-rs`）。下文命令写作
+`fnet-rs`。
 
 Fnet 除了本地 WebUI（见 [docs/WEBUI.md](WEBUI.md)），还提供三种命令行运行
-模式：无界面分析、PCAP-over-IP 接入与 MCP server。Rust 版与 Python 版共用
-同一套功能目录、任务管线与报告渲染契约。
+模式：无界面分析、PCAP-over-IP 接入与 MCP server，共用同一套功能目录、任务管线与
+报告渲染实现。
 
 ## 无界面分析（`-C`）
 
@@ -96,15 +95,14 @@ cat capture.pcapng | nc 127.0.0.1 18000
 ncat --send-only 127.0.0.1 18000 < capture.pcap
 ```
 
-纯 Python 客户端示例（stdlib）：
+Node.js 客户端示例：
 
-```python
-import socket
-
-with open("capture.pcapng", "rb") as fh:
-    data = fh.read()
-with socket.create_connection(("127.0.0.1", 18000)) as sock:
-    sock.sendall(data)      # 写完直接关闭，触发服务端分析
+```js
+const fs = require("fs");
+const net = require("net");
+const sock = net.createConnection(18000, "127.0.0.1", () => {
+  sock.end(fs.readFileSync("capture.pcapng")); // 写完直接关闭，触发服务端分析
+});
 ```
 
 与 tulip、pkappa2 等 A&D CTF 工具的 PCAP-over-IP 输出兼容：把 Fnet 的
@@ -114,7 +112,7 @@ with socket.create_connection(("127.0.0.1", 18000)) as sock:
 
 连接关闭后，字节流按端序重组校验并落盘到
 `<cache>/pcap-over-ip/pcapoip-<时间戳>-<随机>.pcap[ng]`（路径全部来自
-`fnet.paths`，`FNET_HOME` 可整体重定位），随后通过 `JobManager.submit`
+`fnet-core::paths`，`FNET_HOME` 可整体重定位），随后通过 `JobManager.submit`
 创建分析任务——与 WebUI 上传、CLI `-C` 走完全相同的管线：日志、
 `findings.json` / `findings.csv` 与三份报告都写入该任务的输出目录。
 Ctrl+C 退出监听时会逐个打印已完成任务的状态与输出目录；被中断的任务可以
@@ -199,10 +197,10 @@ fnet-rs --mcp --features checkBox_10,webshell.decrypt   # 预设默认功能集
 * **无 token、无网络面**：stdio 传输没有 HTTP 层，通信只发生在 fnet 与
   启动它的客户端进程之间；不要把 stdio 接到多个客户端共享的管道上。
 * **路径约定**：输入路径只来自 MCP 调用参数或启动 `--mcp` 时的位置参数，
-  服务器不写死任何绝对路径；输出目录走 `fnet.paths` / `JobManager` 的既有
+  服务器不写死任何绝对路径；输出目录走 `fnet-core::paths` / `JobManager` 的既有
   机制。客户端能传任意可读路径，等于把本机读权限交给 LLM——只在自己信任
   的机器上接入，敏感抓包或日志建议放在专用目录并用 `FNET_HOME` 隔离任务缓存。
-* **权限对等**：MCP 客户端触发的是本机 Python 进程，会以运行 fnet 的账号
+* **权限对等**：MCP 客户端触发的是本机 `fnet-rs` 进程，会以运行它的账号
   调用 tshark 等外部工具；不要在服务器或高权限账号下长期挂 `--mcp`。
 * **同步阻塞**：`analyze`、`resume_job` 等任务结束才返回，大抓包或大日志会让
   这一条工具调用持续较久，客户端侧需要可接受的超时设置。
@@ -215,22 +213,26 @@ fnet-rs --mcp --features checkBox_10,webshell.decrypt   # 预设默认功能集
 {
   "mcpServers": {
     "fnet": {
-      "command": "python3",
-      "args": ["-m", "fnet", "--mcp"],
-      "env": { "FNET_HOME": "/tmp/fnet-mcp" }
+      "command": "/path/to/Fnet/rust/target/release/fnet-rs",
+      "args": ["--mcp"],
+      "env": {
+        "FNET_HOME": "/tmp/fnet-mcp",
+        "FNET_ASSETS": "/path/to/Fnet/rust/assets"
+      }
     }
   }
 }
 ```
 
-Windows 下把 `command` 换成 `python`，并给出 fnet 所在目录的绝对路径即可：
+Windows 下把 `command` 换成 `fnet-rs.exe` 的绝对路径，并设置 `FNET_ASSETS`：
 
 ```json
 {
   "mcpServers": {
     "fnet": {
-      "command": "python",
-      "args": ["-m", "fnet", "--mcp", "D:\\ctf\\wifi.pcap"]
+      "command": "D:\\Fnet\\rust\\target\\release\\fnet-rs.exe",
+      "args": ["--mcp", "D:\\ctf\\wifi.pcap"],
+      "env": { "FNET_ASSETS": "D:\\Fnet\\rust\\assets" }
     }
   }
 }
