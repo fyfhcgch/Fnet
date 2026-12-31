@@ -2,9 +2,10 @@
 //! submits one analysis job per connection (mirrors ``fnet/pcapoip.py``).
 
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -134,6 +135,165 @@ fn random_hex(bytes: usize) -> String {
     data.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// Streaming receiver that writes pcap bytes directly to a temporary file
+/// after validating the 4-byte magic, keeping memory bounded for large streams.
+pub struct PcapFileSink {
+    max_bytes: usize,
+    directory: PathBuf,
+    temp: Option<PathBuf>,
+    file: Option<fs::File>,
+    head: Vec<u8>,
+    magic_checked: bool,
+    broken: Option<String>,
+    written: usize,
+    pub kind: String,
+}
+
+impl PcapFileSink {
+    pub fn new(directory: PathBuf, max_bytes: usize) -> Self {
+        PcapFileSink {
+            max_bytes: max_bytes.max(4),
+            directory,
+            temp: None,
+            file: None,
+            head: Vec::with_capacity(4),
+            magic_checked: false,
+            broken: None,
+            written: 0,
+            kind: String::new(),
+        }
+    }
+
+    pub fn size(&self) -> usize {
+        self.written
+    }
+
+    pub fn broken(&self) -> Option<&str> {
+        self.broken.as_deref()
+    }
+
+    fn cleanup(&mut self) {
+        self.file = None;
+        if let Some(path) = self.temp.take() {
+            let _ = fs::remove_file(path);
+        }
+    }
+
+    fn fail(&mut self, message: String) -> String {
+        self.broken = Some(message.clone());
+        self.cleanup();
+        message
+    }
+
+    pub fn feed(&mut self, data: &[u8]) -> Result<(), String> {
+        if let Some(message) = &self.broken {
+            return Err(message.clone());
+        }
+        if data.is_empty() {
+            return Ok(());
+        }
+        if self.written + data.len() > self.max_bytes {
+            let message = format!("数据流超过大小上限 {} 字节", self.max_bytes);
+            return Err(self.fail(message));
+        }
+        if !self.magic_checked {
+            let need = 4 - self.head.len();
+            let take = need.min(data.len());
+            self.head.extend_from_slice(&data[..take]);
+            if self.head.len() < 4 {
+                self.written += data.len();
+                return Ok(());
+            }
+            match detect_magic(&self.head[..4]) {
+                Some(kind) => {
+                    self.kind = kind.to_string();
+                    self.magic_checked = true;
+                }
+                None => {
+                    let head: String = self.head[..4]
+                        .iter()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect();
+                    let message = format!("不是有效的 pcap/pcapng 数据流（魔数不识别: {head}）");
+                    return Err(self.fail(message));
+                }
+            }
+            let temp = self.directory.join(format!("pcapoip-{}.part", random_hex(8)));
+            let mut file = match fs::File::create(&temp) {
+                Ok(file) => file,
+                Err(err) => {
+                    let _ = fs::remove_file(&temp);
+                    let message = format!("临时文件创建失败: {err}");
+                    return Err(self.fail(message));
+                }
+            };
+            if let Err(err) = file.write_all(&self.head) {
+                let _ = fs::remove_file(&temp);
+                let message = format!("数据流写入失败: {err}");
+                return Err(self.fail(message));
+            }
+            self.temp = Some(temp);
+            self.file = Some(file);
+            self.written += data.len();
+            if take < data.len() {
+                if let Some(file) = self.file.as_mut() {
+                    if let Err(err) = file.write_all(&data[take..]) {
+                        let message = format!("数据流写入失败: {err}");
+                        return Err(self.fail(message));
+                    }
+                }
+            }
+            return Ok(());
+        }
+        self.written += data.len();
+        if let Some(file) = self.file.as_mut() {
+            if let Err(err) = file.write_all(data) {
+                let message = format!("数据流写入失败: {err}");
+                return Err(self.fail(message));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn finish(&mut self) -> Result<PathBuf, String> {
+        if let Some(message) = &self.broken {
+            return Err(message.clone());
+        }
+        if !self.magic_checked {
+            let message = "数据流太短，缺少 pcap/pcapng 全局头".to_string();
+            return Err(self.fail(message));
+        }
+        let minimum = if self.kind == "pcapng" {
+            PCAPNG_HEADER_LEN
+        } else {
+            PCAP_HEADER_LEN
+        };
+        if self.written < minimum {
+            let message = format!(
+                "数据流不完整：只有 {} 字节，不足 {} 全局头所需的 {} 字节",
+                self.written, self.kind, minimum
+            );
+            return Err(self.fail(message));
+        }
+        if let Some(file) = self.file.as_mut() {
+            if let Err(err) = file.flush() {
+                let message = format!("数据流写入失败: {err}");
+                return Err(self.fail(message));
+            }
+        }
+        self.file = None;
+        self.temp
+            .take()
+            .ok_or_else(|| "数据流未落盘".to_string())
+    }
+}
+
+impl Drop for PcapFileSink {
+    fn drop(&mut self) {
+        self.cleanup();
+    }
+}
+
 fn handle_connection(
     mut stream: TcpStream,
     peer: String,
@@ -144,13 +304,18 @@ fn handle_connection(
     created: Arc<Mutex<Vec<Arc<Mutex<Job>>>>>,
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(600)));
-    let mut parser = PcapStreamParser::new(DEFAULT_MAX_BYTES);
+    let directory = paths::cache_dir().join("pcap-over-ip");
+    if let Err(err) = fs::create_dir_all(&directory) {
+        eprintln!("PCAP-over-IP 落盘失败 ({peer}): {err}");
+        return;
+    }
+    let mut sink = PcapFileSink::new(directory.clone(), DEFAULT_MAX_BYTES);
     let mut buffer = [0u8; 65536];
     loop {
         match stream.read(&mut buffer) {
             Ok(0) => break,
             Ok(count) => {
-                if let Err(err) = parser.feed(&buffer[..count]) {
+                if let Err(err) = sink.feed(&buffer[..count]) {
                     eprintln!("PCAP-over-IP 接收失败 ({peer}): {err}");
                     return;
                 }
@@ -163,7 +328,7 @@ fn handle_connection(
             {
                 eprintln!(
                     "PCAP-over-IP 接收失败 ({peer}): 接收超时（已收 {} 字节）",
-                    parser.size()
+                    sink.size()
                 );
                 return;
             }
@@ -173,20 +338,15 @@ fn handle_connection(
             }
         }
     }
-    let data = match parser.finish() {
-        Ok(data) => data,
+    let temp = match sink.finish() {
+        Ok(path) => path,
         Err(err) => {
             eprintln!("PCAP-over-IP 数据无效 ({peer}): {err}");
             return;
         }
     };
-    let directory = paths::cache_dir().join("pcap-over-ip");
-    if let Err(err) = fs::create_dir_all(&directory) {
-        eprintln!("PCAP-over-IP 落盘失败 ({peer}): {err}");
-        return;
-    }
     let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
-    let suffix = if parser.kind == "pcapng" {
+    let suffix = if sink.kind == "pcapng" {
         ".pcapng"
     } else {
         ".pcap"
@@ -195,15 +355,16 @@ fn handle_connection(
         "pcapoip-{stamp}-{}{suffix}",
         random_hex(3)
     ));
-    if let Err(err) = fs::write(&target, &data) {
+    if let Err(err) = fs::rename(&temp, &target) {
+        let _ = fs::remove_file(&temp);
         eprintln!("PCAP-over-IP 落盘失败 ({peer}): {err}");
         return;
     }
     eprintln!(
         "[+] PCAP-over-IP 已保存: {}（{} 字节，{}）",
         target.display(),
-        data.len(),
-        parser.kind
+        sink.size(),
+        sink.kind
     );
     let resolved = target
         .canonicalize()
@@ -354,6 +515,43 @@ mod tests {
         data.extend_from_slice(&[0u8; 4]);
         data.extend_from_slice(&28u32.to_le_bytes());
         data
+    }
+
+    #[test]
+    fn file_sink_streams_to_disk_and_cleans_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = minimal_pcap();
+        let mut sink = PcapFileSink::new(dir.path().to_path_buf(), DEFAULT_MAX_BYTES);
+        for chunk in data.chunks(3) {
+            sink.feed(chunk).unwrap();
+        }
+        assert_eq!(sink.kind, "pcap");
+        assert_eq!(sink.size(), data.len());
+        let path = sink.finish().unwrap();
+        assert_eq!(path.parent(), Some(dir.path()));
+        assert_eq!(fs::read(&path).unwrap(), data);
+        assert!(path.exists(), "finished file is owned by caller");
+        fs::remove_file(&path).unwrap();
+
+        let mut sink = PcapFileSink::new(dir.path().to_path_buf(), 16);
+        let err = sink.feed(&[0u8; 32]).unwrap_err();
+        assert!(err.contains("大小上限"), "{err}");
+        assert!(sink.broken().unwrap().contains("大小上限"));
+
+        let mut sink = PcapFileSink::new(dir.path().to_path_buf(), DEFAULT_MAX_BYTES);
+        assert!(sink.feed(b"NOPE-GARBAGE").is_err());
+        assert!(sink.broken().unwrap().contains("魔数"));
+
+        let mut sink = PcapFileSink::new(dir.path().to_path_buf(), DEFAULT_MAX_BYTES);
+        sink.feed(&data[..12]).unwrap();
+        assert!(sink.finish().is_err());
+        drop(sink);
+        let leftovers: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".part"))
+            .collect();
+        assert!(leftovers.is_empty(), "truncated streams must clean temp files");
     }
 
     #[test]

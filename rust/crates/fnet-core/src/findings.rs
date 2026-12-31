@@ -6,7 +6,8 @@
 use std::collections::BTreeMap;
 
 use chrono::Local;
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{json, Map, Value};
 
 pub const MAX_FINDINGS: usize = 5_000;
@@ -44,12 +45,16 @@ pub fn kind_keys() -> Vec<&'static str> {
     KINDS.iter().map(|item| item.key).collect()
 }
 
-pub fn kind_name(key: &str) -> String {
+pub fn kind_name_ref(key: &str) -> &str {
     KINDS
         .iter()
         .find(|item| item.key == key)
-        .map(|item| item.name.to_string())
-        .unwrap_or_else(|| key.to_string())
+        .map(|item| item.name)
+        .unwrap_or(key)
+}
+
+pub fn kind_name(key: &str) -> String {
+    kind_name_ref(key).to_string()
 }
 
 pub fn is_valid_kind(kind: &str) -> bool {
@@ -259,34 +264,65 @@ pub fn normalise_all(records: &[Value]) -> Vec<Finding> {
         .collect()
 }
 
-/// Case-insensitive substring filter used by the CLI and the tests.
-pub fn matches(item: &Finding, query: &str, kind: &str, level: &str) -> bool {
+fn push_lowercase(out: &mut String, text: &str) {
+    for ch in text.chars() {
+        for lower in ch.to_lowercase() {
+            out.push(lower);
+        }
+    }
+}
+
+/// Same filter as [`matches`] but with a pre-lowered query and reusable
+/// haystack buffer so scanning thousands of findings allocates nothing per
+/// row.
+pub fn matches_prepared(
+    item: &Finding,
+    query_lower: &str,
+    kind: &str,
+    level: &str,
+    haystack: &mut String,
+) -> bool {
     if !kind.is_empty() && kind != "all" && item.kind != kind {
         return false;
     }
     if !level.is_empty() && level != "all" && item.level != level {
         return false;
     }
-    let query = query.trim().to_lowercase();
-    if query.is_empty() {
+    if query_lower.is_empty() {
         return true;
     }
-    let haystack = [
+    haystack.clear();
+    for (index, part) in [
         item.summary.as_str(),
         item.detail.as_str(),
         item.frame.as_str(),
         item.feature.as_str(),
         item.kind.as_str(),
     ]
-    .join(" ")
-    .to_lowercase();
-    haystack.contains(&query)
+    .iter()
+    .enumerate()
+    {
+        if index > 0 {
+            haystack.push(' ');
+        }
+        push_lowercase(haystack, part);
+    }
+    haystack.contains(query_lower)
+}
+
+/// Case-insensitive substring filter used by the CLI and the tests.
+pub fn matches(item: &Finding, query: &str, kind: &str, level: &str) -> bool {
+    let query_lower = query.trim().to_lowercase();
+    let mut haystack = String::new();
+    matches_prepared(item, &query_lower, kind, level, &mut haystack)
 }
 
 pub fn filter_items(items: &[Finding], query: &str, kind: &str, level: &str) -> Vec<Finding> {
+    let query_lower = query.trim().to_lowercase();
+    let mut haystack = String::new();
     items
         .iter()
-        .filter(|item| matches(item, query, kind, level))
+        .filter(|item| matches_prepared(item, &query_lower, kind, level, &mut haystack))
         .cloned()
         .collect()
 }
@@ -295,34 +331,52 @@ pub fn kind_counts(items: &[Finding]) -> BTreeMap<String, usize> {
     let mut counts = BTreeMap::new();
     for item in items {
         let key = if item.kind.is_empty() {
-            "other".to_string()
+            "other"
         } else {
-            item.kind.clone()
+            item.kind.as_str()
         };
-        *counts.entry(key).or_insert(0) += 1;
-    }
-    counts
-}
-
-/// Count findings per kind, preserving first-appearance order like Python dicts.
-pub fn kind_counts_json(items: &[Finding]) -> serde_json::Map<String, serde_json::Value> {
-    let mut counts: serde_json::Map<String, serde_json::Value> = serde_json::Map::new();
-    for item in items {
-        let entry = counts
-            .entry(item.kind.clone())
-            .or_insert_with(|| serde_json::Value::from(0u64));
-        if let Some(value) = entry.as_u64() {
-            *entry = serde_json::Value::from(value + 1);
+        if let Some(count) = counts.get_mut(key) {
+            *count += 1;
+        } else {
+            counts.insert(key.to_string(), 1usize);
         }
     }
     counts
 }
 
-fn csv_cell(value: &str) -> String {
+/// Count findings per kind, preserving first-appearance order like Python dicts.
+pub fn kind_counts_json_refs<'a>(
+    items: impl IntoIterator<Item = &'a Finding>,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut counts: serde_json::Map<String, serde_json::Value> = serde_json::Map::new();
+    for item in items {
+        if let Some(entry) = counts.get_mut(item.kind.as_str()) {
+            if let Some(value) = entry.as_u64() {
+                *entry = serde_json::Value::from(value + 1);
+            }
+        } else {
+            counts.insert(item.kind.clone(), serde_json::Value::from(1u64));
+        }
+    }
+    counts
+}
+
+pub fn kind_counts_json(items: &[Finding]) -> serde_json::Map<String, serde_json::Value> {
+    kind_counts_json_refs(items.iter())
+}
+
+fn push_csv_cell(out: &mut String, value: &str) {
     if value.contains(',') || value.contains('"') || value.contains('\n') || value.contains('\r') {
-        format!("\"{}\"", value.replace('"', "\"\""))
+        out.push('"');
+        for ch in value.chars() {
+            if ch == '"' {
+                out.push('"');
+            }
+            out.push(ch);
+        }
+        out.push('"');
     } else {
-        value.to_string()
+        out.push_str(value);
     }
 }
 
@@ -337,24 +391,25 @@ pub fn to_csv(items: &[Finding]) -> String {
         } else {
             &item.time
         };
-        let row = [
-            kind_name(&item.kind),
-            item.level.clone(),
-            item.frame.clone(),
-            display_time.clone(),
-            item.feature.clone(),
-            item.summary.clone(),
-            item.detail.clone(),
-        ];
-        let cells: Vec<String> = row.iter().map(|cell| csv_cell(cell)).collect();
-        out.push_str(&cells.join(","));
+        push_csv_cell(&mut out, kind_name_ref(&item.kind));
+        out.push(',');
+        push_csv_cell(&mut out, &item.level);
+        out.push(',');
+        push_csv_cell(&mut out, &item.frame);
+        out.push(',');
+        push_csv_cell(&mut out, display_time);
+        out.push(',');
+        push_csv_cell(&mut out, &item.feature);
+        out.push(',');
+        push_csv_cell(&mut out, &item.summary);
+        out.push(',');
+        push_csv_cell(&mut out, &item.detail);
         out.push_str("\r\n");
     }
     out
 }
 
-/// Project a finding to a plain JSON object (canonical key order).
-pub fn to_json(item: &Finding) -> Value {
+fn base_json_map(item: &Finding) -> Map<String, Value> {
     let mut map = Map::new();
     map.insert("kind".into(), Value::String(item.kind.clone()));
     map.insert("level".into(), Value::String(item.level.clone()));
@@ -372,6 +427,12 @@ pub fn to_json(item: &Finding) -> Value {
         }
         map.insert("extra".into(), Value::Object(extra_map));
     }
+    map
+}
+
+/// Project a finding to a plain JSON object (canonical key order).
+pub fn to_json(item: &Finding) -> Value {
+    let mut map = base_json_map(item);
     if let Some(seq) = item.seq {
         map.insert("seq".into(), json!(seq));
     }
@@ -382,6 +443,65 @@ pub fn to_json(item: &Finding) -> Value {
         map.insert("annotation".into(), annotation.clone());
     }
     Value::Object(map)
+}
+
+/// Project a finding using the 1-based position as ``seq``/``id`` (the shape
+/// returned by ``findings_for`` and ``/api/findings``).
+pub fn to_json_at(item: &Finding, seq: i64) -> Value {
+    let mut map = base_json_map(item);
+    map.insert("seq".into(), json!(seq));
+    map.insert("id".into(), Value::String(format!("f{seq:05}")));
+    if let Some(annotation) = &item.annotation {
+        map.insert("annotation".into(), annotation.clone());
+    }
+    Value::Object(map)
+}
+
+/// Borrowed serializer for one finding with its computed ``seq``/``id`` and
+/// optional persisted annotation; produces exactly the same JSON object as
+/// [`to_json_at`] without cloning every string into a `Value` tree first.
+pub struct FindingView<'a> {
+    pub item: &'a Finding,
+    pub seq: i64,
+    pub annotation: Option<&'a Value>,
+}
+
+impl<'a> FindingView<'a> {
+    pub fn new(item: &'a Finding, seq: i64, annotation: Option<&'a Value>) -> Self {
+        FindingView {
+            item,
+            seq,
+            annotation,
+        }
+    }
+}
+
+impl Serialize for FindingView<'_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut state = serializer.serialize_struct("Finding", 13)?;
+        state.serialize_field("kind", &self.item.kind)?;
+        state.serialize_field("level", &self.item.level)?;
+        state.serialize_field("frame", &self.item.frame)?;
+        state.serialize_field("summary", &self.item.summary)?;
+        state.serialize_field("detail", &self.item.detail)?;
+        state.serialize_field("time", &self.item.time)?;
+        state.serialize_field("capture", &self.item.capture)?;
+        state.serialize_field("feature", &self.item.feature)?;
+        state.serialize_field("checkbox", &self.item.checkbox)?;
+        if let Some(extra) = &self.item.extra {
+            state.serialize_field("extra", extra)?;
+        }
+        state.serialize_field("seq", &self.seq)?;
+        let id = format!("f{:05}", self.seq);
+        state.serialize_field("id", &id)?;
+        if let Some(annotation) = self.annotation.or(self.item.annotation.as_ref()) {
+            state.serialize_field("annotation", annotation)?;
+        }
+        state.end()
+    }
 }
 
 #[cfg(test)]
@@ -470,4 +590,53 @@ mod tests {
         );
         assert!(csv.ends_with("\r\n"));
     }
+    #[test]
+    fn csv_and_json_views_match_canonical_projection() {
+        let mut extra = BTreeMap::new();
+        extra.insert("account".to_string(), "admin".to_string());
+        let mut item = make(
+            "credential",
+            "line, with \"quotes\"\nand newline",
+            "7",
+            "detail, x",
+            "good",
+            "Bench",
+            "checkBox_10",
+            "",
+            Some(extra),
+        );
+        item.seq = Some(3);
+        item.id = Some("f00003".to_string());
+        let annotation = json!({"status": "confirmed", "note": "ok"});
+        let projected = to_json(&item);
+        assert_eq!(
+            serde_json::to_value(FindingView::new(&item, 3, None)).unwrap(),
+            projected
+        );
+        item.annotation = Some(annotation.clone());
+        assert_eq!(
+            serde_json::to_value(FindingView::new(&item, 3, Some(&annotation))).unwrap(),
+            to_json(&item)
+        );
+        let at = to_json_at(&item, 3);
+        assert_eq!(at["seq"], 3);
+        assert_eq!(at["id"], "f00003");
+        assert_eq!(at["annotation"], annotation);
+
+        let csv = to_csv(&[item.clone()]);
+        assert!(csv.starts_with("类别,级别,帧,时间,功能,摘要,详情\r\n"));
+        assert!(csv.contains("凭据,good,7,"));
+        assert!(csv.contains("\"line, with \"\"quotes\"\"\nand newline\""));
+
+        let prepared = "quotes";
+        let mut haystack = String::new();
+        assert!(matches_prepared(&item, prepared, "", "", &mut haystack));
+        assert!(matches_prepared(&item, prepared, "credential", "good", &mut haystack));
+        assert!(!matches_prepared(&item, prepared, "hash", "", &mut haystack));
+        assert_eq!(
+            filter_items(std::slice::from_ref(&item), "QUOTES", "", "").len(),
+            1
+        );
+    }
+
 }

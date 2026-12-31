@@ -7,14 +7,15 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread;
+use std::time::SystemTime;
 
 use chrono::Local;
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -309,12 +310,45 @@ pub struct JobManager {
     inner: Arc<JobManagerInner>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = fs::metadata(path).ok()?;
+    Some(FileStamp {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+    })
+}
+
+struct CachedJob {
+    stamp: FileStamp,
+    value: Arc<Value>,
+}
+
+struct CachedFindings {
+    findings_stamp: Option<FileStamp>,
+    needs_report: bool,
+    report_stamp: Option<FileStamp>,
+    items: Arc<Vec<Finding>>,
+    derived: bool,
+}
+
+type ZipFingerprint = Vec<(String, u64, Option<SystemTime>)>;
+
 struct JobManagerInner {
     config: Arc<Config>,
     toolbox: ToolBox,
     handlers: Arc<HandlerRegistry>,
     jobs: Mutex<HashMap<String, Arc<Mutex<Job>>>>,
     cache_root: PathBuf,
+    job_cache: Mutex<HashMap<String, CachedJob>>,
+    findings_cache: Mutex<HashMap<String, CachedFindings>>,
+    zip_cache: Mutex<HashMap<String, ZipFingerprint>>,
+    completion: (Mutex<u64>, Condvar),
 }
 
 struct FeatureRun {
@@ -360,6 +394,18 @@ fn feature_parallelism(config: &Config) -> usize {
         .map(|value| value.get())
         .unwrap_or(1)
         .clamp(1, 8)
+}
+
+#[derive(Serialize)]
+struct FindingsResponse<'a> {
+    ok: bool,
+    job: &'a str,
+    findings: Vec<findings::FindingView<'a>>,
+    total: usize,
+    count: usize,
+    kinds: Map<String, Value>,
+    derived: bool,
+    truncated: bool,
 }
 
 /// Split ``1..total`` into ``shards`` contiguous 1-based frame ranges.
@@ -851,6 +897,10 @@ impl JobManager {
                 handlers,
                 jobs: Mutex::new(HashMap::new()),
                 cache_root: paths::cache_dir(),
+                job_cache: Mutex::new(HashMap::new()),
+                findings_cache: Mutex::new(HashMap::new()),
+                zip_cache: Mutex::new(HashMap::new()),
+                completion: (Mutex::new(0), Condvar::new()),
             }),
         }
     }
@@ -865,6 +915,10 @@ impl JobManager {
                 handlers: old.handlers.clone(),
                 jobs: Mutex::new(old.jobs.lock().clone()),
                 cache_root: root,
+                job_cache: Mutex::new(HashMap::new()),
+                findings_cache: Mutex::new(HashMap::new()),
+                zip_cache: Mutex::new(HashMap::new()),
+                completion: (Mutex::new(0), Condvar::new()),
             }),
         }
     }
@@ -892,6 +946,8 @@ impl JobManager {
         let text = serde_json::to_string_pretty(&snapshot).unwrap_or_else(|_| "{}".into());
         if let Err(err) = report::atomic_write(&path, &text) {
             job.lock().log.warn(&format!("任务历史写入失败: {err}"));
+        } else if let Some(id) = snapshot.get("id").and_then(Value::as_str) {
+            self.inner.job_cache.lock().remove(id);
         }
     }
 
@@ -956,22 +1012,80 @@ impl JobManager {
         }
     }
 
+    /// Read (and cache by file stamp) the persisted ``job.json`` of one job.
+    pub fn job_entry(&self, job_id: &str) -> Option<Value> {
+        if let Some(job) = self.get(job_id) {
+            return Some(job.lock().snapshot());
+        }
+        let output = self.job_dir(job_id)?;
+        let path = output.join("job.json");
+        let stamp = file_stamp(&path)?;
+        if let Some(cached) = self.inner.job_cache.lock().get(job_id) {
+            if cached.stamp == stamp {
+                return Some((*cached.value).clone());
+            }
+        }
+        let text = fs::read_to_string(&path).ok()?;
+        let data: Value = serde_json::from_str(&text).ok()?;
+        if data.get("id").and_then(Value::as_str) != Some(job_id) {
+            return None;
+        }
+        self.inner.job_cache.lock().insert(
+            job_id.to_string(),
+            CachedJob {
+                stamp,
+                value: Arc::new(data.clone()),
+            },
+        );
+        Some(data)
+    }
+
     /// Return on-disk job history merged with the live in-memory jobs.
     pub fn history(&self, limit: usize) -> Vec<Value> {
         let active: HashSet<String> = self.inner.jobs.lock().keys().cloned().collect();
         let mut entries: BTreeMap<String, Value> = BTreeMap::new();
         let root = self.cache_dir().join("jobs");
+        let mut seen: HashSet<String> = HashSet::new();
         if let Ok(read_dir) = fs::read_dir(&root) {
             for entry in read_dir.flatten() {
-                let path = entry.path().join("job.json");
-                if !path.is_file() {
+                let path = entry.path();
+                let parent_name = entry
+                    .path()
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                if active.contains(&parent_name) {
                     continue;
                 }
-                let Ok(text) = fs::read_to_string(&path) else {
+                let job_path = path.join("job.json");
+                let Some(stamp) = file_stamp(&job_path) else {
                     continue;
                 };
-                let Ok(mut data) = serde_json::from_str::<Value>(&text) else {
-                    continue;
+                let cached = {
+                    let cache = self.inner.job_cache.lock();
+                    cache
+                        .get(&parent_name)
+                        .filter(|item| item.stamp == stamp)
+                        .map(|item| (*item.value).clone())
+                };
+                let mut data = match cached {
+                    Some(data) => data,
+                    None => {
+                        let Ok(text) = fs::read_to_string(&job_path) else {
+                            continue;
+                        };
+                        let Ok(data) = serde_json::from_str::<Value>(&text) else {
+                            continue;
+                        };
+                        self.inner.job_cache.lock().insert(
+                            parent_name.clone(),
+                            CachedJob {
+                                stamp,
+                                value: Arc::new(data.clone()),
+                            },
+                        );
+                        data
+                    }
                 };
                 let Some(object) = data.as_object_mut() else {
                     continue;
@@ -980,29 +1094,24 @@ impl JobManager {
                 else {
                     continue;
                 };
-                let parent_name = entry
-                    .path()
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
                 if parent_name != job_id {
                     continue;
                 }
-                if !active.contains(&job_id) {
-                    let status = object
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .unwrap_or("interrupted")
-                        .to_string();
-                    let normalised = if status == "queued" || status == "running" {
-                        "interrupted"
-                    } else {
-                        status.as_str()
-                    };
-                    object.insert("status".into(), Value::String(normalised.to_string()));
+                seen.insert(job_id.clone());
+                let status = object
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("interrupted")
+                    .to_string();
+                if status == "queued" || status == "running" {
+                    object.insert("status".into(), Value::String("interrupted".into()));
                 }
                 entries.insert(job_id, data);
             }
+        }
+        {
+            let mut cache = self.inner.job_cache.lock();
+            cache.retain(|id, _| seen.contains(id) || active.contains(id));
         }
         for job in self.inner.jobs.lock().values() {
             let snapshot = job.lock().snapshot();
@@ -1022,24 +1131,9 @@ impl JobManager {
 
     pub fn history_detail(&self, job_id: &str) -> Option<Value> {
         let output = self.output_dir_for(job_id)?;
-        let entry = if let Some(live) = self.get(job_id) {
-            live.lock().snapshot()
-        } else {
-            let path = output.join("job.json");
-            let text = fs::read_to_string(&path).ok()?;
-            let data: Value = serde_json::from_str(&text).ok()?;
-            if data.get("id").and_then(Value::as_str) != Some(job_id) {
-                return None;
-            }
-            data
-        };
-        let report_text = fs::read_to_string(output.join("report.txt")).unwrap_or_default();
-        let report_truncated = report_text.chars().count() > 200_000;
-        let report_preview: String = if report_truncated {
-            report_text.chars().take(200_000).collect()
-        } else {
-            report_text
-        };
+        let entry = self.job_entry(job_id)?;
+        let (report_preview, report_truncated) =
+            read_report_preview(&output.join("report.txt"), 200_000);
         let artifacts: Vec<Value> = Self::artifacts_in(&output)
             .into_iter()
             .map(|item| json!({"name": item.name, "size": item.size}))
@@ -1063,10 +1157,10 @@ impl JobManager {
         if let Some(job) = self.get(job_id) {
             return Some(job.lock().pcap.clone());
         }
-        let output = self.job_dir(job_id)?;
-        let text = fs::read_to_string(output.join("job.json")).ok()?;
-        let data: Value = serde_json::from_str(&text).ok()?;
-        data.get("pcap").and_then(Value::as_str).map(str::to_string)
+        self.job_entry(job_id)?
+            .get("pcap")
+            .and_then(Value::as_str)
+            .map(str::to_string)
     }
 
     pub fn delete_history(&self, job_id: &str) -> Result<bool, String> {
@@ -1081,6 +1175,9 @@ impl JobManager {
         };
         fs::remove_dir_all(&target).map_err(|err| err.to_string())?;
         self.inner.jobs.lock().remove(job_id);
+        self.inner.job_cache.lock().remove(job_id);
+        self.inner.findings_cache.lock().remove(job_id);
+        self.inner.zip_cache.lock().remove(job_id);
         Ok(true)
     }
 
@@ -1269,6 +1366,7 @@ impl JobManager {
                 job.log.warn("任务在队列中取消");
             }
             self.write_history(&job);
+            self.notify_completion();
             return true;
         }
         let token = job.lock().cancel_event.clone();
@@ -1330,11 +1428,7 @@ impl JobManager {
 
     pub fn load_from_history(&self, job_id: &str) -> Option<Arc<Mutex<Job>>> {
         let output = self.job_dir(job_id)?;
-        let text = fs::read_to_string(output.join("job.json")).ok()?;
-        let data: Value = serde_json::from_str(&text).ok()?;
-        if data.get("id").and_then(Value::as_str) != Some(job_id) {
-            return None;
-        }
+        let data = self.job_entry(job_id)?;
         let get_str = |key: &str| data.get(key).and_then(Value::as_str).map(str::to_string);
         let pcap = get_str("pcap").unwrap_or_default();
         let kind = get_str("kind").unwrap_or_else(|| "pcap".into());
@@ -1436,16 +1530,34 @@ impl JobManager {
         let Ok(data) = serde_json::from_str::<Value>(&text) else {
             return Vec::new();
         };
-        let records = match &data {
-            Value::Array(items) => items.clone(),
-            Value::Object(map) => map
-                .get("findings")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default(),
-            _ => Vec::new(),
+        let records = match data {
+            Value::Array(items) => items,
+            Value::Object(mut map) => match map.remove("findings") {
+                Some(Value::Array(items)) => items,
+                _ => return Vec::new(),
+            },
+            _ => return Vec::new(),
         };
         findings::normalise_all(&records)
+    }
+
+    /// Monotonic completion generation used by queue watchers to wait for
+    /// job terminal transitions without polling.
+    pub fn completion_generation(&self) -> u64 {
+        *self.inner.completion.0.lock()
+    }
+
+    pub fn wait_for_completion(&self, generation: u64) {
+        let mut guard = self.inner.completion.0.lock();
+        while *guard == generation {
+            self.inner.completion.1.wait(&mut guard);
+        }
+    }
+
+    fn notify_completion(&self) {
+        let mut generation = self.inner.completion.0.lock();
+        *generation = generation.wrapping_add(1);
+        self.inner.completion.1.notify_all();
     }
 
     // -- worker ------------------------------------------------------------
@@ -1484,6 +1596,7 @@ impl JobManager {
                 job_arc.lock().tshark_cache = None;
             }
         }
+        self.notify_completion();
     }
 
     fn run_job_inner(&self, job_arc: &Arc<Mutex<Job>>) {
@@ -2629,61 +2742,107 @@ impl JobManager {
             })
             .map(|(name, path, _)| (name, path))
             .collect();
+        let fingerprint: ZipFingerprint = selected
+            .iter()
+            .map(|(name, path)| {
+                let meta = fs::metadata(path).ok();
+                (
+                    name.clone(),
+                    meta.as_ref().map(|m| m.len()).unwrap_or(0),
+                    meta.and_then(|m| m.modified().ok()),
+                )
+            })
+            .collect();
+        let cache_key = output_dir.to_string_lossy().to_string();
+        if archive.is_file() {
+            let cached = self.inner.zip_cache.lock().get(&cache_key).cloned();
+            if cached.as_ref() == Some(&fingerprint) {
+                return Ok(archive);
+            }
+        }
         write_zip(&archive, &selected).map_err(|err| err.to_string())?;
+        self.inner.zip_cache.lock().insert(cache_key, fingerprint);
         Ok(archive)
     }
 
     // -- findings queries / compare ---------------------------------------
 
-    fn load_findings_for(&self, job_id: &str) -> Option<(Vec<Finding>, bool)> {
-        let live = self.get(job_id);
-        let output = if live.is_none() {
-            self.job_dir(job_id)
+    fn historical_findings(&self, job_id: &str, output: &Path) -> Option<(Arc<Vec<Finding>>, bool)> {
+        let findings_path = output.join("findings.json");
+        let report_path = output.join("report.txt");
+        let findings_stamp = file_stamp(&findings_path);
+        if let Some(cached) = self.inner.findings_cache.lock().get(job_id) {
+            if cached.findings_stamp == findings_stamp
+                && (!cached.needs_report || file_stamp(&report_path) == cached.report_stamp)
+            {
+                return Some((cached.items.clone(), cached.derived));
+            }
+        }
+        let mut items = Self::read_findings_file(&findings_path);
+        let used_report = items.is_empty();
+        let mut derived = false;
+        if used_report {
+            let report_text = fs::read_to_string(&report_path).unwrap_or_default();
+            let records = report::parse_report_text(&report_text);
+            let selected = report::select_findings(&records);
+            for record in selected {
+                if let Some(item) = findings::normalise(
+                    &json!({
+                        "kind": "log",
+                        "level": record.level,
+                        "time": record.time,
+                        "summary": record.text,
+                    }),
+                    "",
+                    "",
+                ) {
+                    items.push(item);
+                }
+            }
+            derived = !items.is_empty();
+        }
+        for (index, item) in items.iter_mut().enumerate() {
+            let seq = (index + 1) as i64;
+            item.seq = Some(seq);
+            item.id = Some(format!("f{seq:05}"));
+        }
+        let report_stamp = if used_report {
+            file_stamp(&report_path)
         } else {
             None
         };
-        if live.is_none() && output.is_none() {
-            return None;
-        }
-        let mut derived = false;
-        let mut items: Vec<Finding> = if let Some(live) = &live {
-            live.lock()
-                .findings
-                .iter()
-                .map(|item| {
-                    findings::normalise(&findings::to_json(item), "", "").unwrap_or_else(|| item.clone())
-                })
-                .collect()
-        } else {
-            let output = output.as_ref().unwrap();
-            let mut items = Self::read_findings_file(&output.join("findings.json"));
-            if items.is_empty() {
-                let report_text = fs::read_to_string(output.join("report.txt")).unwrap_or_default();
-                let records = report::parse_report_text(&report_text);
-                let selected = report::select_findings(&records);
-                for record in selected {
-                    if let Some(item) = findings::normalise(
-                        &json!({
-                            "kind": "log",
-                            "level": record.level,
-                            "time": record.time,
-                            "summary": record.text,
-                        }),
-                        "",
-                        "",
-                    ) {
-                        items.push(item);
-                    }
-                }
-                derived = !items.is_empty();
-            }
-            items
-        };
-        for (index, item) in items.iter_mut().enumerate() {
-            item.seq = Some((index + 1) as i64);
-            item.id = Some(format!("f{:05}", index + 1));
-        }
+        let items = Arc::new(items);
+        self.inner.findings_cache.lock().insert(
+            job_id.to_string(),
+            CachedFindings {
+                findings_stamp,
+                needs_report: used_report,
+                report_stamp,
+                items: items.clone(),
+                derived,
+            },
+        );
         Some((items, derived))
+    }
+
+    fn findings_view(&self, job_id: &str) -> Option<(Arc<Vec<Finding>>, bool)> {
+        if let Some(live) = self.get(job_id) {
+            let job = live.lock();
+            let mut items = job.findings.clone();
+            for (index, item) in items.iter_mut().enumerate() {
+                let seq = (index + 1) as i64;
+                item.seq = Some(seq);
+                item.id = Some(format!("f{seq:05}"));
+            }
+            return Some((Arc::new(items), false));
+        }
+        let output = self.job_dir(job_id)?;
+        self.historical_findings(job_id, &output)
+    }
+
+    /// All findings of one live or historical job with ``seq``/``id`` filled.
+    pub fn findings_snapshot(&self, job_id: &str) -> Option<Arc<Vec<Finding>>> {
+        self.findings_view(job_id).map(|(items, _)| items)
     }
 
     pub fn findings_for(
@@ -2694,44 +2853,132 @@ impl JobManager {
         level: &str,
         limit: usize,
     ) -> Option<Value> {
-        let (items, derived) = self.load_findings_for(job_id)?;
-        let kinds = findings::kind_counts_json(&items);
-        let selected = findings::filter_items(&items, query, kind, level);
         let limit = limit.max(1);
-        let filtered_count = selected.len();
-        let truncated = filtered_count > limit;
-        let selected: Vec<Value> = selected
-            .iter()
-            .take(limit)
-            .map(findings::to_json)
-            .collect();
-        let kinds_map = kinds;
-        Some(json!({
-            "findings": selected,
-            "total": items.len(),
-            "count": filtered_count,
-            "kinds": kinds_map,
-            "derived": derived,
-            "truncated": truncated,
-        }))
+        let query_lower = query.trim().to_lowercase();
+        let build = |items: &[Finding], derived: bool| -> Value {
+            let kinds = findings::kind_counts_json(items);
+            let mut selected: Vec<Value> = Vec::new();
+            let mut count = 0usize;
+            let mut haystack = String::new();
+            for (index, item) in items.iter().enumerate() {
+                if findings::matches_prepared(item, &query_lower, kind, level, &mut haystack) {
+                    count += 1;
+                    if selected.len() < limit {
+                        selected.push(findings::to_json_at(item, (index + 1) as i64));
+                    }
+                }
+            }
+            json!({
+                "findings": selected,
+                "total": items.len(),
+                "count": count,
+                "kinds": kinds,
+                "derived": derived,
+                "truncated": count > limit,
+            })
+        };
+        if let Some(live) = self.get(job_id) {
+            let job = live.lock();
+            return Some(build(&job.findings, false));
+        }
+        let output = self.job_dir(job_id)?;
+        let (items, derived) = self.historical_findings(job_id, &output)?;
+        Some(build(&items, derived))
+    }
+
+    /// Serialize the ``/api/findings`` response straight from borrowed
+    /// findings (no intermediate `Value` tree) with optional annotations.
+    pub fn findings_json_bytes(
+        &self,
+        job_id: &str,
+        query: &str,
+        kind: &str,
+        level: &str,
+        limit: usize,
+        annotations: Option<&Map<String, Value>>,
+    ) -> Option<Vec<u8>> {
+        let limit = limit.max(1);
+        let query_lower = query.trim().to_lowercase();
+        let annotation_map: HashMap<i64, &Value> = annotations
+            .map(|map| {
+                map.iter()
+                    .filter_map(|(key, value)| key.parse::<i64>().ok().map(|seq| (seq, value)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let serialize = |items: &[Finding], derived: bool| -> Vec<u8> {
+            let kinds = findings::kind_counts_json(items);
+            let mut indices: Vec<usize> = Vec::new();
+            let mut count = 0usize;
+            let mut haystack = String::new();
+            for (index, item) in items.iter().enumerate() {
+                if findings::matches_prepared(item, &query_lower, kind, level, &mut haystack) {
+                    count += 1;
+                    if indices.len() < limit {
+                        indices.push(index);
+                    }
+                }
+            }
+            let mut views = Vec::with_capacity(indices.len());
+            for index in indices {
+                let seq = (index + 1) as i64;
+                views.push(findings::FindingView::new(
+                    &items[index],
+                    seq,
+                    annotation_map.get(&seq).copied(),
+                ));
+            }
+            let body = FindingsResponse {
+                ok: true,
+                job: job_id,
+                findings: views,
+                total: items.len(),
+                count,
+                kinds,
+                derived,
+                truncated: count > limit,
+            };
+            serde_json::to_vec(&body).unwrap_or_else(|_| b"{}".to_vec())
+        };
+        if let Some(live) = self.get(job_id) {
+            let job = live.lock();
+            return Some(serialize(&job.findings, false));
+        }
+        let output = self.job_dir(job_id)?;
+        let (items, derived) = self.historical_findings(job_id, &output)?;
+        Some(serialize(&items, derived))
+    }
+
+    /// CSV export without wrapping the body in a JSON value.
+    pub fn findings_csv(&self, job_id: &str) -> Option<(String, String, usize)> {
+        let (items, _) = self.findings_view(job_id)?;
+        let content = findings::to_csv(&items);
+        Some((
+            format!(
+                "fnet-findings-{}.csv",
+                job_id.chars().take(8).collect::<String>()
+            ),
+            content,
+            items.len(),
+        ))
     }
 
     pub fn export_findings(&self, job_id: &str, format: &str) -> Option<Value> {
         if !format.eq_ignore_ascii_case("csv") {
             return None;
         }
-        let (items, _) = self.load_findings_for(job_id)?;
+        let (filename, content, count) = self.findings_csv(job_id)?;
         Some(json!({
-            "filename": format!("fnet-findings-{}.csv", job_id.chars().take(8).collect::<String>()),
-            "content": findings::to_csv(&items),
-            "count": items.len(),
+            "filename": filename,
+            "content": content,
+            "count": count,
         }))
     }
 
     /// Diff the structured findings of two jobs (target minus base).
     pub fn compare(&self, base_id: &str, target_id: &str, limit: usize) -> Option<Value> {
-        let (base_items, _) = self.load_findings_for(base_id)?;
-        let (target_items, _) = self.load_findings_for(target_id)?;
+        let base_items = self.findings_snapshot(base_id)?;
+        let target_items = self.findings_snapshot(target_id)?;
         type Key = (String, String, String, String, String);
         let key_of = |item: &Finding| -> Key {
             let (status, note) = match item.annotation.as_ref().and_then(Value::as_object) {
@@ -2755,60 +3002,62 @@ impl JobManager {
                 note,
             )
         };
-        let unique = |items: &[Finding]| -> Vec<(Key, Finding)> {
-            let mut seen: Vec<(Key, Finding)> = Vec::new();
-            for item in items {
-                let key = key_of(item);
-                if !seen.iter().any(|(existing, _)| *existing == key) {
-                    seen.push((key, item.clone()));
-                }
+        let mut base_seen: HashSet<Key> = HashSet::new();
+        let mut base_map: Vec<(Key, &Finding)> = Vec::new();
+        for item in base_items.iter() {
+            let key = key_of(item);
+            if base_seen.insert(key.clone()) {
+                base_map.push((key, item));
             }
-            seen
-        };
-        let base_map = unique(&base_items);
-        let target_map = unique(&target_items);
-        let added: Vec<Finding> = target_map
+        }
+        let mut target_seen: HashSet<Key> = HashSet::new();
+        let mut target_map: Vec<(Key, &Finding)> = Vec::new();
+        for item in target_items.iter() {
+            let key = key_of(item);
+            if target_seen.insert(key.clone()) {
+                target_map.push((key, item));
+            }
+        }
+        let added: Vec<&Finding> = target_map
             .iter()
-            .filter(|(key, _)| !base_map.iter().any(|(other, _)| other == key))
-            .map(|(_, item)| item.clone())
+            .filter(|(key, _)| !base_seen.contains(key))
+            .map(|(_, item)| *item)
             .collect();
-        let removed: Vec<Finding> = base_map
+        let removed: Vec<&Finding> = base_map
             .iter()
-            .filter(|(key, _)| !target_map.iter().any(|(other, _)| other == key))
-            .map(|(_, item)| item.clone())
+            .filter(|(key, _)| !target_seen.contains(key))
+            .map(|(_, item)| *item)
             .collect();
-        let common: Vec<Finding> = target_map
+        let common: Vec<&Finding> = target_map
             .iter()
-            .filter(|(key, _)| base_map.iter().any(|(other, _)| other == key))
-            .map(|(_, item)| item.clone())
+            .filter(|(key, _)| base_seen.contains(key))
+            .map(|(_, item)| *item)
             .collect();
         let kinds_of = |items: &[Finding]| -> Value {
             Value::Object(findings::kind_counts_json(items))
         };
         let limit = limit.max(1);
         let base_name = self
-            .history_detail(base_id)
-            .and_then(|detail| {
-                detail
-                    .get("job")
-                    .and_then(|job| job.get("pcap_name"))
+            .job_entry(base_id)
+            .and_then(|entry| {
+                entry
+                    .get("pcap_name")
                     .and_then(Value::as_str)
                     .map(str::to_string)
             })
             .unwrap_or_default();
         let target_name = self
-            .history_detail(target_id)
-            .and_then(|detail| {
-                detail
-                    .get("job")
-                    .and_then(|job| job.get("pcap_name"))
+            .job_entry(target_id)
+            .and_then(|entry| {
+                entry
+                    .get("pcap_name")
                     .and_then(Value::as_str)
                     .map(str::to_string)
             })
             .unwrap_or_default();
         let truncated = added.len() > limit || removed.len() > limit || common.len() > limit;
-        let to_json_list = |items: &[Finding]| -> Vec<Value> {
-            items.iter().take(limit).map(findings::to_json).collect()
+        let to_json_list = |items: &[&Finding]| -> Vec<Value> {
+            items.iter().take(limit).map(|item| findings::to_json(item)).collect()
         };
         Some(json!({
             "base": base_id,
@@ -2828,7 +3077,7 @@ impl JobManager {
             "kinds": {
                 "base": kinds_of(&base_items),
                 "target": kinds_of(&target_items),
-                "added": kinds_of(&added),
+                "added": Value::Object(findings::kind_counts_json_refs(added.iter().copied())),
             },
             "truncated": truncated,
         }))
@@ -2891,39 +3140,96 @@ impl Job {
 }
 
 fn normalise_for_report(items: &[Finding]) -> Vec<Finding> {
-    let mut out = Vec::new();
-    for (index, item) in items.iter().enumerate() {
-        let mut record = findings::normalise(&findings::to_json(item), "", "").unwrap_or_else(|| item.clone());
-        record.seq = item.seq.or(Some((index + 1) as i64));
-        record.id = item.id.clone().or_else(|| Some(format!("f{:05}", index + 1)));
-        record.annotation = item.annotation.clone();
-        out.push(record);
+    items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let mut record = item.clone();
+            record.seq = item.seq.or(Some((index + 1) as i64));
+            record.id = item
+                .id
+                .clone()
+                .or_else(|| Some(format!("f{:05}", index + 1)));
+            record.annotation = item.annotation.clone();
+            record
+        })
+        .collect()
+}
+
+/// Read at most ``max_chars`` characters from the start of a report file,
+/// reading at most ``max_chars * 4`` bytes so a 64 MiB log report does not get
+/// loaded into memory just for the history preview.
+pub(crate) fn read_report_preview(path: &Path, max_chars: usize) -> (String, bool) {
+    let Ok(mut file) = fs::File::open(path) else {
+        return (String::new(), false);
+    };
+    let file_len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+    let cap = (max_chars as u64)
+        .saturating_mul(4)
+        .saturating_add(4);
+    let mut bytes = Vec::new();
+    if Read::by_ref(&mut file).take(cap).read_to_end(&mut bytes).is_err() {
+        return (String::new(), false);
     }
-    out
+    let mut end = bytes.len();
+    if file_len > bytes.len() as u64 {
+        for _ in 0..4 {
+            if end == 0 {
+                break;
+            }
+            match std::str::from_utf8(&bytes[..end]) {
+                Ok(_) => break,
+                Err(err) => {
+                    if err.error_len().is_none() && err.valid_up_to() + 4 > end {
+                        end = err.valid_up_to();
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let text = String::from_utf8_lossy(&bytes[..end]).into_owned();
+    let total_chars = text.chars().count();
+    let truncated = file_len > end as u64 || total_chars > max_chars;
+    let preview = if truncated {
+        text.chars().take(max_chars).collect()
+    } else {
+        text
+    };
+    (preview, truncated)
 }
 
 // ---------------------------------------------------------------------------
 // Minimal stored ZIP writer (no external dependency)
 // ---------------------------------------------------------------------------
 
-fn crc32(data: &[u8]) -> u32 {
-    let mut table = [0u32; 256];
-    for i in 0..256u32 {
-        let mut crc = i;
-        for _ in 0..8 {
-            if crc & 1 != 0 {
-                crc = (crc >> 1) ^ 0xEDB88320;
-            } else {
-                crc >>= 1;
+fn crc32_table() -> &'static [u32; 256] {
+    static TABLE: OnceLock<[u32; 256]> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = [0u32; 256];
+        for i in 0..256u32 {
+            let mut crc = i;
+            for _ in 0..8 {
+                if crc & 1 != 0 {
+                    crc = (crc >> 1) ^ 0xEDB88320;
+                } else {
+                    crc >>= 1;
+                }
             }
+            table[i as usize] = crc;
         }
-        table[i as usize] = crc;
-    }
-    let mut crc = 0xFFFFFFFFu32;
+        table
+    })
+}
+
+fn crc32_update(crc: u32, data: &[u8]) -> u32 {
+    let table = crc32_table();
+    let mut crc = crc;
     for &byte in data {
         crc = table[((crc ^ byte as u32) & 0xFF) as usize] ^ (crc >> 8);
     }
-    crc ^ 0xFFFFFFFF
+    crc
 }
 
 fn dos_datetime() -> (u16, u16) {
@@ -2934,35 +3240,68 @@ fn dos_datetime() -> (u16, u16) {
 }
 
 fn write_zip(archive: &Path, files: &[(String, PathBuf)]) -> std::io::Result<()> {
+    let result = write_zip_inner(archive, files);
+    if result.is_err() {
+        let _ = fs::remove_file(archive);
+    }
+    result
+}
+
+fn write_zip_inner(archive: &Path, files: &[(String, PathBuf)]) -> std::io::Result<()> {
     let parent = archive.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
     let mut out = fs::File::create(archive)?;
     let (time, date) = dos_datetime();
     let mut central: Vec<u8> = Vec::new();
-    let mut offset: u32 = 0;
+    let mut offset: u64 = 0;
     let mut count: u16 = 0;
+    let mut buffer = vec![0u8; 64 * 1024];
     for (name, path) in files {
-        let mut data = Vec::new();
-        fs::File::open(path)?.read_to_end(&mut data)?;
-        let crc = crc32(&data);
-        let size = data.len() as u32;
+        let mut input = fs::File::open(path)?;
         let name_bytes = name.as_bytes();
+        let name_len = u16::try_from(name_bytes.len())
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "文件名过长"))?;
+        let local_offset = u32::try_from(offset)
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "ZIP 超过 4 GiB"))?;
         let flags = 0x0800u16; // UTF-8 names
-        let mut local = Vec::new();
+        let mut local = Vec::with_capacity(30 + name_bytes.len());
         local.extend_from_slice(&0x04034b50u32.to_le_bytes());
         local.extend_from_slice(&20u16.to_le_bytes());
         local.extend_from_slice(&flags.to_le_bytes());
         local.extend_from_slice(&0u16.to_le_bytes()); // stored
         local.extend_from_slice(&time.to_le_bytes());
         local.extend_from_slice(&date.to_le_bytes());
-        local.extend_from_slice(&crc.to_le_bytes());
-        local.extend_from_slice(&size.to_le_bytes());
-        local.extend_from_slice(&size.to_le_bytes());
-        local.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        local.extend_from_slice(&0u32.to_le_bytes()); // crc patched below
+        local.extend_from_slice(&0u32.to_le_bytes());
+        local.extend_from_slice(&0u32.to_le_bytes());
+        local.extend_from_slice(&name_len.to_le_bytes());
         local.extend_from_slice(&0u16.to_le_bytes());
         local.extend_from_slice(name_bytes);
         out.write_all(&local)?;
-        out.write_all(&data)?;
+        let mut crc = 0xFFFFFFFFu32;
+        let mut size: u64 = 0;
+        loop {
+            let read = input.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            crc = crc32_update(crc, &buffer[..read]);
+            size += read as u64;
+            if size > u32::MAX as u64 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "文件过大，无法写入 ZIP",
+                ));
+            }
+            out.write_all(&buffer[..read])?;
+        }
+        let crc = crc ^ 0xFFFFFFFF;
+        let size32 = size as u32;
+        out.seek(SeekFrom::Start(local_offset as u64 + 14))?;
+        out.write_all(&crc.to_le_bytes())?;
+        out.write_all(&size32.to_le_bytes())?;
+        out.write_all(&size32.to_le_bytes())?;
+        out.seek(SeekFrom::End(0))?;
         central.extend_from_slice(&0x02014b50u32.to_le_bytes());
         central.extend_from_slice(&20u16.to_le_bytes());
         central.extend_from_slice(&20u16.to_le_bytes());
@@ -2971,22 +3310,21 @@ fn write_zip(archive: &Path, files: &[(String, PathBuf)]) -> std::io::Result<()>
         central.extend_from_slice(&time.to_le_bytes());
         central.extend_from_slice(&date.to_le_bytes());
         central.extend_from_slice(&crc.to_le_bytes());
-        central.extend_from_slice(&size.to_le_bytes());
-        central.extend_from_slice(&size.to_le_bytes());
-        central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        central.extend_from_slice(&size32.to_le_bytes());
+        central.extend_from_slice(&size32.to_le_bytes());
+        central.extend_from_slice(&name_len.to_le_bytes());
         central.extend_from_slice(&0u16.to_le_bytes()); // extra
         central.extend_from_slice(&0u16.to_le_bytes()); // comment
         central.extend_from_slice(&0u16.to_le_bytes()); // disk
         central.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
         central.extend_from_slice(&0u32.to_le_bytes()); // external attrs
-        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(&local_offset.to_le_bytes());
         central.extend_from_slice(name_bytes);
-        offset = offset
-            .saturating_add(local.len() as u32)
-            .saturating_add(size);
+        offset = local_offset as u64 + 30 + name_bytes.len() as u64 + size;
         count = count.saturating_add(1);
     }
-    let central_offset = offset;
+    let central_offset = u32::try_from(offset)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "ZIP 超过 4 GiB"))?;
     out.write_all(&central)?;
     let mut eocd = Vec::new();
     eocd.extend_from_slice(&0x06054b50u32.to_le_bytes());

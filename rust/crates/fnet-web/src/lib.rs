@@ -13,9 +13,9 @@ pub mod mcp;
 pub mod pcapoip;
 pub mod services;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -209,6 +209,33 @@ fn json_reply(value: Value) -> Response {
 
 fn error_response(status: StatusCode, message: &str) -> Response {
     json_response_with(status, &json!({"ok": false, "error": message}))
+}
+
+fn json_bytes_reply(bytes: Vec<u8>) -> Response {
+    (
+        StatusCode::OK,
+        [
+            (CONTENT_TYPE, "application/json; charset=utf-8".to_string()),
+            (CACHE_CONTROL, "no-store".to_string()),
+            (HeaderName::from_static("x-content-type-options"), "nosniff".to_string()),
+            (HeaderName::from_static("referrer-policy"), "no-referrer".to_string()),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+async fn run_blocking<F>(task: F) -> Response
+where
+    F: FnOnce() -> Response + Send + 'static,
+{
+    match tokio::task::spawn_blocking(task).await {
+        Ok(response) => response,
+        Err(err) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("服务器内部错误，详情见日志: {err}"),
+        ),
+    }
 }
 
 fn require_token(
@@ -627,15 +654,28 @@ fn global_log(level: &str, text: &str) {
 }
 
 fn global_log_tail(limit: usize) -> Vec<Value> {
+    if limit == 0 {
+        return Vec::new();
+    }
     let path = paths::log_dir().join("fnet.log");
-    let Ok(text) = fs::read_to_string(&path) else {
+    let Ok(file) = fs::File::open(&path) else {
         return Vec::new();
     };
-    let lines: Vec<&str> = text.lines().collect();
-    let total = lines.len();
-    let start = total.saturating_sub(limit);
-    let mut records = Vec::new();
-    for (offset, line) in lines[start..].iter().enumerate() {
+    let mut tail: VecDeque<String> = VecDeque::with_capacity(limit.min(4096));
+    let mut total = 0usize;
+    for line in BufReader::new(file).lines() {
+        let Ok(line) = line else {
+            continue;
+        };
+        total += 1;
+        if tail.len() == limit {
+            tail.pop_front();
+        }
+        tail.push_back(line);
+    }
+    let start = total - tail.len();
+    let mut records = Vec::with_capacity(tail.len());
+    for (offset, line) in tail.iter().enumerate() {
         let mut parts = line.splitn(3, ' ');
         let time = parts.next().unwrap_or("").to_string();
         let tag = parts.next().unwrap_or("[*]").to_string();
@@ -1665,12 +1705,10 @@ fn smb_hints_for_job(
     stream: &str,
     cracked: &[Value],
 ) -> Value {
-    let mut findings: Vec<Value> = Vec::new();
-    if let Some(found) = jobs.findings_for(job_id, "", "", "", 1_000_000) {
-        if let Some(items) = found.get("findings").and_then(Value::as_array) {
-            findings = items.clone();
-        }
-    }
+    let findings: Vec<Value> = jobs
+        .findings_snapshot(job_id)
+        .map(|items| items.iter().map(findings::to_json).collect())
+        .unwrap_or_default();
     let saved_keys = jobs
         .output_dir_for(job_id)
         .map(|dir| smb3::read_keys_file(&dir.join(smb3::KEYS_FILE_NAME)))
@@ -1884,7 +1922,7 @@ async fn jobs_list(
     if let Some(resp) = require_token(&state, &headers, &query) {
         return resp;
     }
-    json_reply(json!({"ok": true, "jobs": state.jobs.list_dicts()}))
+    run_blocking(move || json_reply(json!({"ok": true, "jobs": state.jobs.list_dicts()}))).await
 }
 
 async fn history_list(
@@ -1895,7 +1933,7 @@ async fn history_list(
     if let Some(resp) = require_token(&state, &headers, &query) {
         return resp;
     }
-    json_reply(json!({"ok": true, "jobs": state.jobs.history(100)}))
+    run_blocking(move || json_reply(json!({"ok": true, "jobs": state.jobs.history(100)}))).await
 }
 
 async fn history_detail_route(
@@ -1910,41 +1948,56 @@ async fn history_detail_route(
     if !is_hex_id(&job_id) {
         return error_response(StatusCode::NOT_FOUND, "未找到");
     }
-    let Some(detail) = state.jobs.history_detail(&job_id) else {
-        return error_response(StatusCode::NOT_FOUND, "任务历史不存在");
-    };
-    let mut payload = Map::new();
-    payload.insert("ok".into(), Value::Bool(true));
-    if let Value::Object(map) = detail {
-        for (key, value) in map {
-            payload.insert(key, value);
+    run_blocking(move || {
+        let Some(detail) = state.jobs.history_detail(&job_id) else {
+            return error_response(StatusCode::NOT_FOUND, "任务历史不存在");
+        };
+        let mut payload = Map::new();
+        payload.insert("ok".into(), Value::Bool(true));
+        if let Value::Object(map) = detail {
+            for (key, value) in map {
+                payload.insert(key, value);
+            }
         }
-    }
-    json_reply(Value::Object(payload))
+        json_reply(Value::Object(payload))
+    })
+    .await
 }
 
 fn job_payload(state: &AppState, job_id: &str, cursor: u64) -> Response {
     let Some(job) = state.jobs.get(job_id) else {
         return error_response(StatusCode::NOT_FOUND, "任务不存在");
     };
-    let guard = job.lock();
-    let records = guard.log.records_since(cursor, None);
-    let status = guard.status.clone();
-    let job_dict = guard.as_dict();
-    let last_seq = guard.log.last_seq();
-    drop(guard);
+    let (status, job_dict, last_seq, logs_bytes) = {
+        let guard = job.lock();
+        let logs_bytes = guard.log.with_records_since(cursor, None, |records| {
+            serde_json::to_vec(records).unwrap_or_else(|_| b"[]".to_vec())
+        });
+        (
+            guard.status.clone(),
+            guard.as_dict(),
+            guard.log.last_seq(),
+            logs_bytes,
+        )
+    };
     let artifacts = if matches!(status.as_str(), "done" | "error" | "cancelled") {
         state.jobs.artifacts_json(&job)
     } else {
         Vec::new()
     };
-    json_reply(json!({
-        "ok": true,
-        "job": job_dict,
-        "logs": records.iter().map(|record| record.as_dict()).collect::<Vec<_>>(),
-        "cursor": last_seq,
-        "artifacts": artifacts,
-    }))
+    let job_text = serde_json::to_string(&job_dict).unwrap_or_else(|_| "{}".to_string());
+    let artifacts_text = serde_json::to_string(&artifacts).unwrap_or_else(|_| "[]".to_string());
+    let mut body = Vec::with_capacity(logs_bytes.len() + job_text.len() + artifacts_text.len() + 64);
+    body.extend_from_slice(b"{\"ok\":true,\"job\":");
+    body.extend_from_slice(job_text.as_bytes());
+    body.extend_from_slice(b",\"logs\":");
+    body.extend_from_slice(&logs_bytes);
+    body.extend_from_slice(b",\"cursor\":");
+    body.extend_from_slice(last_seq.to_string().as_bytes());
+    body.extend_from_slice(b",\"artifacts\":");
+    body.extend_from_slice(artifacts_text.as_bytes());
+    body.push(b'}');
+    json_bytes_reply(body)
 }
 
 async fn job_detail(
@@ -1963,7 +2016,7 @@ async fn job_detail(
         .get("cursor")
         .and_then(|value| value.trim().parse::<u64>().ok())
         .unwrap_or(0);
-    job_payload(&state, &job_id, cursor)
+    run_blocking(move || job_payload(&state, &job_id, cursor)).await
 }
 
 async fn log_endpoint(
@@ -1974,18 +2027,18 @@ async fn log_endpoint(
     if let Some(resp) = require_token(&state, &headers, &query) {
         return resp;
     }
-    if let Some(job_id) = query.get("job").filter(|value| !value.is_empty()) {
+    if let Some(job_id) = query.get("job").filter(|value| !value.is_empty()).cloned() {
         let cursor = query
             .get("cursor")
             .and_then(|value| value.trim().parse::<u64>().ok())
             .unwrap_or(0);
-        return job_payload(&state, job_id, cursor);
+        return run_blocking(move || job_payload(&state, &job_id, cursor)).await;
     }
     let limit = query
         .get("limit")
         .and_then(|value| value.trim().parse::<usize>().ok())
         .unwrap_or(300);
-    json_reply(json!({"ok": true, "logs": global_log_tail(limit)}))
+    run_blocking(move || json_reply(json!({"ok": true, "logs": global_log_tail(limit)}))).await
 }
 
 // ---------------------------------------------------------------------------
@@ -2012,6 +2065,65 @@ fn file_download_response(bytes: Vec<u8>, filename: &str, content_type: &str, in
         .into_response()
 }
 
+/// Stream a file to the client in 64 KiB chunks so large downloads never
+/// buffer the whole file in memory.
+fn stream_file_response(path: PathBuf, filename: &str, content_type: &str, inline: bool) -> Response {
+    let length = match fs::metadata(&path) {
+        Ok(meta) if meta.is_file() => meta.len(),
+        _ => return error_response(StatusCode::NOT_FOUND, "文件不存在"),
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(8);
+    tokio::task::spawn_blocking(move || {
+        let mut file = match fs::File::open(&path) {
+            Ok(file) => file,
+            Err(err) => {
+                let _ = tx.blocking_send(Err(err));
+                return;
+            }
+        };
+        let mut buffer = vec![0u8; 64 * 1024];
+        loop {
+            match file.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(count) => {
+                    let chunk = axum::body::Bytes::copy_from_slice(&buffer[..count]);
+                    if tx.blocking_send(Ok(chunk)).is_err() {
+                        break;
+                    }
+                }
+                Err(err) => {
+                    let _ = tx.blocking_send(Err(err));
+                    break;
+                }
+            }
+        }
+    });
+    let stream = futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx));
+    let disposition = if inline { "inline" } else { "attachment" };
+    let encoded = percent_encode(filename);
+    let mut response = Response::new(Body::from_stream(stream));
+    *response.status_mut() = StatusCode::OK;
+    let headers = response.headers_mut();
+    headers.insert(CONTENT_TYPE, content_type.parse().unwrap());
+    headers.insert(
+        CONTENT_DISPOSITION,
+        format!("{disposition}; filename*=UTF-8''{encoded}")
+            .parse()
+            .unwrap(),
+    );
+    headers.insert(CONTENT_LENGTH, length.to_string().parse().unwrap());
+    headers.insert(CACHE_CONTROL, "no-store".parse().unwrap());
+    headers.insert(
+        HeaderName::from_static("x-content-type-options"),
+        "nosniff".parse().unwrap(),
+    );
+    headers.insert(
+        HeaderName::from_static("referrer-policy"),
+        "no-referrer".parse().unwrap(),
+    );
+    response
+}
+
 async fn download(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2022,42 +2134,55 @@ async fn download(
     }
     let job_id = query.get("job").cloned().unwrap_or_default();
     let relative = query.get("path").cloned().unwrap_or_default();
-    let job = match state.jobs.get(&job_id) {
-        Some(job) => job,
-        None => match state.jobs.load_from_history(&job_id) {
+    let task = tokio::task::spawn_blocking(move || -> Result<(PathBuf, String), Response> {
+        let job = match state.jobs.get(&job_id) {
             Some(job) => job,
-            None => return error_response(StatusCode::NOT_FOUND, "任务不存在"),
-        },
-    };
-    let target = if relative.is_empty() {
-        match state.jobs.zip_artifacts(&job) {
-            Ok(path) => path,
-            Err(err) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, &err),
-        }
-    } else {
-        let output = job.lock().output_dir.clone();
-        let base = match output.canonicalize() {
-            Ok(base) => base,
-            Err(_) => return error_response(StatusCode::NOT_FOUND, "任务不存在"),
+            None => match state.jobs.load_from_history(&job_id) {
+                Some(job) => job,
+                None => return Err(error_response(StatusCode::NOT_FOUND, "任务不存在")),
+            },
         };
-        let candidate = match base.join(&relative).canonicalize() {
-            Ok(path) => path,
-            Err(_) => return error_response(StatusCode::NOT_FOUND, "文件不存在"),
+        let target = if relative.is_empty() {
+            match state.jobs.zip_artifacts(&job) {
+                Ok(path) => path,
+                Err(err) => {
+                    return Err(error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        &err,
+                    ))
+                }
+            }
+        } else {
+            let output = job.lock().output_dir.clone();
+            let base = match output.canonicalize() {
+                Ok(base) => base,
+                Err(_) => return Err(error_response(StatusCode::NOT_FOUND, "任务不存在")),
+            };
+            let candidate = match base.join(&relative).canonicalize() {
+                Ok(path) => path,
+                Err(_) => return Err(error_response(StatusCode::NOT_FOUND, "文件不存在")),
+            };
+            if !candidate.starts_with(&base) || !candidate.is_file() {
+                return Err(error_response(StatusCode::NOT_FOUND, "文件不存在"));
+            }
+            candidate
         };
-        if !candidate.starts_with(&base) || !candidate.is_file() {
-            return error_response(StatusCode::NOT_FOUND, "文件不存在");
+        let name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "download".into());
+        Ok((target, name))
+    })
+    .await;
+    match task {
+        Ok(Ok((path, name))) => {
+            stream_file_response(path, &name, "application/octet-stream", false)
         }
-        candidate
-    };
-    match fs::read(&target) {
-        Ok(bytes) => {
-            let name = target
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| "download".into());
-            file_download_response(bytes, &name, "application/octet-stream", false)
-        }
-        Err(_) => error_response(StatusCode::NOT_FOUND, "文件不存在"),
+        Ok(Err(response)) => response,
+        Err(err) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("服务器内部错误，详情见日志: {err}"),
+        ),
     }
 }
 
@@ -2085,40 +2210,38 @@ async fn findings_endpoint(
         .map(|value| value.trim().to_lowercase())
         .unwrap_or_else(|| "json".into());
     if format == "csv" {
-        let Some(result) = state.jobs.export_findings(&job_id, "csv") else {
-            return error_response(StatusCode::NOT_FOUND, "任务不存在");
-        };
-        let content = result["content"].as_str().unwrap_or("").to_string();
-        let filename = result["filename"].as_str().unwrap_or("findings.csv");
-        return file_download_response(
-            content.into_bytes(),
-            filename,
-            "text/csv; charset=utf-8",
-            false,
-        );
+        return run_blocking(move || {
+            let Some((filename, content, _count)) = state.jobs.findings_csv(&job_id) else {
+                return error_response(StatusCode::NOT_FOUND, "任务不存在");
+            };
+            file_download_response(
+                content.into_bytes(),
+                &filename,
+                "text/csv; charset=utf-8",
+                false,
+            )
+        })
+        .await;
     }
     let limit = safe_limit(query.get("limit"), 5000, 50_000);
-    let Some(found) = state.jobs.findings_for(
-        &job_id,
-        query.get("q").map(String::as_str).unwrap_or(""),
-        query.get("kind").map(String::as_str).unwrap_or(""),
-        query.get("level").map(String::as_str).unwrap_or(""),
-        limit,
-    ) else {
-        return error_response(StatusCode::NOT_FOUND, "任务不存在");
-    };
-    let mut payload = Map::new();
-    payload.insert("ok".into(), Value::Bool(true));
-    payload.insert("job".into(), Value::String(job_id.clone()));
-    if let Value::Object(mut map) = found {
-        if let Some(Value::Array(items)) = map.get_mut("findings") {
-            webapi::merge_annotations(&state.jobs, &job_id, items);
-        }
-        for (key, value) in map {
-            payload.insert(key, value);
-        }
-    }
-    json_reply(Value::Object(payload))
+    let q = query.get("q").cloned().unwrap_or_default();
+    let kind = query.get("kind").cloned().unwrap_or_default();
+    let level = query.get("level").cloned().unwrap_or_default();
+    run_blocking(move || {
+        let notes = webapi::load_annotations_shared(&state.jobs, &job_id);
+        let Some(bytes) = state.jobs.findings_json_bytes(
+            &job_id,
+            &q,
+            &kind,
+            &level,
+            limit,
+            notes.as_deref(),
+        ) else {
+            return error_response(StatusCode::NOT_FOUND, "任务不存在");
+        };
+        json_bytes_reply(bytes)
+    })
+    .await
 }
 
 async fn report_endpoint(
@@ -2132,40 +2255,39 @@ async fn report_endpoint(
     let job_id = query.get("job").cloned().unwrap_or_default();
     let format = query
         .get("format")
-        .map(String::as_str)
-        .unwrap_or("html");
+        .cloned()
+        .unwrap_or_else(|| "html".to_string());
     let sections = query
         .get("sections")
-        .map(String::as_str)
+        .cloned()
         .filter(|text| !text.is_empty());
-    let Some(result) = webapi::export_report(&state.jobs, &job_id, format, sections) else {
-        return error_response(StatusCode::NOT_FOUND, "任务不存在");
-    };
-    let content = result["content"].as_str().unwrap_or("").to_string();
-    let filename = result["filename"].as_str().unwrap_or("report.html").to_string();
-    let content_type = result["content_type"]
-        .as_str()
-        .unwrap_or("text/html; charset=utf-8")
-        .to_string();
     let inline = query
         .get("inline")
         .map(|value| matches!(value.to_lowercase().as_str(), "1" | "true" | "yes"))
         .unwrap_or(false);
-    let mut response = file_download_response(
-        content.into_bytes(),
-        &filename,
-        &content_type,
-        inline,
-    );
-    if content_type.starts_with("text/html") {
-        response.headers_mut().insert(
-            "content-security-policy",
-            "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
-                .parse()
-                .unwrap(),
+    run_blocking(move || {
+        let Some(rendered) =
+            webapi::render_report(&state.jobs, &job_id, &format, sections.as_deref())
+        else {
+            return error_response(StatusCode::NOT_FOUND, "任务不存在");
+        };
+        let mut response = file_download_response(
+            rendered.content.as_bytes().to_vec(),
+            &rendered.filename,
+            &rendered.content_type,
+            inline,
         );
-    }
-    response
+        if rendered.content_type.starts_with("text/html") {
+            response.headers_mut().insert(
+                "content-security-policy",
+                "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+                    .parse()
+                    .unwrap(),
+            );
+        }
+        response
+    })
+    .await
 }
 
 async fn packet_endpoint(
@@ -2180,9 +2302,6 @@ async fn packet_endpoint(
     let Some(frame) = services::clamp_frame_str(query.get("frame").map(String::as_str).unwrap_or("")) else {
         return error_response(StatusCode::BAD_REQUEST, "帧号无效");
     };
-    let Some(pcap) = state.jobs.pcap_for(&job_id).filter(|path| !path.is_empty()) else {
-        return error_response(StatusCode::NOT_FOUND, "任务不存在或流量包已被删除");
-    };
     let context = services::clamp_context_str(
         query.get("context").map(String::as_str).unwrap_or(""),
         2,
@@ -2192,63 +2311,69 @@ async fn packet_endpoint(
         .get("format")
         .map(|value| value.trim().to_lowercase())
         .unwrap_or_else(|| "json".into());
-    if format == "pcap" {
-        let Some(output) = state.jobs.output_dir_for(&job_id) else {
-            return error_response(StatusCode::NOT_FOUND, "任务输出目录不存在");
+    run_blocking(move || {
+        let Some(pcap) = state.jobs.pcap_for(&job_id).filter(|path| !path.is_empty()) else {
+            return error_response(StatusCode::NOT_FOUND, "任务不存在或流量包已被删除");
         };
-        let name = format!("frame-{frame}-ctx{context}.pcapng");
-        let target = output.join("frames").join(&name);
-        let result = services::extract_frames(
+        if format == "pcap" {
+            let Some(output) = state.jobs.output_dir_for(&job_id) else {
+                return error_response(StatusCode::NOT_FOUND, "任务输出目录不存在");
+            };
+            let name = format!("frame-{frame}-ctx{context}.pcapng");
+            let target = output.join("frames").join(&name);
+            let result = services::extract_frames(
+                &pcap,
+                Some(&json!(frame)),
+                &state.toolbox,
+                &target,
+                Some(&json!(context)),
+            );
+            if result.get("ok").and_then(Value::as_bool) != Some(true) {
+                let message = result
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("片段导出失败");
+                return error_response(StatusCode::BAD_REQUEST, message);
+            }
+            let path = result
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            return match fs::read(&path) {
+                Ok(bytes) => file_download_response(
+                    bytes,
+                    &name,
+                    "application/vnd.tcpdump.pcap",
+                    false,
+                ),
+                Err(_) => error_response(StatusCode::NOT_FOUND, "片段导出失败"),
+            };
+        }
+        let detail = services::frame_detail(
             &pcap,
             Some(&json!(frame)),
             &state.toolbox,
-            &target,
             Some(&json!(context)),
         );
-        if result.get("ok").and_then(Value::as_bool) != Some(true) {
-            let message = result
+        if detail.get("ok").and_then(Value::as_bool) != Some(true) {
+            let message = detail
                 .get("text")
                 .and_then(Value::as_str)
-                .unwrap_or("片段导出失败");
-            return error_response(StatusCode::BAD_REQUEST, message);
+                .unwrap_or("无法读取数据包");
+            return error_response(StatusCode::NOT_FOUND, message);
         }
-        let path = result
-            .get("path")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        return match fs::read(&path) {
-            Ok(bytes) => file_download_response(
-                bytes,
-                &name,
-                "application/vnd.tcpdump.pcap",
-                false,
-            ),
-            Err(_) => error_response(StatusCode::NOT_FOUND, "片段导出失败"),
-        };
-    }
-    let detail = services::frame_detail(
-        &pcap,
-        Some(&json!(frame)),
-        &state.toolbox,
-        Some(&json!(context)),
-    );
-    if detail.get("ok").and_then(Value::as_bool) != Some(true) {
-        let message = detail
-            .get("text")
-            .and_then(Value::as_str)
-            .unwrap_or("无法读取数据包");
-        return error_response(StatusCode::NOT_FOUND, message);
-    }
-    let mut payload = Map::new();
-    payload.insert("ok".into(), Value::Bool(true));
-    payload.insert("job".into(), Value::String(job_id));
-    if let Value::Object(map) = detail {
-        for (key, value) in map {
-            payload.insert(key, value);
+        let mut payload = Map::new();
+        payload.insert("ok".into(), Value::Bool(true));
+        payload.insert("job".into(), Value::String(job_id));
+        if let Value::Object(map) = detail {
+            for (key, value) in map {
+                payload.insert(key, value);
+            }
         }
-    }
-    json_reply(Value::Object(payload))
+        json_reply(Value::Object(payload))
+    })
+    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -2268,17 +2393,20 @@ async fn compare_endpoint(
     if base.is_empty() || target.is_empty() {
         return error_response(StatusCode::BAD_REQUEST, "需要 base 和 target 任务 ID");
     }
-    let Some(result) = state.jobs.compare(&base, &target, MAX_FINDINGS) else {
-        return error_response(StatusCode::NOT_FOUND, "任务不存在");
-    };
-    let mut payload = Map::new();
-    payload.insert("ok".into(), Value::Bool(true));
-    if let Value::Object(map) = result {
-        for (key, value) in map {
-            payload.insert(key, value);
+    run_blocking(move || {
+        let Some(result) = state.jobs.compare(&base, &target, MAX_FINDINGS) else {
+            return error_response(StatusCode::NOT_FOUND, "任务不存在");
+        };
+        let mut payload = Map::new();
+        payload.insert("ok".into(), Value::Bool(true));
+        if let Value::Object(map) = result {
+            for (key, value) in map {
+                payload.insert(key, value);
+            }
         }
-    }
-    json_reply(Value::Object(payload))
+        json_reply(Value::Object(payload))
+    })
+    .await
 }
 
 async fn batch_get(
@@ -2309,32 +2437,37 @@ async fn batch_report(
     let format = query.get("format").cloned().unwrap_or_else(|| "md".into());
     let sections = query
         .get("sections")
-        .map(String::as_str)
+        .cloned()
         .filter(|text| !text.is_empty());
-    let Some(result) = webapi::merged_report(&state.jobs, &ids, &format, sections) else {
-        return error_response(StatusCode::NOT_FOUND, "没有可用于合并报告的任务");
-    };
-    let content = result["content"].as_str().unwrap_or("").to_string();
-    let filename = result["filename"].as_str().unwrap_or("report.md").to_string();
-    let content_type = result["content_type"]
-        .as_str()
-        .unwrap_or("text/markdown; charset=utf-8")
-        .to_string();
-    let mut response = file_download_response(
-        content.into_bytes(),
-        &filename,
-        &content_type,
-        false,
-    );
-    if content_type.starts_with("text/html") {
-        response.headers_mut().insert(
-            "content-security-policy",
-            "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
-                .parse()
-                .unwrap(),
+    run_blocking(move || {
+        let Some(result) =
+            webapi::merged_report(&state.jobs, &ids, &format, sections.as_deref())
+        else {
+            return error_response(StatusCode::NOT_FOUND, "没有可用于合并报告的任务");
+        };
+        let content = result["content"].as_str().unwrap_or("").to_string();
+        let filename = result["filename"].as_str().unwrap_or("report.md").to_string();
+        let content_type = result["content_type"]
+            .as_str()
+            .unwrap_or("text/markdown; charset=utf-8")
+            .to_string();
+        let mut response = file_download_response(
+            content.into_bytes(),
+            &filename,
+            &content_type,
+            false,
         );
-    }
-    response
+        if content_type.starts_with("text/html") {
+            response.headers_mut().insert(
+                "content-security-policy",
+                "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+                    .parse()
+                    .unwrap(),
+            );
+        }
+        response
+    })
+    .await
 }
 
 async fn topology_endpoint(
@@ -2346,24 +2479,27 @@ async fn topology_endpoint(
         return resp;
     }
     let job_id = query.get("job").cloned().unwrap_or_default();
-    let Some(pcap) = state.jobs.pcap_for(&job_id).filter(|path| !path.is_empty()) else {
-        return error_response(StatusCode::NOT_FOUND, "任务不存在或流量包已被删除");
-    };
-    let result = services::network_topology(&pcap, &state.toolbox);
-    if result.get("ok").and_then(Value::as_bool) != Some(true) {
-        let message = result
-            .get("text")
-            .and_then(Value::as_str)
-            .unwrap_or("拓扑统计失败");
-        return error_response(StatusCode::BAD_REQUEST, message);
-    }
-    json_reply(json!({
-        "ok": true,
-        "job": job_id,
-        "nodes": result.get("nodes").cloned().unwrap_or_else(|| json!([])),
-        "links": result.get("links").cloned().unwrap_or_else(|| json!([])),
-        "text": result.get("text").and_then(Value::as_str).unwrap_or(""),
-    }))
+    run_blocking(move || {
+        let Some(pcap) = state.jobs.pcap_for(&job_id).filter(|path| !path.is_empty()) else {
+            return error_response(StatusCode::NOT_FOUND, "任务不存在或流量包已被删除");
+        };
+        let result = services::network_topology(&pcap, &state.toolbox);
+        if result.get("ok").and_then(Value::as_bool) != Some(true) {
+            let message = result
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("拓扑统计失败");
+            return error_response(StatusCode::BAD_REQUEST, message);
+        }
+        json_reply(json!({
+            "ok": true,
+            "job": job_id,
+            "nodes": result.get("nodes").cloned().unwrap_or_else(|| json!([])),
+            "links": result.get("links").cloned().unwrap_or_else(|| json!([])),
+            "text": result.get("text").and_then(Value::as_str).unwrap_or(""),
+        }))
+    })
+    .await
 }
 
 async fn annotations_info(
@@ -2375,10 +2511,13 @@ async fn annotations_info(
         return resp;
     }
     let job_id = query.get("job").cloned().unwrap_or_default();
-    let Some(notes) = webapi::load_annotations(&state.jobs, &job_id) else {
-        return error_response(StatusCode::NOT_FOUND, "任务不存在");
-    };
-    json_reply(json!({"ok": true, "job": job_id, "annotations": Value::Object(notes)}))
+    run_blocking(move || {
+        let Some(notes) = webapi::load_annotations(&state.jobs, &job_id) else {
+            return error_response(StatusCode::NOT_FOUND, "任务不存在");
+        };
+        json_reply(json!({"ok": true, "job": job_id, "annotations": Value::Object(notes)}))
+    })
+    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -2393,31 +2532,34 @@ async fn rules_info(
     if let Some(resp) = require_token(&state, &headers, &query) {
         return resp;
     }
-    let config = state.config.lock().clone();
-    let path = config.get("rules_file", "paths", "");
-    let path = path.trim().to_string();
-    let mut info = Map::new();
-    info.insert("file".into(), Value::String(path.clone()));
-    info.insert("count".into(), json!(0));
-    info.insert("names".into(), json!([]));
-    info.insert("error".into(), Value::String(String::new()));
-    if !path.is_empty() {
-        match webapi::load_rules(&path) {
-            Ok(rules) => {
-                info.insert("count".into(), json!(rules.len()));
-                info.insert("names".into(), json!(webapi::rule_names(&rules, 100)));
-            }
-            Err(err) => {
-                info.insert("error".into(), Value::String(err));
+    run_blocking(move || {
+        let config = state.config.lock().clone();
+        let path = config.get("rules_file", "paths", "");
+        let path = path.trim().to_string();
+        let mut info = Map::new();
+        info.insert("file".into(), Value::String(path.clone()));
+        info.insert("count".into(), json!(0));
+        info.insert("names".into(), json!([]));
+        info.insert("error".into(), Value::String(String::new()));
+        if !path.is_empty() {
+            match webapi::load_rules(&path) {
+                Ok(rules) => {
+                    info.insert("count".into(), json!(rules.len()));
+                    info.insert("names".into(), json!(webapi::rule_names(&rules, 100)));
+                }
+                Err(err) => {
+                    info.insert("error".into(), Value::String(err));
+                }
             }
         }
-    }
-    let mut payload = Map::new();
-    payload.insert("ok".into(), Value::Bool(true));
-    for (key, value) in info {
-        payload.insert(key, value);
-    }
-    json_reply(Value::Object(payload))
+        let mut payload = Map::new();
+        payload.insert("ok".into(), Value::Bool(true));
+        for (key, value) in info {
+            payload.insert(key, value);
+        }
+        json_reply(Value::Object(payload))
+    })
+    .await
 }
 
 async fn capture_interfaces(
@@ -2428,7 +2570,7 @@ async fn capture_interfaces(
     if let Some(resp) = require_token(&state, &headers, &query) {
         return resp;
     }
-    json_reply(json!({"ok": true, "interfaces": state.live.interfaces()}))
+    run_blocking(move || json_reply(json!({"ok": true, "interfaces": state.live.interfaces()}))).await
 }
 
 async fn capture_status(
@@ -2439,7 +2581,7 @@ async fn capture_status(
     if let Some(resp) = require_token(&state, &headers, &query) {
         return resp;
     }
-    json_reply(json!({"ok": true, "capture": state.live.status()}))
+    run_blocking(move || json_reply(json!({"ok": true, "capture": state.live.status()}))).await
 }
 
 async fn crack_status(
@@ -2497,22 +2639,25 @@ async fn smb_hints(
     if job_id.is_empty() {
         return error_response(StatusCode::BAD_REQUEST, "缺少任务 ID");
     }
-    if state.jobs.findings_for(&job_id, "", "", "", 1).is_none() {
-        return error_response(StatusCode::NOT_FOUND, "任务不存在");
-    }
-    let mut cracked = state.crack.passwords_for(&job_id);
-    cracked.extend(state.ntlmcrack.passwords_for(&job_id));
-    let hints = smb_hints_for_job(&state.jobs, &job_id, &stream, &cracked);
-    json_reply(json!({
-        "ok": true,
-        "job": job_id,
-        "stream": stream,
-        "cracked": cracked,
-        "hints": hints.get("hints").cloned().unwrap_or_else(|| json!({})),
-        "sources": hints.get("sources").cloned().unwrap_or_else(|| json!({})),
-        "accounts": hints.get("accounts").cloned().unwrap_or_else(|| json!([])),
-        "notes": hints.get("notes").cloned().unwrap_or_else(|| json!([])),
-    }))
+    run_blocking(move || {
+        if state.jobs.findings_for(&job_id, "", "", "", 1).is_none() {
+            return error_response(StatusCode::NOT_FOUND, "任务不存在");
+        }
+        let mut cracked = state.crack.passwords_for(&job_id);
+        cracked.extend(state.ntlmcrack.passwords_for(&job_id));
+        let hints = smb_hints_for_job(&state.jobs, &job_id, &stream, &cracked);
+        json_reply(json!({
+            "ok": true,
+            "job": job_id,
+            "stream": stream,
+            "cracked": cracked,
+            "hints": hints.get("hints").cloned().unwrap_or_else(|| json!({})),
+            "sources": hints.get("sources").cloned().unwrap_or_else(|| json!({})),
+            "accounts": hints.get("accounts").cloned().unwrap_or_else(|| json!([])),
+            "notes": hints.get("notes").cloned().unwrap_or_else(|| json!([])),
+        }))
+    })
+    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -2600,6 +2745,11 @@ async fn analyze(
         Ok(data) => data,
         Err(resp) => return resp,
     };
+    let state = state.clone();
+    run_blocking(move || analyze_blocking(&state, &data)).await
+}
+
+fn analyze_blocking(state: &AppState, data: &Map<String, Value>) -> Response {
     let pcap = value_text(data.get("pcap")).trim().to_string();
     let features_raw = if py_truthy(data.get("features")) {
         data.get("features")
@@ -2677,6 +2827,11 @@ async fn batch_submit(
         Ok(data) => data,
         Err(resp) => return resp,
     };
+    let state = state.clone();
+    run_blocking(move || batch_submit_blocking(&state, &data)).await
+}
+
+fn batch_submit_blocking(state: &AppState, data: &Map<String, Value>) -> Response {
     let pcaps = match data.get("pcaps") {
         Some(Value::Array(items)) if !items.is_empty() => items.clone(),
         _ => return error_response(StatusCode::BAD_REQUEST, "pcaps 必须是非空数组"),
@@ -2860,6 +3015,11 @@ async fn action(
         Ok(data) => data,
         Err(resp) => return resp,
     };
+    let state = state.clone();
+    run_blocking(move || action_blocking(&state, &data)).await
+}
+
+fn action_blocking(state: &AppState, data: &Map<String, Value>) -> Response {
     let action_name = value_text(data.get("action"));
     let pcap = value_text(data.get("pcap"));
     match action_name.as_str() {
@@ -3037,7 +3197,7 @@ async fn decode_endpoint(
     if text.chars().count() > 2_000_000 {
         return error_response(StatusCode::BAD_REQUEST, "文本过长");
     }
-    json_reply(services::decode_text(&text))
+    run_blocking(move || json_reply(services::decode_text(&text))).await
 }
 
 fn detect_payload_magic(data: &[u8]) -> (&'static str, &'static str) {
@@ -3273,6 +3433,11 @@ async fn payload_crack(
         Ok(data) => data,
         Err(resp) => return resp,
     };
+    let state = state.clone();
+    run_blocking(move || payload_crack_blocking(&state, &data)).await
+}
+
+fn payload_crack_blocking(state: &AppState, data: &Map<String, Value>) -> Response {
     let job_id = value_text(data.get("job"));
     let Some(job) = state.jobs.get(&job_id) else {
         return error_response(StatusCode::NOT_FOUND, "任务不存在");
@@ -3621,6 +3786,11 @@ async fn config_set(
         Ok(data) => data,
         Err(resp) => return resp,
     };
+    let state = state.clone();
+    run_blocking(move || config_set_blocking(&state, &data)).await
+}
+
+fn config_set_blocking(state: &AppState, data: &Map<String, Value>) -> Response {
     let section = {
         let raw = value_text(data.get("section"));
         if raw.trim().is_empty() {
@@ -3714,10 +3884,11 @@ async fn job_resume(
     if !is_hex_id(&job_id) {
         return error_response(StatusCode::NOT_FOUND, "未找到");
     }
-    match state.jobs.resume(&job_id) {
+    run_blocking(move || match state.jobs.resume(&job_id) {
         Some(job) => json_reply(json!({"ok": true, "job": job.lock().as_dict()})),
         None => error_response(StatusCode::BAD_REQUEST, "任务不可恢复"),
-    }
+    })
+    .await
 }
 
 async fn capture_start(
@@ -3733,6 +3904,11 @@ async fn capture_start(
         Ok(data) => data,
         Err(resp) => return resp,
     };
+    let state = state.clone();
+    run_blocking(move || capture_start_blocking(&state, &data)).await
+}
+
+fn capture_start_blocking(state: &AppState, data: &Map<String, Value>) -> Response {
     let interface = value_text(data.get("interface"));
     let filter = value_text(data.get("filter"));
     let name = value_text(data.get("name"));
@@ -3755,6 +3931,11 @@ async fn capture_stop(
         Ok(data) => data,
         Err(resp) => return resp,
     };
+    let state = state.clone();
+    run_blocking(move || capture_stop_blocking(&state, &data)).await
+}
+
+fn capture_stop_blocking(state: &AppState, data: &Map<String, Value>) -> Response {
     let capture = state.live.stop();
     let mut job_value = Value::Null;
     if truthy(data.get("analyze")) {
@@ -3804,6 +3985,11 @@ async fn rules_set(
         Ok(data) => data,
         Err(resp) => return resp,
     };
+    let state = state.clone();
+    run_blocking(move || rules_set_blocking(&state, &data)).await
+}
+
+fn rules_set_blocking(state: &AppState, data: &Map<String, Value>) -> Response {
     let path = data
         .get("file")
         .or_else(|| data.get("path"))
@@ -3853,6 +4039,11 @@ async fn replay_endpoint(
         Ok(data) => data,
         Err(resp) => return resp,
     };
+    let state = state.clone();
+    run_blocking(move || replay_blocking(&state, &data)).await
+}
+
+fn replay_blocking(state: &AppState, data: &Map<String, Value>) -> Response {
     let job_id = value_text(data.get("job"));
     if job_id.is_empty() {
         return error_response(StatusCode::BAD_REQUEST, "需要任务 ID");
@@ -3900,8 +4091,8 @@ async fn annotations_set(
     };
     let job_id = value_text(data.get("job"));
     let seq = match data.get("seq") {
-        Some(Value::Null) | None => data.get("id"),
-        Some(value) => Some(value),
+        Some(Value::Null) | None => data.get("id").cloned(),
+        Some(value) => Some(value.clone()),
     };
     let status = value_text(data.get("status"));
     let note = data
@@ -3909,11 +4100,12 @@ async fn annotations_set(
         .or_else(|| data.get("annotation"))
         .map(|value| value_text(Some(value)))
         .unwrap_or_default();
-    match webapi::set_annotation(&state.jobs, &job_id, seq, &status, &note) {
+    run_blocking(move || match webapi::set_annotation(&state.jobs, &job_id, seq.as_ref(), &status, &note) {
         Ok(Some(result)) => json_reply(result),
         Ok(None) => error_response(StatusCode::NOT_FOUND, "任务不存在"),
         Err(message) => error_response(StatusCode::BAD_REQUEST, &message),
-    }
+    })
+    .await
 }
 
 async fn crack_start(
@@ -3929,6 +4121,11 @@ async fn crack_start(
         Ok(data) => data,
         Err(resp) => return resp,
     };
+    let state = state.clone();
+    run_blocking(move || crack_start_blocking(&state, &data)).await
+}
+
+fn crack_start_blocking(state: &AppState, data: &Map<String, Value>) -> Response {
     let job_id = value_text(data.get("job"));
     if job_id.trim().is_empty() {
         return error_response(StatusCode::BAD_REQUEST, "缺少任务 ID");
@@ -3992,6 +4189,11 @@ async fn ntlmcrack_start(
         Ok(data) => data,
         Err(resp) => return resp,
     };
+    let state = state.clone();
+    run_blocking(move || ntlmcrack_start_blocking(&state, &data)).await
+}
+
+fn ntlmcrack_start_blocking(state: &AppState, data: &Map<String, Value>) -> Response {
     let job_id = value_text(data.get("job"));
     if job_id.trim().is_empty() {
         return error_response(StatusCode::BAD_REQUEST, "缺少任务 ID");
@@ -4184,11 +4386,12 @@ async fn history_delete(
     if !is_hex_id(&job_id) {
         return error_response(StatusCode::NOT_FOUND, "未找到");
     }
-    match state.jobs.delete_history(&job_id) {
+    run_blocking(move || match state.jobs.delete_history(&job_id) {
         Ok(true) => json_reply(json!({"ok": true, "text": "历史任务已删除"})),
         Ok(false) => json_reply(json!({"ok": false, "text": "任务不存在"})),
         Err(message) => error_response(StatusCode::BAD_REQUEST, &message),
-    }
+    })
+    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -4205,7 +4408,8 @@ enum MpState {
 }
 
 struct MultipartParser {
-    boundary: Vec<u8>,
+    marker: Vec<u8>,
+    delimiter: Vec<u8>,
     buf: Vec<u8>,
     state: MpState,
     filename: Option<String>,
@@ -4213,13 +4417,18 @@ struct MultipartParser {
     upload_dir: PathBuf,
     limit: u64,
     total: u64,
-    file: Option<fs::File>,
+    file: Option<BufWriter<fs::File>>,
 }
 
 impl MultipartParser {
     fn new(boundary: Vec<u8>, upload_dir: PathBuf, limit: u64) -> Self {
+        let mut marker = b"\r\n--".to_vec();
+        marker.extend_from_slice(&boundary);
+        let mut delimiter = b"--".to_vec();
+        delimiter.extend_from_slice(&boundary);
         MultipartParser {
-            boundary,
+            marker,
+            delimiter,
             buf: Vec::new(),
             state: MpState::Preamble,
             filename: None,
@@ -4229,25 +4438,6 @@ impl MultipartParser {
             total: 0,
             file: None,
         }
-    }
-
-    fn marker(&self) -> Vec<u8> {
-        let mut marker = b"\r\n--".to_vec();
-        marker.extend_from_slice(&self.boundary);
-        marker
-    }
-
-    fn delimiter(&self) -> Vec<u8> {
-        let mut delimiter = b"--".to_vec();
-        delimiter.extend_from_slice(&self.boundary);
-        delimiter
-    }
-
-    fn write_bytes(&mut self, data: &[u8]) -> Result<(), String> {
-        if let Some(file) = self.file.as_mut() {
-            file.write_all(data).map_err(|err| err.to_string())?;
-        }
-        Ok(())
     }
 
     fn feed(&mut self, chunk: &[u8]) -> Result<(), String> {
@@ -4262,12 +4452,11 @@ impl MultipartParser {
         loop {
             match self.state {
                 MpState::Preamble => {
-                    let delimiter = self.delimiter();
-                    if let Some(pos) = find_bytes(&self.buf, &delimiter) {
-                        self.buf.drain(..pos + delimiter.len());
+                    if let Some(pos) = find_bytes(&self.buf, &self.delimiter) {
+                        self.buf.drain(..pos + self.delimiter.len());
                         self.state = MpState::AfterBoundary;
                     } else {
-                        let keep = delimiter.len().saturating_sub(1);
+                        let keep = self.delimiter.len().saturating_sub(1);
                         if self.buf.len() > keep {
                             let cut = self.buf.len() - keep;
                             self.buf.drain(..cut);
@@ -4319,7 +4508,7 @@ impl MultipartParser {
                                 .join(format!("upload-{}.part", random_hex(8)));
                             match fs::File::create(&temp) {
                                 Ok(file) => {
-                                    self.file = Some(file);
+                                    self.file = Some(BufWriter::with_capacity(64 * 1024, file));
                                     self.temp = Some(temp);
                                     self.state = MpState::Body;
                                 }
@@ -4333,25 +4522,25 @@ impl MultipartParser {
                     }
                 }
                 MpState::Body | MpState::Drain => {
-                    let marker = self.marker();
-                    if let Some(pos) = find_bytes(&self.buf, &marker) {
+                    if let Some(pos) = find_bytes(&self.buf, &self.marker) {
                         if matches!(self.state, MpState::Body) {
-                            let data = self.buf[..pos].to_vec();
-                            self.write_bytes(&data)?;
+                            if let Some(file) = self.file.as_mut() {
+                                file.write_all(&self.buf[..pos])
+                                    .map_err(|err| err.to_string())?;
+                            }
                         }
-                        self.buf.drain(..pos + marker.len());
-                        if matches!(self.state, MpState::Body) {
-                            self.state = MpState::AfterBoundary;
-                        } else {
-                            self.state = MpState::AfterBoundary;
-                        }
+                        let marker_len = self.marker.len();
+                        self.buf.drain(..pos + marker_len);
+                        self.state = MpState::AfterBoundary;
                     } else {
-                        let keep = marker.len().saturating_sub(1);
+                        let keep = self.marker.len().saturating_sub(1);
                         if self.buf.len() > keep {
                             let cut = self.buf.len() - keep;
                             if matches!(self.state, MpState::Body) {
-                                let data = self.buf[..cut].to_vec();
-                                self.write_bytes(&data)?;
+                                if let Some(file) = self.file.as_mut() {
+                                    file.write_all(&self.buf[..cut])
+                                        .map_err(|err| err.to_string())?;
+                                }
                             }
                             self.buf.drain(..cut);
                         }
@@ -4364,7 +4553,9 @@ impl MultipartParser {
     }
 
     fn finish(&mut self) -> Result<(String, PathBuf), String> {
-        self.file.take();
+        if let Some(mut file) = self.file.take() {
+            file.flush().map_err(|err| err.to_string())?;
+        }
         match &self.temp {
             Some(temp) if temp.is_file() => Ok((
                 self.filename
@@ -4695,28 +4886,38 @@ async fn finish_upload(
     temp: PathBuf,
     kind: &str,
 ) -> Response {
-    let size = fs::metadata(&temp).map(|meta| meta.len()).unwrap_or(0);
+    let state = state.clone();
+    let kind = kind.to_string();
+    run_blocking(move || finish_upload_blocking(&state, &filename, &temp, &kind)).await
+}
+
+fn finish_upload_blocking(
+    state: &AppState,
+    filename: &str,
+    temp: &PathBuf,
+    kind: &str,
+) -> Response {let size = fs::metadata(temp).map(|meta| meta.len()).unwrap_or(0);
     if size == 0 || !temp.is_file() {
-        cleanup_temp(&temp);
+        cleanup_temp(temp);
         return error_response(StatusCode::BAD_REQUEST, "上传内容为空");
     }
-    let name = safe_name(&filename);
+    let name = safe_name(filename);
     if matches!(
         kind,
         "keylog" | "tls_keylog" | "tls-keylog" | "tls_key" | "key" | "private_key"
             | "tls_private_key" | "tls-key"
     ) {
-        let payload = fs::read(&temp).unwrap_or_default();
-        cleanup_temp(&temp);
+        let payload = fs::read(temp).unwrap_or_default();
+        cleanup_temp(temp);
         return match upload_key(state, &name, &payload, kind) {
             Ok(value) => json_reply(value),
             Err(resp) => resp,
         };
     }
     if matches!(kind, "rules" | "rule" | "yara") {
-        let result = upload_rules(state, &name, &temp);
+        let result = upload_rules(state, &name, temp);
         if result.is_err() {
-            cleanup_temp(&temp);
+            cleanup_temp(temp);
         }
         return match result {
             Ok(value) => json_reply(value),
@@ -4734,7 +4935,7 @@ async fn finish_upload(
     let allowed = fnet_core::logfile::PCAP_SUFFIXES.contains(&suffix.as_str())
         || fnet_core::logfile::LOG_SUFFIXES.contains(&suffix.as_str());
     if !allowed {
-        cleanup_temp(&temp);
+        cleanup_temp(temp);
         return error_response(
             StatusCode::BAD_REQUEST,
             "仅支持 pcap/pcapng/cap/dmp/etl 流量包，或 log/txt/out/jsonl/ndjson/json/csv/tsv 日志文件",
@@ -4742,8 +4943,8 @@ async fn finish_upload(
     }
     let upload_dir = temp.parent().map(Path::to_path_buf).unwrap_or_else(|| paths::cache_dir().join("uploads"));
     let target = upload_dir.join(format!("{}_{name}", random_hex(4)));
-    if let Err(err) = fs::rename(&temp, &target) {
-        cleanup_temp(&temp);
+    if let Err(err) = fs::rename(temp, &target) {
+        cleanup_temp(temp);
         return error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             &format!("服务器内部错误，详情见日志: {err}"),
@@ -5082,7 +5283,7 @@ mod tests {
         let (dir, state) = test_state();
         let capture = dir.path().join("cap.log");
         fs::write(&capture, "hello\n").unwrap();
-        let router = build_router(state);
+        let router = build_router(state.clone());
         let payload = json!({
             "pcap": capture.to_string_lossy(),
             "features": ["checkBox_10"],
@@ -5144,6 +5345,38 @@ mod tests {
         let body = body_json(response).await;
         assert_eq!(body["ok"], true);
         assert!(body["total"].as_u64().unwrap() >= 1);
+        assert!(body.get("truncated").is_some());
+        assert!(body.get("kinds").is_some());
+
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/findings?job={job_id}&q=hello&limit=1"))
+                    .header("X-Fnet-Token", "test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let filtered = body_json(response).await;
+        assert!(filtered["count"].as_u64().unwrap() >= 1);
+        assert!(filtered["findings"].as_array().unwrap().len() <= 1);
+
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/findings?job={job_id}&q=no-such-finding"))
+                    .header("X-Fnet-Token", "test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let empty = body_json(response).await;
+        assert_eq!(empty["count"], 0);
+        assert_eq!(empty["findings"], json!([]));
 
         let response = router
             .clone()
@@ -5159,6 +5392,70 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let bytes = body_bytes(response).await;
         assert!(String::from_utf8_lossy(&bytes).contains("# Fnet 分析报告"));
+
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/annotations")
+                    .header("X-Fnet-Token", "test-token")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        json!({"job": job_id, "seq": 1, "status": "confirmed", "note": "report-cache-refresh"})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/report?job={job_id}&format=md"))
+                    .header("X-Fnet-Token", "test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = body_bytes(response).await;
+        assert!(String::from_utf8_lossy(&bytes).contains("report-cache-refresh"));
+
+        let output = state.jobs.get(&job_id).unwrap().lock().output_dir.clone();
+        fs::write(output.join("artifact.txt"), b"zip-first").unwrap();
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/download?job={job_id}"))
+                    .header("X-Fnet-Token", "test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let first_zip = body_bytes(response).await;
+        assert!(first_zip.starts_with(b"PK\x03\x04"));
+        assert!(first_zip.windows(b"zip-first".len()).any(|w| w == b"zip-first"));
+        fs::write(output.join("artifact.txt"), b"zip-second").unwrap();
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/download?job={job_id}"))
+                    .header("X-Fnet-Token", "test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let second_zip = body_bytes(response).await;
+        assert!(second_zip.windows(b"zip-second".len()).any(|w| w == b"zip-second"));
 
         let response = router
             .clone()
@@ -5212,7 +5509,7 @@ mod tests {
     #[tokio::test]
     async fn upload_raw_and_multipart_and_suffix_validation() {
         let (dir, state) = test_state();
-        let router = build_router(state);
+        let router = build_router(state.clone());
         let raw = b"hello\n";
         let response = router
             .clone()
@@ -5339,6 +5636,34 @@ mod tests {
             .unwrap();
         let body = body_json(response).await;
         assert_eq!(body["paths"]["tls_keylog"], keylog_path);
+
+        {
+            let mut config = state.config.lock();
+            config.set("max_upload_mb", "1", "config");
+        }
+        let oversized = vec![b'a'; 1024 * 1024 + 1];
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/upload")
+                    .header("X-Fnet-Token", "test-token")
+                    .header("X-Filename", "too-big.log")
+                    .body(Body::from(oversized))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = body_json(response).await;
+        assert!(body["error"].as_str().unwrap().contains("大小限制"), "{body}");
+        let leftovers: Vec<_> = fs::read_dir(paths::cache_dir().join("uploads"))
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".part"))
+            .collect();
+        assert!(leftovers.is_empty());
         let _ = dir;
     }
 
@@ -5449,6 +5774,200 @@ mod tests {
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         let body = body_json(response).await;
         assert_eq!(body["error"], "任务不存在");
+    }
+
+    #[tokio::test]
+    async fn config_hot_reload_and_uploaded_fancy_rules_apply_to_new_jobs() {
+        let (dir, state) = test_state();
+        let router = build_router(state.clone());
+        let rules_text = "look = password=(?=secret)secret\nback = (\\w+)=\\1\n";
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/upload")
+                    .header("X-Fnet-Token", "test-token")
+                    .header("X-Kind", "rules")
+                    .header("X-Filename", "fancy.txt")
+                    .body(Body::from(rules_text.as_bytes().to_vec()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["count"], 2);
+        let names: Vec<&str> = body["names"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(names.contains(&"look"), "{names:?}");
+        assert!(names.contains(&"back"), "{names:?}");
+        let uploaded = body["path"].as_str().unwrap().to_string();
+
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/rules")
+                    .header("X-Fnet-Token", "test-token")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(json!({"file": uploaded}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["count"], 2);
+        assert_eq!(body["file"], uploaded);
+
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/config")
+                    .header("X-Fnet-Token", "test-token")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        json!({"section": "paths", "values": {"rules_file": uploaded}}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["config"]["paths"]["rules_file"], uploaded);
+
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/config")
+                    .header("X-Fnet-Token", "test-token")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        json!({"section": "config", "values": {"winrm_port": "5986"}}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        // The ToolBox / JobManager created before the POST share the live config.
+        assert_eq!(state.toolbox.config.get("rules_file", "paths", ""), uploaded);
+        assert_eq!(state.toolbox.config.get("winrm_port", "config", ""), "5986");
+        let persisted = Config::new(Some(dir.path().join("config.ini")));
+        assert_eq!(persisted.get("rules_file", "paths", ""), uploaded);
+        assert_eq!(persisted.get("winrm_port", "config", ""), "5986");
+
+        let capture = dir.path().join("hot.log");
+        fs::write(&capture, "password=secret token=token\n").unwrap();
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/analyze")
+                    .header("X-Fnet-Token", "test-token")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        json!({"pcap": capture.to_string_lossy(), "features": ["checkBox_10"]})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let job_id = body_json(response).await["job"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let mut finished = false;
+        for _ in 0..300 {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/jobs/{job_id}?cursor=0"))
+                        .header("X-Fnet-Token", "test-token")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let body = body_json(response).await;
+            if body["job"]["status"] == "done" {
+                finished = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(finished, "hot-config job did not finish");
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/findings?job={job_id}&kind=rule"))
+                    .header("X-Fnet-Token", "test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = body_json(response).await;
+        assert_eq!(body["kinds"]["rule"], 2, "{body}");
+        let summaries: Vec<String> = body["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["summary"].as_str().unwrap_or("").to_string())
+            .collect();
+        assert!(summaries.iter().any(|text| text.contains("look")), "{summaries:?}");
+        assert!(summaries.iter().any(|text| text.contains("back")), "{summaries:?}");
+
+        // Changing config afterwards does not disturb an existing finished job.
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/config")
+                    .header("X-Fnet-Token", "test-token")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        json!({"section": "config", "values": {"winrm_port": "5985"}}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(state.toolbox.config.get("winrm_port", "config", ""), "5985");
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/jobs/{job_id}?cursor=0"))
+                    .header("X-Fnet-Token", "test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = body_json(response).await;
+        assert_eq!(body["job"]["status"], "done");
     }
 
     #[tokio::test]
