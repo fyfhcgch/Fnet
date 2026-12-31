@@ -12,7 +12,8 @@ use fnet_core::pcap::{hex_to_bytes, printable_ratio};
 use fnet_core::paths;
 use regex::Regex;
 
-use crate::common::{clean_cell, tshark_rows};
+use crate::common::clean_cell;
+use crate::query_cache;
 use crate::crypto::{aes_cbc_decrypt, aes_ecb_decrypt, aes_gcm_decrypt, looks_printable};
 use crate::pyutil::{
     b64_decode_str, param_or_str, py_list_repr, py_splitlines, strip_whitespace, take_chars,
@@ -359,7 +360,7 @@ pub fn shiro(ctx: &mut FeatureContext) {
     .iter()
     .map(|s| s.to_string())
     .collect();
-    let rows = tshark_rows(ctx, &fields, &display_filter, 20_000, None);
+    let rows = query_cache::rows(ctx, &fields, &display_filter, 20_000, None);
     if rows.is_empty() {
         ctx.report(
             &format!("没有发现包含 {remember} Cookie 的 HTTP 请求"),
@@ -715,7 +716,7 @@ fn load_responses(ctx: &FeatureContext) -> ResponseIndex {
     .iter()
     .map(|s| s.to_string())
     .collect();
-    let rows = tshark_rows(ctx, &fields, "http.response", 200_000, None);
+    let rows = query_cache::rows(ctx, &fields, "http.response", 200_000, None);
     let mut responses: ResponseIndex = HashMap::new();
     for row in rows {
         let frame = cell(&row, 0);
@@ -961,7 +962,7 @@ fn scan_responses(ctx: &mut FeatureContext) -> Option<usize> {
     .iter()
     .map(|s| s.to_string())
     .collect();
-    let rows = tshark_rows(ctx, &fields, "http.response", 100_000, None);
+    let rows = query_cache::rows(ctx, &fields, "http.response", 100_000, None);
     if rows.is_empty() {
         return Some(0);
     }
@@ -1059,9 +1060,9 @@ pub fn decrypt(ctx: &mut FeatureContext) {
     .map(|s| s.to_string())
     .collect();
     let rows = if !display_filter.is_empty() {
-        tshark_rows(ctx, &fields, &display_filter, 200_000, None)
+        query_cache::rows(ctx, &fields, &display_filter, 200_000, None)
     } else {
-        tshark_rows(ctx, &fields, "http.request", 200_000, None)
+        query_cache::rows(ctx, &fields, "http.request", 200_000, None)
     };
     if rows.is_empty() {
         ctx.report("没有发现 HTTP 请求", "warn");

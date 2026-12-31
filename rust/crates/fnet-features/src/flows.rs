@@ -7,8 +7,9 @@ use fnet_core::tshark;
 use fnet_core::flag::find_flags as core_find_flags;
 
 use crate::codec;
-use crate::common::{clean_cell, payload_lines, table, tshark_rows};
+use crate::common::{clean_cell, table};
 use crate::payload_bin;
+use crate::query_cache;
 use crate::tunnel;
 use crate::util::{
     is_public_ip, py_float_str, py_list_int, py_list_str, py_or_zero_num, py_round, OrderedMap,
@@ -22,7 +23,7 @@ fn fields_vec(fields: &[&str]) -> Vec<String> {
 
 fn rows(ctx: &FeatureContext, fields: &[&str], display_filter: &str, limit: usize) -> Vec<Vec<String>> {
     let list = fields_vec(fields);
-    tshark_rows(ctx, &list, display_filter, limit, None)
+    query_cache::rows(ctx, &list, display_filter, limit, None)
 }
 
 fn dump(
@@ -46,7 +47,7 @@ fn payload_rows(
     max_lines: usize,
 ) {
     let list = fields_vec(fields);
-    payload_lines(ctx, title, display_filter, &list, max_lines, 0.55);
+    query_cache::payload_lines(ctx, title, display_filter, &list, max_lines, 0.55);
 }
 
 fn bool_str(value: bool) -> String {
@@ -470,6 +471,22 @@ fn icmp_bin_name(session: &str) -> String {
         "icmp_tunnel_{}.bin",
         if safe.is_empty() { "session" } else { &safe }
     )
+}
+
+fn mine_pcap_passwords(path: &str) -> Vec<String> {
+    use std::io::Read;
+    let Ok(file) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let mut bytes = Vec::new();
+    if file
+        .take(payload_bin::MAX_MINE_BYTES as u64)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return Vec::new();
+    }
+    payload_bin::mine_passwords(&bytes, 20)
 }
 
 fn session_time_span(result: &tunnel::IcmpAnalysis, session: &str) -> (f64, f64) {
@@ -1250,11 +1267,11 @@ fn report_flow_channels(
         frame: String,
     }
     let mut buckets: OrderedMap<String, Bucket> = OrderedMap::new();
+    let mut key_buf = String::new();
     for row in &data {
-        let mut padded = row.clone();
-        padded.resize(7, String::new());
-        let size = padded[5].as_str();
-        if size.is_empty() || !size.chars().all(|ch| ch.is_ascii_digit()) {
+        let cell = |index: usize| row.get(index).map(String::as_str).unwrap_or("");
+        let size = cell(5);
+        if size.is_empty() || !size.bytes().all(|byte| byte.is_ascii_digit()) {
             continue;
         }
         let Ok(size_value) = size.parse::<i64>() else {
@@ -1263,20 +1280,35 @@ fn report_flow_channels(
         if size_value <= 0 {
             continue;
         }
-        let key = format!(
-            "{}:{}>{}:{}",
-            padded[1], padded[3], padded[2], padded[4]
-        );
-        let bucket = buckets.get_or_insert_with(key, || Bucket {
-            request: Vec::new(),
-            times: Vec::new(),
-            frame: padded[0].clone(),
-        });
+        key_buf.clear();
+        key_buf.push_str(cell(1));
+        key_buf.push(':');
+        key_buf.push_str(cell(3));
+        key_buf.push('>');
+        key_buf.push_str(cell(2));
+        key_buf.push(':');
+        key_buf.push_str(cell(4));
+        let index = match buckets.entry_index(&key_buf) {
+            Some(index) => index,
+            None => {
+                buckets.insert(
+                    key_buf.clone(),
+                    Bucket {
+                        request: Vec::new(),
+                        times: Vec::new(),
+                        frame: cell(0).to_string(),
+                    },
+                );
+                buckets.len() - 1
+            }
+        };
+        let bucket = &mut buckets.get_index_mut(index).unwrap().1;
         if bucket.request.len() < 4000 {
             bucket.request.push(size_value);
         }
-        if has_epoch(&padded[6]) && bucket.times.len() < 4000 {
-            bucket.times.push(epoch(&padded[6]));
+        let epoch_text = cell(6);
+        if bucket.times.len() < 4000 && has_epoch(epoch_text) {
+            bucket.times.push(epoch(epoch_text));
         }
     }
     let mut hit_sessions: BTreeSet<String> = BTreeSet::new();
@@ -1406,9 +1438,7 @@ fn icmp_tunnel(ctx: &mut FeatureContext) {
     let mut seen_flags: HashSet<String> = HashSet::new();
     let mut channel_sessions = report_length_channel(ctx, &data, &mut seen_flags);
     channel_sessions.extend(report_timing_channel(ctx, &data, &mut seen_flags));
-    let mined = std::fs::read(&ctx.pcap)
-        .map(|bytes| payload_bin::mine_passwords(&bytes, 20))
-        .unwrap_or_default();
+    let mut mined: Option<Vec<String>> = None;
     let mut exfil: Vec<ExfilItem> = Vec::new();
     for entry in decoded {
         let session = entry.session.clone();
@@ -1497,8 +1527,9 @@ fn icmp_tunnel(ctx: &mut FeatureContext) {
                 ),
                 "warn",
             );
+            let candidates = mined.get_or_insert_with(|| mine_pcap_passwords(&ctx.pcap));
             let analysis =
-                payload_bin::analyse_payload(&entry.data, &bin_name, &mined);
+                payload_bin::analyse_payload(&entry.data, &bin_name, candidates);
             let decrypted = report_payload_analysis(
                 ctx,
                 &session,
@@ -1846,11 +1877,8 @@ pub fn port_ranges(ports: &[i64], max_ranges: usize) -> String {
 }
 
 fn scan_flag(row: &[String], index: usize) -> bool {
-    let value = row
-        .get(index)
-        .map(|item| item.trim().to_lowercase())
-        .unwrap_or_default();
-    matches!(value.as_str(), "true" | "1" | "yes")
+    let value = row.get(index).map(|item| item.trim()).unwrap_or("");
+    value.eq_ignore_ascii_case("true") || value == "1" || value.eq_ignore_ascii_case("yes")
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1892,11 +1920,12 @@ struct FlowEntry {
     data_packets: i64,
     first: f64,
     last: f64,
-    frames: Vec<String>,
+    first_frame: Option<String>,
 }
 
 pub fn scan_profile(rows: &[Vec<String>]) -> ScanResult {
-    let mut flows: OrderedMap<(String, String), FlowEntry> = OrderedMap::new();
+    let mut flows: Vec<((String, String), FlowEntry)> = Vec::new();
+    let mut flow_index: HashMap<(&str, &str), usize> = HashMap::new();
     for row in rows {
         if row.len() < 5 {
             continue;
@@ -1904,21 +1933,21 @@ pub fn scan_profile(rows: &[Vec<String>]) -> ScanResult {
         let src = {
             let primary = row[1].trim();
             if !primary.is_empty() {
-                primary.to_string()
+                primary
             } else if row.len() > 11 {
-                row[11].trim().to_string()
+                row[11].trim()
             } else {
-                String::new()
+                ""
             }
         };
         let dst = {
             let primary = row[2].trim();
             if !primary.is_empty() {
-                primary.to_string()
+                primary
             } else if row.len() > 12 {
-                row[12].trim().to_string()
+                row[12].trim()
             } else {
-                String::new()
+                ""
             }
         };
         let sport_text = row[3].trim();
@@ -1957,14 +1986,28 @@ pub fn scan_profile(rows: &[Vec<String>]) -> ScanResult {
         } else {
             0
         };
-        let frame = row[0].clone();
+        let frame = row[0].as_str();
+        let index = match flow_index.get(&(src, dst)) {
+            Some(index) => *index,
+            None => {
+                let index = flows.len();
+                flow_index.insert((src, dst), index);
+                flows.push((
+                    (src.to_string(), dst.to_string()),
+                    FlowEntry {
+                        src: src.to_string(),
+                        dst: dst.to_string(),
+                        ..Default::default()
+                    },
+                ));
+                index
+            }
+        };
         {
-            let entry = flows.get_or_insert_with((src.clone(), dst.clone()), || FlowEntry {
-                src: src.clone(),
-                dst: dst.clone(),
-                ..Default::default()
-            });
-            entry.frames.push(frame.clone());
+            let entry = &mut flows[index].1;
+            if entry.first_frame.is_none() {
+                entry.first_frame = Some(frame.to_string());
+            }
             if epoch_value != 0.0 {
                 if entry.first == 0.0 {
                     entry.first = epoch_value;
@@ -1976,36 +2019,40 @@ pub fn scan_profile(rows: &[Vec<String>]) -> ScanResult {
             if syn && !ack {
                 entry.probes.insert((sport, dport));
                 entry.syn_packets += 1;
-            } else if syn && ack {
-                let reverse = flows.get_or_insert_with((dst.clone(), src.clone()), || FlowEntry {
-                    src: dst.clone(),
-                    dst: src.clone(),
-                    ..Default::default()
-                });
+            }
+            if payload > 0 && !(syn && ack) {
+                entry.data_packets += 1;
+            }
+        }
+        if (syn && ack) || rst {
+            let reverse_index = match flow_index.get(&(dst, src)) {
+                Some(index) => *index,
+                None => {
+                    let index = flows.len();
+                    flow_index.insert((dst, src), index);
+                    flows.push((
+                        (dst.to_string(), src.to_string()),
+                        FlowEntry {
+                            src: dst.to_string(),
+                            dst: src.to_string(),
+                            ..Default::default()
+                        },
+                    ));
+                    index
+                }
+            };
+            let reverse = &mut flows[reverse_index].1;
+            if syn && ack {
                 reverse.open_ports.insert(sport);
                 reverse.established.insert(sport);
-                reverse.frames.push(frame.clone());
-            } else if rst {
-                let reverse = flows.get_or_insert_with((dst.clone(), src.clone()), || FlowEntry {
-                    src: dst.clone(),
-                    dst: src.clone(),
-                    ..Default::default()
-                });
-                reverse.refused.insert(sport);
-            }
-            if payload > 0 {
-                if syn && ack {
-                    let reverse =
-                        flows.get_or_insert_with((dst.clone(), src.clone()), || FlowEntry {
-                            src: dst.clone(),
-                            dst: src.clone(),
-                            ..Default::default()
-                        });
-                    reverse.data_packets += 1;
-                } else {
-                    let entry = flows.get_mut(&(src.clone(), dst.clone())).unwrap();
-                    entry.data_packets += 1;
+                if reverse.first_frame.is_none() {
+                    reverse.first_frame = Some(frame.to_string());
                 }
+                if payload > 0 {
+                    reverse.data_packets += 1;
+                }
+            } else if rst {
+                reverse.refused.insert(sport);
             }
         }
     }
@@ -2077,7 +2124,7 @@ pub fn scan_profile(rows: &[Vec<String>]) -> ScanResult {
             ports,
             duration,
             rate,
-            first_frame: entry.frames.first().cloned().unwrap_or_default(),
+            first_frame: entry.first_frame.clone().unwrap_or_default(),
         };
         if is_scan {
             result.scans.push(profile.clone());
@@ -2389,6 +2436,27 @@ mod tests {
         assert_eq!(result.scans.len(), 1);
         assert_eq!(result.scans[0].src, "10.0.0.5");
         assert_eq!(result.scans[0].kind, "全连接扫描");
+    }
+
+    #[test]
+    fn scan_profile_keeps_first_frames_for_both_directions() {
+        let mut rows = Vec::new();
+        rows.push(scan_row(10, "10.0.0.1", "10.0.0.2", 40001, 80, true, false, false, 0));
+        rows.push(scan_row(11, "10.0.0.2", "10.0.0.1", 80, 40001, true, true, false, 10));
+        rows.push(scan_row(12, "10.0.0.1", "10.0.0.2", 40001, 80, false, false, false, 20));
+        rows.push(scan_row(13, "10.0.0.2", "10.0.0.1", 80, 40001, false, false, true, 0));
+        let result = scan_profile(&rows);
+        let client = result.flows.iter().find(|item| item.src == "10.0.0.1").unwrap();
+        assert_eq!(client.first_frame, "10");
+        assert_eq!(client.syn_packets, 1);
+        assert_eq!(client.data_packets, 2);
+        assert_eq!(client.sessions, 1);
+        assert_eq!(client.open_ports, 1);
+        assert_eq!(client.closed, 1);
+        let server = result.flows.iter().find(|item| item.src == "10.0.0.2").unwrap();
+        assert_eq!(server.first_frame, "11");
+        assert_eq!(server.data_packets, 0);
+        assert_eq!(server.closed, 0);
     }
 
     #[test]
