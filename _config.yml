@@ -22,12 +22,14 @@ header_pages:
   - manual/webui.md
   - manual/features.md
   - manual/cli.md
+  - manual/rust.md
   - manual/faq.md
 
 # 站点只发布用户手册；源码、测试、开发文档与仓库治理文件不参与构建
 exclude:
   - docs
   - fnet
+  - rust
   - tests
   - scripts
   - packaging

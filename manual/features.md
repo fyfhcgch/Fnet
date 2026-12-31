@@ -12,6 +12,12 @@ Fnet 有 **57 个复选框功能**，按 **14 个分类**组织；另有若干�
 
 想按赛题类型挑选功能，可以直接看文末的[选择建议](#选择建议)。
 
+> **主实现为 Rust 版 `fnet-rs`**：本页 57 个复选框功能、9 个 `protocols.*` 处理器与
+> 7 个额外处理器在 Rust 版本中均有实现，CLI 参数与功能行为与 Python 版对齐；Python
+> 版保留为差分 oracle。构建与已知差异（如 `POST /api/smb/decrypt` 尚未实现 SMB3
+> 解密、规则正则不支持前后向断言）见
+> [Rust 加速版]({{ '/manual/rust/' | relative_url }})。
+
 ## 日志分析（5）
 
 | 功能 | 复选框 | 说明 |
@@ -185,14 +191,14 @@ OpenSSL 3.0+ 用 `-S` 指定的盐不再写入文件头，解密须再次传入 
 | `forensics.timeline` | 登录、文件读写、提权与横向移动的时间线 |
 
 ```bash
-python3 -m fnet -C capture.pcapng --features protocols.credentials
-python3 -m fnet -C capture.pcapng --features text_scan.deep
+fnet-rs -C capture.pcapng --features protocols.credentials
+fnet-rs -C capture.pcapng --features text_scan.deep
 ```
 
 这些功能也可以和复选框功能写在同一次任务里，例如：
 
 ```bash
-python3 -m fnet -C capture.pcapng --features checkBox_30,protocols.credentials
+fnet-rs -C capture.pcapng --features checkBox_30,protocols.credentials
 ```
 
 参数怎么传、怎么批量跑，见[命令行]({{ '/manual/cli/' | relative_url }})。

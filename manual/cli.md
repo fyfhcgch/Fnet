@@ -9,13 +9,18 @@ description: Fnet 无界面用法：参数、功能选择、参数传递、批�
 终端，适合批量处理、脚本和没有图形界面的机器。第一次使用建议先跟着
 [实战教程]({{ '/manual/tutorial/' | relative_url }})走一遍。
 
+下文命令使用 Rust 主实现 `fnet-rs`（构建见[安装与启动]({{ '/manual/install/' | relative_url }})，
+下文的 `fnet-rs` 指 `rust/target/release/fnet-rs`，可加入 `PATH` 或设置别名）。
+Python 版保留为差分 oracle，等价命令只需把 `fnet-rs` 换成 `python3 -m fnet`，参数与
+输出完全一致。
+
 ## 基本用法
 
 ```bash
-python3 -m fnet -C capture.pcapng                    # 抓包：只跑默认勾选项
-python3 -m fnet -C access.log                        # 日志：默认跑 5 项日志功能
-python3 -m fnet -C capture.pcapng --all              # 全部 57 个功能
-python3 -m fnet -C capture.pcapng --features checkBox_10,http.extract
+fnet-rs -C capture.pcapng                    # 抓包：只跑默认勾选项
+fnet-rs -C access.log                        # 日志：默认跑 5 项日志功能
+fnet-rs -C capture.pcapng --all              # 全部 57 个功能
+fnet-rs -C capture.pcapng --features checkBox_10,http.extract
 ```
 
 `-C` 接受 pcap / pcapng 抓包，也接受 `.log` / `.txt` / `.jsonl` / `.csv` 文本
@@ -39,6 +44,29 @@ HTML 报告: .../report.html
 结果 CSV: .../findings.csv
 共记录 42 条结构化结果（WebUI 的“分析结果”页可排序筛选）
 ```
+
+## Rust 版与 Python 版
+
+`fnet-rs` 是主实现：全部 57 个复选框功能、9 个 `protocols.*` 与 7 个额外处理器均已
+实现，`--features`、`--all`、`--param`、`--rules`、`--resume`、`--compare`、`--json`、
+`--list-features`、`--doctor`、`--mcp`、`--pcap-over-ip` 与 WebUI 参数都与 Python 版
+一致，输出目录与 `findings.json`/`report.txt` 格式相同。
+
+```bash
+cd rust && cargo build --release && cd ..
+FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs \
+  -C capture.pcapng --features checkBox_10,checkBox_30 --json
+FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs \
+  -C access.log --features checkBox_61,checkBox_62,checkBox_63,checkBox_64
+```
+
+- 运行 `fnet-rs` 不需要 Python；抓包功能仍需要 `tshark`，纯日志分析不需要。
+- 请从仓库根目录运行（或设置 `FNET_ASSETS`）；`--shards` 目前只记录分片日志，
+  尚未真正按帧区间并行切分。
+- Python 版（`python3 -m fnet`）保留为差分测试 oracle，两者 findings 与报告日志行由
+  `scripts/rust_parity.py` 持续对齐（默认矩阵 21/21 PASS）。
+- 构建、性能基准、已知差异与差分测试见
+  [Rust 加速版]({{ '/manual/rust/' | relative_url }})。
 
 ## 参数一览
 
@@ -110,7 +138,7 @@ HTML 报告: .../report.html
 脚本、CI 与流水线消费：
 
 ```bash
-python3 -m fnet -C capture.pcapng --features checkBox_10 --json > result.json
+fnet-rs -C capture.pcapng --features checkBox_10 --json > result.json
 python3 - <<'PY'
 import json
 data = json.load(open("result.json"))
@@ -129,22 +157,22 @@ JSON 顶层包含 `ok`、`job`、`findings`、`count`、`kinds`、`stats` 与
 任务会在每个功能结束时把进度写进 `job.json`。暂停或中断后可以续跑：
 
 ```bash
-python3 -m fnet -C capture.pcapng --all
+fnet-rs -C capture.pcapng --all
 # Ctrl+C 或 WebUI 里点“暂停”后，用任务 id 继续
-python3 -m fnet --resume 3f9c2a1b7d4e5f60
+fnet-rs --resume 3f9c2a1b7d4e5f60
 ```
 
 无状态功能（关键字扫描、协议统计等）支持按帧区间分片，适合大包多核加速：
 
 ```bash
-python3 -m fnet -C capture.pcapng --features checkBox_10 --shards 4
+fnet-rs -C capture.pcapng --features checkBox_10 --shards 4
 ```
 
 流重组、解密类功能需要完整会话，永远整包执行；分片只影响注册表里
 `shardable=True` 的功能。对比两个任务的发现：
 
 ```bash
-python3 -m fnet --compare 3f9c2a1b7d4e5f60 8a1b2c3d4e5f6071 --json
+fnet-rs --compare 3f9c2a1b7d4e5f60 8a1b2c3d4e5f6071 --json
 ```
 
 结果包含 `added`、`removed`、`common` 与按类别统计，WebUI 的“任务历史 →
@@ -154,15 +182,15 @@ python3 -m fnet --compare 3f9c2a1b7d4e5f60 8a1b2c3d4e5f6071 --json
 
 ```bash
 # 已知 Wi-Fi PSK：解密 802.11 数据帧，再把明文送回 HTTP/DNS/凭据分析
-python3 -m fnet -C wifi.pcap --features checkBox_18 --wpa-psk 'password'
+fnet-rs -C wifi.pcap --features checkBox_18 --wpa-psk 'password'
 
 # Kerberos：keytab、账号口令或原始密钥
-python3 -m fnet -C krb5.pcap --features checkBox_45 --keytab /etc/krb5.keytab
-python3 -m fnet -C krb5.pcap --features checkBox_45 \
+fnet-rs -C krb5.pcap --features checkBox_45 --keytab /etc/krb5.keytab
+fnet-rs -C krb5.pcap --features checkBox_45 \
   --kerberos-password 'P@ssw0rd' --kerberos-key 0123456789abcdef
 
 # 自定义规则：逐行正则，或 YARA 子集（strings/condition）
-python3 -m fnet -C capture.pcapng --features checkBox_30 --rules rules.yar
+fnet-rs -C capture.pcapng --features checkBox_30 --rules rules.yar
 ```
 
 规则命中的结果类别是 `rule`，会出现在 `findings.json`、CSV 与报告里。
@@ -176,7 +204,7 @@ WebUI 导入的规则保存在 `paths.rules_file`，后续任务会自动沿用�
 set -u
 for input in samples/*.pcapng logs/*.log; do
   echo "== $input"
-  python3 -m fnet -C "$input" --all \
+  fnet-rs -C "$input" --all \
     --param tls_keylog="$HOME/keys/sslkeys.log" || echo "  失败: $?"
 done
 ```
@@ -184,7 +212,7 @@ done
 每个任务有独立目录，互不覆盖。需要把配置、缓存与日志隔离到别处时：
 
 ```bash
-FNET_HOME=/tmp/fnet-batch python3 -m fnet -C a.pcapng --all
+FNET_HOME=/tmp/fnet-batch fnet-rs -C a.pcapng --all
 ```
 
 ## 退出码
