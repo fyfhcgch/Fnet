@@ -134,14 +134,8 @@ fn reports(ctx: &FeatureContext) -> Vec<Report> {
     .iter()
     .map(|field| field.to_string())
     .collect();
-    let rows = tshark.fields(
-        &ctx.pcap,
-        &fields,
-        "usb.capdata or usbhid.data",
-        None,
-        Some(&ctx.cancel),
-        false,
-    );
+    let _ = tshark;
+    let rows = common::tshark_rows(ctx, &fields, "usb.capdata or usbhid.data", 2_000_000, None);
     let mut out = Vec::new();
     for row in rows {
         let cell = |index: usize| row.get(index).map(|value| value.as_str()).unwrap_or("");
