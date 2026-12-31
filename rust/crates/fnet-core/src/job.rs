@@ -1785,7 +1785,11 @@ impl JobManager {
                     let tshark = tshark.clone();
                     let env = env.clone();
                     let manager = manager.clone();
+                    let pause_worker = pause.clone();
                     scope.spawn(move || loop {
+                        if pause_worker.is_set() {
+                            break;
+                        }
                         let slot = next_slot.fetch_add(1, Ordering::SeqCst);
                         if slot >= batch.len() {
                             break;
@@ -1818,19 +1822,52 @@ impl JobManager {
                 }
             });
             let mut stop = false;
+            let mut retain_staging = false;
             for (slot, &feat_index) in batch.iter().enumerate() {
                 let feature = &features[feat_index];
-                let run = results
-                    .lock()[slot]
-                    .take()
-                    .unwrap_or(FeatureRun {
-                        outcome: HandlerOutcome::Error("功能线程异常终止".to_string()),
-                        findings: Vec::new(),
-                        capped: false,
-                    });
+                let Some(run) = results.lock()[slot].take() else {
+                    for rest in slot..batch_len {
+                        logs[rest].discard();
+                        let _ = fs::remove_dir_all(&staging_dirs[rest]);
+                        let rest_feature = &features[batch[rest]];
+                        let mut job = job_arc.lock();
+                        if job
+                            .feature_status
+                            .get(&rest_feature.checkbox)
+                            .map(String::as_str)
+                            == Some("running")
+                        {
+                            job.feature_status
+                                .insert(rest_feature.checkbox.clone(), "pending".into());
+                        }
+                    }
+                    if !paused {
+                        paused = true;
+                        log.warn(&format!(
+                            "已在功能边界暂停（{}/{}）",
+                            feat_index, total
+                        ));
+                    }
+                    stop = true;
+                    break;
+                };
                 let staging = staging_dirs[slot].as_path();
+                let merge_result = merge_staging_dir(staging, &output_dir);
+                let mut run_outcome = run.outcome;
+                if let Err(err) = &merge_result {
+                    log.error(&format!("{} 产物发布失败: {err}", feature.title));
+                    run_outcome = match run_outcome {
+                        HandlerOutcome::Error(message) => {
+                            HandlerOutcome::Error(format!("{message}；产物发布失败: {err}"))
+                        }
+                        _ => HandlerOutcome::Error(format!("产物发布失败: {err}")),
+                    };
+                    retain_staging = true;
+                }
                 let mut attributed = run.findings;
-                normalize_findings_paths(&mut attributed, Some(staging), &output_dir);
+                if merge_result.is_ok() {
+                    normalize_findings_paths(&mut attributed, Some(staging), &output_dir);
+                }
                 for item in attributed.iter_mut() {
                     item.feature = feature.title.clone();
                     item.checkbox = feature.checkbox.clone();
@@ -1849,17 +1886,20 @@ impl JobManager {
                     feature.title
                 ));
                 let staging_text = staging.to_string_lossy().to_string();
-                logs[slot].replay_normalized(
-                    log.as_ref(),
-                    Some(staging_text.as_str()),
-                    &output_dir_text,
-                );
-                let _ = merge_staging_dir(staging, &output_dir);
+                if merge_result.is_ok() {
+                    logs[slot].replay_normalized(
+                        log.as_ref(),
+                        Some(staging_text.as_str()),
+                        &output_dir_text,
+                    );
+                } else {
+                    logs[slot].replay(log.as_ref());
+                }
                 let stop_here = finalize_feature(
                     job_arc,
                     feature,
                     attributed,
-                    run.outcome,
+                    run_outcome,
                     &log,
                     feat_index,
                     total,
@@ -1885,7 +1925,9 @@ impl JobManager {
                     break;
                 }
             }
-            let _ = fs::remove_dir_all(&staging_root);
+            if !retain_staging {
+                let _ = fs::remove_dir_all(&staging_root);
+            }
             index = batch_end;
             if stop {
                 break;
@@ -3940,6 +3982,11 @@ mod tests {
         ctx.add_finding("other", "q3 finding", "1", "", "info", None);
     }
 
+    fn pause_q4(ctx: &mut FeatureContext) {
+        ctx.info("log q4");
+        ctx.add_finding("other", "q4 finding", "1", "", "info", None);
+    }
+
     fn pause_correlate(ctx: &mut FeatureContext) {
         ctx.info("correlate log");
         ctx.add_finding(
@@ -4038,6 +4085,89 @@ mod tests {
         let report = fs::read_to_string(guard.output_dir.join("report.txt")).unwrap();
         assert!(report.contains("已在功能边界暂停（2/4）"));
         assert!(report.contains("继续任务：已完成 2/4 个功能"));
+    }
+
+    #[test]
+    fn pause_stops_claiming_parallel_batch_features() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("config.ini"),
+            "[config]\nfeature_parallelism = 2\n",
+        )
+        .unwrap();
+        let config = Arc::new(Config::new(Some(dir.path().join("config.ini"))));
+        let toolbox = ToolBox::new(config.clone());
+        let mut registry = HandlerRegistry::new();
+        registry.register("demo.q1", pause_q1 as HandlerFn);
+        registry.register("demo.q2", pause_q2 as HandlerFn);
+        registry.register("demo.q3", pause_q3 as HandlerFn);
+        registry.register("demo.q4", pause_q4 as HandlerFn);
+        let manager = JobManager::with_handlers(config, toolbox, Arc::new(registry))
+            .with_cache_dir(dir.path().join("cache"));
+        PAUSE_STARTED.store(0, Ordering::SeqCst);
+        let capture = dir.path().join("cap.log");
+        fs::write(&capture, "hello\n").unwrap();
+        let job = manager
+            .create(
+                &capture.to_string_lossy(),
+                &[
+                    "demo.q1".into(),
+                    "demo.q2".into(),
+                    "demo.q3".into(),
+                    "demo.q4".into(),
+                ],
+                Map::new(),
+                1,
+            )
+            .unwrap();
+        let id = job.lock().id.clone();
+        manager.start(job.clone());
+        for _ in 0..400 {
+            if PAUSE_STARTED.load(Ordering::SeqCst) >= 1 {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(manager.pause(&id));
+        for _ in 0..400 {
+            if job.lock().status == "paused" {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        {
+            let guard = job.lock();
+            assert_eq!(guard.status, "paused");
+            assert_eq!(guard.completed, vec!["demo.q1", "demo.q2"]);
+            assert_eq!(
+                guard.feature_status.get("demo.q3").map(String::as_str),
+                Some("pending")
+            );
+            assert_eq!(
+                guard.feature_status.get("demo.q4").map(String::as_str),
+                Some("pending")
+            );
+        }
+        let report = fs::read_to_string(job.lock().output_dir.join("report.txt")).unwrap();
+        assert!(report.contains("已在功能边界暂停（2/4）"), "{report}");
+        let resumed = manager.resume(&id).expect("paused job resumes");
+        for _ in 0..600 {
+            if resumed.lock().status == "done" {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let guard = resumed.lock();
+        assert_eq!(guard.status, "done");
+        assert_eq!(
+            guard.completed,
+            vec!["demo.q1", "demo.q2", "demo.q3", "demo.q4"]
+        );
+        let summaries: Vec<&str> = guard.findings.iter().map(|item| item.summary.as_str()).collect();
+        assert_eq!(
+            summaries,
+            vec!["q1 finding", "q2 finding", "q3 finding", "q4 finding"]
+        );
     }
 
     fn cancel_first(ctx: &mut FeatureContext) {

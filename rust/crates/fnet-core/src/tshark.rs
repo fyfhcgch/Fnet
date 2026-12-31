@@ -865,12 +865,12 @@ impl TSharkMemoryCache {
     fn put_entry(
         &self,
         key: &str,
-        rows: Vec<Vec<String>>,
+        rows: &[Vec<String>],
         truncated: usize,
         capped: bool,
         meta: Option<QueryMeta>,
     ) -> bool {
-        let size = estimate_rows_bytes(&rows);
+        let size = estimate_rows_bytes(rows);
         let mut inner = self.inner.lock();
         if inner.max_bytes == 0 || inner.max_entries == 0 {
             inner.skipped += 1;
@@ -880,6 +880,7 @@ impl TSharkMemoryCache {
             inner.skipped += 1;
             return false;
         }
+        let rows = rows.to_vec();
         inner.tick += 1;
         let tick = inner.tick;
         if let Some(pos) = inner.rows.iter().position(|entry| entry.key == key) {
@@ -914,13 +915,13 @@ impl TSharkMemoryCache {
     }
 
     pub fn put(&self, key: &str, rows: &[Vec<String>], truncated: usize, capped: bool) -> bool {
-        self.put_entry(key, rows.to_vec(), truncated, capped, None)
+        self.put_entry(key, rows, truncated, capped, None)
     }
 
     pub(crate) fn put_query(
         &self,
         key: &str,
-        rows: Vec<Vec<String>>,
+        rows: &[Vec<String>],
         truncated: usize,
         capped: bool,
         meta: QueryMeta,
@@ -2095,7 +2096,7 @@ impl TShark {
             );
             self.memory_cache.put_query(
                 &memory_key,
-                rows.clone(),
+                &rows,
                 truncated,
                 capped,
                 meta,
@@ -2187,7 +2188,7 @@ impl TShark {
             }
         }
         self.memory_cache
-            .put_query(&memory_key, rows.clone(), truncated, capped, meta);
+            .put_query(&memory_key, &rows, truncated, capped, meta);
         self.log_parse_warnings(truncated, capped);
         rows
     }
@@ -2541,7 +2542,7 @@ mod tests {
             vec!["1".to_string(), "a.example".to_string(), "/x".to_string()],
             vec!["2".to_string(), "b.example".to_string(), "/y".to_string()],
         ];
-        assert!(cache.put_query("exact", rows.clone(), 0, false, meta.clone()));
+        assert!(cache.put_query("exact", &rows, 0, false, meta.clone()));
         let exact = cache.lookup_query("exact", &meta).unwrap();
         assert_eq!(exact.rows, rows);
         let projected_meta = query_meta(&["http.request.uri", "frame.number"], "http.request");
@@ -2571,11 +2572,11 @@ mod tests {
         let cache = TSharkMemoryCache::new(1_000_000, 4);
         let meta = query_meta(&["frame.number", "http.host"], "http.request");
         let rows = vec![vec!["1".to_string(), "a".to_string()]];
-        assert!(cache.put_query("truncated", rows.clone(), 1, false, meta.clone()));
+        assert!(cache.put_query("truncated", &rows, 1, false, meta.clone()));
         let requested = query_meta(&["frame.number"], "http.request");
         assert!(cache.lookup_query("other-key", &requested).is_none());
         let cache = TSharkMemoryCache::new(1_000_000, 4);
-        assert!(cache.put_query("capped", rows, 0, true, meta));
+        assert!(cache.put_query("capped", &rows, 0, true, meta));
         assert!(cache.lookup_query("other-key", &requested).is_none());
     }
 
