@@ -350,4 +350,8 @@ def to_hex(data: bytes) -> str:
 
 
 def from_hex(value: str) -> bytes:
-    return bytes.fromhex(re.sub(r"(?i)[\s:,-]|0x", "", value))
+    text = re.sub(r"(?i)[\s:,-]|0x", "", str(value or ""))
+    try:
+        return bytes.fromhex(text)
+    except (TypeError, ValueError):
+        return b""

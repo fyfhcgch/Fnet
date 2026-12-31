@@ -150,14 +150,16 @@ def _der_int(value: int) -> bytes:
     return _der(0x02, raw)
 
 
-def _find_oid_value(content: bytes, oid: bytes) -> bytes | None:
+def _find_oid_value(content: bytes, oid: bytes, depth: int = 0) -> bytes | None:
     """Depth-first search for an OID, returning the next sibling's content."""
+    if depth > 64:
+        return None
     items = _children(content)
     for index, (tag, value) in enumerate(items):
         if tag == 0x06 and value == oid and index + 1 < len(items):
             return items[index + 1][1]
         if tag & 0x20 or tag in (0x30, 0x31, 0xA0, 0xA1, 0xA2, 0xA3):
-            found = _find_oid_value(value, oid)
+            found = _find_oid_value(value, oid, depth + 1)
             if found is not None:
                 return found
     return None
@@ -247,7 +249,7 @@ def certificate_info(der: bytes) -> dict:
         spki = certificate_spki(der)
         if spki:
             info["spki"] = spki
-    except (ValueError, IndexError):
+    except (ValueError, IndexError, RecursionError):
         pass
     return info
 
@@ -444,8 +446,15 @@ def key_update_rows(rows) -> list[dict]:
     """Fold tshark KeyUpdate rows into per-endpoint records."""
     grouped: dict[tuple[str, str], dict] = {}
     for raw in rows or []:
-        row = list(raw) + [""] * (5 - len(raw))
-        frame, src, sport, dst, dport = (str(item) for item in row[:5])
+        try:
+            values = list(raw)
+        except TypeError:
+            continue
+        row = ["" if item is None else str(item) for item in values[:5]]
+        row += [""] * (5 - len(row))
+        if not any(value.strip() for value in row):
+            continue
+        frame, src, sport, dst, dport = row
         endpoint = f"{src}:{sport} -> {dst}:{dport}"
         item = grouped.setdefault(endpoint, {
             "endpoint": endpoint, "frames": [], "count": 0})
@@ -506,15 +515,20 @@ def quic_connections(rows, *, limit: int = 400) -> list[dict]:
     """
     connections: dict[str, dict] = {}
     for raw in rows or []:
-        row = list(raw)
+        try:
+            row = list(raw)
+        except TypeError:
+            continue
         if len(row) == 14:
             row.insert(10, "")
         elif len(row) < 14:
             row += [""] * (14 - len(row))
             row.insert(10, "")
+        values = ["" if item is None else str(item) for item in row[:15]]
+        if not any(value.strip() for value in values):
+            continue
         (frame, stamp, src, sport, dst, dport, version, dcid, scid,
-         ptype, ptype_v2, sni, alpn, conn, length) = (
-             str(item) for item in row[:15])
+         ptype, ptype_v2, sni, alpn, conn, length) = values
         key = conn or dcid or f"{src}:{sport}-{dst}:{dport}"
         item = connections.get(key)
         if item is None:
@@ -528,7 +542,7 @@ def quic_connections(rows, *, limit: int = 400) -> list[dict]:
         item["frames"] += 1
         try:
             item["bytes"] += int(float(length))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             pass
         if len(item["frames_list"]) < 12:
             item["frames_list"].append(frame)
@@ -745,6 +759,11 @@ def _quic_initial_crypto(packet: bytes) -> dict | None:
     return None
 
 
+#: Cap on the reassembled QUIC CRYPTO stream so a crafted offset cannot
+#: trigger a huge gap allocation.
+MAX_QUIC_CRYPTO_STREAM = 4 * 1024 * 1024
+
+
 def quic_initial_fingerprints(packets, *, protocol: str = "q") -> list[dict]:
     """Recover Client Hellos from raw QUIC Initial datagrams (no keylog).
 
@@ -758,18 +777,44 @@ def quic_initial_fingerprints(packets, *, protocol: str = "q") -> list[dict]:
     streams: dict[tuple[int, str], dict[int, bytes]] = {}
     labels: dict[tuple[int, str], list[str]] = {}
     scids: dict[tuple[int, str], str] = {}
-    for item in packets or []:
+    if isinstance(packets, (bytes, bytearray)):
+        packets = [bytes(packets)]
+    else:
+        try:
+            packets = list(packets or [])
+        except TypeError:
+            packets = []
+    for item in packets:
         if isinstance(item, (bytes, bytearray)):
             label, raw = "", bytes(item)
         else:
-            label, raw = str(item[0]), bytes(item[1])
+            try:
+                label = str(item[0])
+                value = item[1]
+            except (TypeError, IndexError, KeyError):
+                continue
+            if isinstance(value, (bytes, bytearray)):
+                raw = bytes(value)
+            elif isinstance(value, str):
+                raw = value.encode("latin-1", "replace")
+            else:
+                continue
         parsed = quic_initial_crypto(raw)
         if not parsed:
             continue
         key = (parsed["version"], parsed["dcid"])
         bucket = streams.setdefault(key, {})
         for offset, data in parsed["crypto"]:
-            bucket[offset] = data
+            try:
+                offset = int(offset)
+                data = bytes(data)
+            except (TypeError, ValueError):
+                continue
+            if offset < 0 or offset > MAX_QUIC_CRYPTO_STREAM:
+                continue
+            data = data[:MAX_QUIC_CRYPTO_STREAM - offset]
+            if data:
+                bucket[offset] = data
         scids.setdefault(key, parsed["scid"])
         if label:
             names = labels.setdefault(key, [])
@@ -783,10 +828,13 @@ def quic_initial_fingerprints(packets, *, protocol: str = "q") -> list[dict]:
             if offset + len(data) <= len(stream):
                 continue                    # duplicate / already covered
             if offset > len(stream):        # gap: pad and keep going
-                stream += b"\x00" * (offset - len(stream))
-                stream += data
-            else:
-                stream = stream[:offset] + data
+                gap = offset - len(stream)
+                if len(stream) + gap > MAX_QUIC_CRYPTO_STREAM:
+                    break
+                stream += b"\x00" * gap
+            stream = stream[:offset] + data
+            if len(stream) > MAX_QUIC_CRYPTO_STREAM:
+                stream = stream[:MAX_QUIC_CRYPTO_STREAM]
         if not stream.startswith(b"\x01"):  # handshake must start with CH
             continue
         hello = parse_client_hello(stream)

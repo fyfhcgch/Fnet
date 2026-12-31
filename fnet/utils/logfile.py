@@ -566,7 +566,7 @@ def _flatten_json(value, prefix: str = "", out: dict | None = None,
 def _parse_jsonl(payload: str, lineno: int, raw: str) -> LogRecord | None:
     try:
         value = json.loads(payload)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return None
     if not isinstance(value, dict):
         return None
@@ -639,7 +639,7 @@ def detect_format(lines: Iterable[str], name: str = "") -> str:
             try:
                 if isinstance(json.loads(line), dict):
                     return "jsonl"
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, RecursionError):
                 continue
     if suffix in (".csv", ".tsv"):
         return "csv"
@@ -665,9 +665,10 @@ def detect_format(lines: Iterable[str], name: str = "") -> str:
 
 def parse_text(text: str, name: str = "") -> LogFile:
     """Parse a log held in memory (used by tests and pasted input)."""
-    raw_lines = str(text or "").splitlines()
+    raw_text = str(text or "")
+    raw_lines = raw_text.splitlines()
     fmt = detect_format(raw_lines[:200], name)
-    return _parse_lines(raw_lines, name=name, fmt=fmt, size=len(text or ""))
+    return _parse_lines(raw_lines, name=name, fmt=fmt, size=len(raw_text))
 
 
 def parse_path(path: str | Path, limit: int = MAX_RECORDS) -> LogFile:
@@ -749,7 +750,10 @@ def _parse_lines(lines: list[str], name: str, fmt: str, size: int,
             records.append(_parse_csv_row(row, line, index))
             continue
         if fmt == "jsonl":
-            record = _parse_jsonl(line, index, line)
+            try:
+                record = _parse_jsonl(line, index, line)
+            except Exception:  # noqa: BLE001 - one bad line must not kill the file
+                record = None
             if record is None:
                 skipped += 1
             else:

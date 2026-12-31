@@ -222,6 +222,9 @@ def decrypt_candidates(data: bytes, keys: list[tuple[str, bytes]],
                 output.append(("-", "base64", blob))
             continue
         for key_label, key in keys:
+            if (not isinstance(key, (bytes, bytearray))
+                    or len(key) not in (16, 24, 32)):
+                continue
             if rule.cipher == "aes-cbc":
                 if rule.iv == "prefix" and len(blob) >= 32 and len(blob) % 16 == 0:
                     output.append((key_label, f"CBC(IV=前16字节)/{payload_label}",

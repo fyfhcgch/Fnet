@@ -43,9 +43,9 @@ RCON = (0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36,
 
 
 def _expand_key(key: bytes) -> tuple[list[list[int]], int]:
-    nk = len(key) // 4
-    if nk not in (4, 6, 8):
+    if len(key) not in (16, 24, 32):
         raise ValueError("AES key must be 16, 24 or 32 bytes")
+    nk = len(key) // 4
     nr = nk + 6
     words = [list(key[4 * i:4 * i + 4]) for i in range(nk)]
     for i in range(nk, 4 * (nr + 1)):

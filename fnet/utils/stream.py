@@ -53,13 +53,17 @@ class StreamData:
         """Return the frame that carried ``offset`` (best effort)."""
         if not self.segments:
             return ""
+        try:
+            position = max(0, int(offset))
+        except (TypeError, ValueError, OverflowError):
+            position = 0
         starts = [item[0] for item in self.segments]
-        index = bisect_right(starts, max(0, int(offset))) - 1
+        index = bisect_right(starts, position) - 1
         if index < 0:
             index = 0
         start, end, frame = self.segments[index]
         # Offsets inside a gap belong to the next captured segment.
-        if offset >= end and index + 1 < len(self.segments):
+        if position >= end and index + 1 < len(self.segments):
             return self.segments[index + 1][2]
         return frame or self.segments[index][2]
 
@@ -162,7 +166,12 @@ def reassemble_rows(rows, *, max_stream_bytes: int = MAX_STREAM_BYTES,
     groups: dict[tuple[str, str, str, str, str], list[_Segment]] = {}
     order = 0
     for row in rows or []:
-        values = list(row or []) + [""] * 8
+        try:
+            values = list(row or [])
+        except TypeError:
+            continue
+        values = (["" if value is None else str(value) for value in values]
+                  + [""] * 8)
         (frame, stream, src, sport, dst, dport, seq, raw) = values[:8]
         data = hex_to_bytes(raw)
         if not stream or not data:
@@ -173,13 +182,20 @@ def reassemble_rows(rows, *, max_stream_bytes: int = MAX_STREAM_BYTES,
         order += 1
 
     streams: list[StreamData] = []
-    remaining = max(0, int(max_total_bytes))
+    try:
+        remaining = max(0, int(max_total_bytes))
+    except (TypeError, ValueError, OverflowError):
+        remaining = MAX_TOTAL_BYTES
+    try:
+        stream_limit = max(0, int(max_stream_bytes))
+    except (TypeError, ValueError, OverflowError):
+        stream_limit = MAX_STREAM_BYTES
     for key, segments in groups.items():
         if remaining <= 0:
             break
         stream, src, sport, dst, dport = key
         data, spans, gaps, retransmits, truncated = _assemble(
-            segments, min(max_stream_bytes, remaining))
+            segments, min(stream_limit, remaining))
         remaining -= len(data)
         streams.append(StreamData(
             stream=stream, src=src, sport=sport, dst=dst, dport=dport,

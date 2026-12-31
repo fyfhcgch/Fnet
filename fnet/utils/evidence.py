@@ -235,7 +235,7 @@ def parse_suricata_eve(text: str,
             continue
         try:
             data = json.loads(line)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             continue
         if not isinstance(data, dict):
             continue
@@ -248,7 +248,7 @@ def parse_suricata_eve(text: str,
         try:
             severity = (int(alert["severity"])
                         if alert.get("severity") is not None else None)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             severity = None
         if event_type == "alert":
             summary = signature or "alert"
@@ -452,7 +452,7 @@ def parse_zeek(text: str) -> list[dict]:
         if line.lstrip().startswith("{"):
             try:
                 record = json.loads(line)
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, RecursionError):
                 continue
             if isinstance(record, dict):
                 events.append(_zeek_json_event(record))
@@ -484,7 +484,7 @@ def detect_format(text: str) -> str | None:
             continue
         try:
             record = json.loads(stripped)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             continue
         if not isinstance(record, dict):
             continue
@@ -521,7 +521,7 @@ def parse_events(text: str) -> list[dict]:
             continue
         try:
             record = json.loads(line)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             continue
         if not isinstance(record, dict):
             continue
@@ -586,7 +586,10 @@ def correlate(events: Iterable[dict], findings: Iterable[dict],
             continue
         event_ips = {str(event.get("src_ip") or ""), str(event.get("dst_ip") or "")}
         event_ips.discard("")
-        event_ports = {event.get("src_port"), event.get("dst_port")}
+        try:
+            event_ports = {event.get("src_port"), event.get("dst_port")}
+        except TypeError:
+            event_ports = set()
         event_ports.discard(None)
         event_epoch = event.get("epoch")
         if not isinstance(event_epoch, (int, float)) or isinstance(event_epoch, bool):
