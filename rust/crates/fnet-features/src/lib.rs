@@ -4,9 +4,20 @@
 //! [`handler_registry`]; unported handlers are handled by the registry itself
 //! (warn + continue).
 
+pub mod arp;
+pub mod codec;
 pub mod common;
+pub mod flows;
+pub mod flows_mail;
+pub mod flows_mysql;
 pub mod http;
+pub mod mail;
+pub mod mysql;
+pub mod payload_bin;
+pub mod stream;
 pub mod text_scan;
+pub mod tunnel;
+pub mod util;
 
 use fnet_core::handler::{HandlerFn, HandlerRegistry};
 
@@ -39,6 +50,17 @@ pub fn handler_registry() -> HandlerRegistry {
         text_scan::keyword_scan as HandlerFn,
     );
     registry.register("http.extract", http::extract as HandlerFn);
+    registry.register("flows.tcp", flows::tcp as HandlerFn);
+    registry.register("flows.udp", flows::udp as HandlerFn);
+    registry.register("flows.dns", flows::dns as HandlerFn);
+    registry.register("flows.icmp", flows::icmp as HandlerFn);
+    registry.register("flows.telnet", flows::telnet as HandlerFn);
+    registry.register("flows.ftp", flows::ftp as HandlerFn);
+    registry.register("flows.smtp", flows_mail::smtp as HandlerFn);
+    registry.register("flows.mysql", flows_mysql::mysql as HandlerFn);
+    registry.register("flows.gtp", flows::gtp as HandlerFn);
+    registry.register("flows.scan", flows::scan as HandlerFn);
+    registry.register("arp.analyze", arp::analyze as HandlerFn);
     registry
 }
 

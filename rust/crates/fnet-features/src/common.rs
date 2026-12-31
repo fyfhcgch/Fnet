@@ -121,6 +121,37 @@ pub fn table(
     }
 }
 
+
+/// Python ``str.splitlines()`` (splits on the Unicode line boundaries).
+fn python_splitlines(text: &str) -> Vec<&str> {
+    let mut lines: Vec<&str> = Vec::new();
+    let mut start = 0usize;
+    let mut chars = text.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        let is_break = matches!(
+            ch,
+            '\n' | '\r' | '\u{000b}' | '\u{000c}' | '\u{001c}' | '\u{001d}'
+                | '\u{001e}' | '\u{0085}' | '\u{2028}' | '\u{2029}'
+        );
+        if !is_break {
+            continue;
+        }
+        lines.push(&text[start..index]);
+        let mut next = index + ch.len_utf8();
+        if ch == '\r' {
+            if let Some((next_index, '\n')) = chars.peek().copied() {
+                chars.next();
+                next = next_index + 1;
+            }
+        }
+        start = next;
+    }
+    if start < text.len() {
+        lines.push(&text[start..]);
+    }
+    lines
+}
+
 pub fn payload_lines(
     ctx: &FeatureContext,
     title: &str,
@@ -153,7 +184,7 @@ pub fn payload_lines(
                 continue;
             }
             let text = payload_text_bytes(&data).replace('\r', "");
-            for line in text.lines() {
+            for line in python_splitlines(&text) {
                 let line = line.trim();
                 if line.is_empty() {
                     continue;
