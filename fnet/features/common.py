@@ -10,12 +10,32 @@ from fnet.utils.pcap import hex_to_bytes, payload_text, printable_ratio
 MAX_LOG_LINES = 1200
 
 
+def _missing_protocols(ctx: FeatureContext, display_filter: str,
+                       extra: list[str] | None):
+    if ctx.tshark is None or extra or not display_filter:
+        return None
+    lookup = getattr(ctx.tshark, "filter_missing_protocols", None)
+    if not callable(lookup):
+        return None
+    try:
+        return lookup(ctx.pcap, display_filter, cancel=ctx.cancel)
+    except Exception:  # noqa: BLE001 - 短路判断失败时照常执行查询
+        return None
+
+
 def tshark_rows(ctx: FeatureContext, fields: list[str], display_filter: str = "",
                 limit: int = 5000, extra: list[str] | None = None) -> list[list[str]]:
     if ctx.tshark is None:
         ctx.report("该功能需要 tshark，请先安装 Wireshark/tshark", "error")
         return []
     ctx.check_cancel()
+    missing = _missing_protocols(ctx, display_filter, extra)
+    if missing:
+        from fnet.tools.runner import protocol_label
+
+        ctx.report(f"抓包中未出现 {protocol_label(missing)} 协议，跳过", "info")
+        ctx.check_cancel()
+        return []
     rows = ctx.tshark.fields(ctx.pcap, fields, display_filter,
                              extra=extra, cancel=ctx.cancel)
     ctx.check_cancel()

@@ -29,6 +29,17 @@ JobManager ─────────────►  worker thread
 - **取消**：`Job.cancel_event` 由 `/api/jobs/<id>/cancel` 设置；tshark 子进程
   通过 `run(..., cancel=event)` 被终止，功能处理器在循环中调用
   `ctx.check_cancel()` 主动退出。
+- **单任务 tshark 缓存**：`Job.tshark_cache` 持有 `TSharkMemoryCache`（线程安全
+  LRU，默认 32 MB / 256 条，按抓包路径+大小+mtime、tshark 路径、字段、filter、
+  extra 与解析上限作键），同一任务的功能/分片/同进程续跑共享，任务终态或取消
+  后清空，不同任务与抓包互不串用。它优先于磁盘 TSV 缓存（`tshark_cache`），
+  但 `tshark_cache=0` 只关闭磁盘缓存，内存缓存仍可用（可用可选配置
+  `tshark_mem_cache=0` 关闭）。
+- **协议前置短路**：`TShark.protocols()` 每个任务/抓包只运行一次
+  `tshark -q -z io,phs` 并缓存协议集合；`TShark.filter_missing_protocols()` 对
+  display filter 做保守的三值解析（只认可正向协议字段，不处理取反/未知表达式），
+  能证明结果为空时跳过子进程并在任务日志写“抓包中未出现 XXX 协议，跳过”。
+  `tshark_rows()` 与 `export_objects()` 共用该判断；探测失败时不做任何跳过。
 - **输出**：每个任务有独立目录 `~/.cache/fnet/jobs/<job-id>/`，报告会写成
   `report.txt`、`report.md` 与自包含的 `report.html`，结构化结果写成
   `findings.json` 与 `findings.csv`，其余为功能导出的文件
@@ -87,7 +98,7 @@ JobManager ─────────────►  worker thread
 | 结果 | `fnet/findings.py` | 结构化结果的格式、筛选、CSV 导出 |
 | 报告 | `fnet/report.py` | Markdown/HTML 报告渲染、章节选择、旧报告反解 |
 | 功能 | `fnet/features/` | 56 个分析功能，按主题拆文件；`logs.py` 处理文本日志 |
-| 外部工具 | `fnet/tools/runner.py` | 工具发现、子进程、tshark 字段校验 |
+| 外部工具 | `fnet/tools/runner.py` | 工具发现、子进程、tshark 字段校验、单任务内存缓存与协议前置短路 |
 | 工具库 | `fnet/utils/` | 编解码、AES/RC4/MD4/RSA/GCM、pcap 辅助、TCP 流重组、RESP/PostgreSQL/BSON-MongoDB/WebSocket/MySQL 解析、Kerberos 原语、DNS/ICMP 隧道、邮件 MIME、WPA CCMP 解密、规则解析、文本日志格式识别（`logfile.py`） |
 | 配置 | `fnet/config.py` | `config.ini` 默认值、读写、最近文件 |
 
