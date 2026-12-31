@@ -35,6 +35,7 @@ const DEFAULT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("font_size", "12"),
             ("theme", "dark"),
             ("thread_count", "50"),
+            ("feature_parallelism", "0"),
             ("tshark", ""),
             ("wireshark", ""),
             ("host", "127.0.0.1"),
@@ -47,6 +48,7 @@ const DEFAULT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("tshark_mem_cache", "1"),
             ("tshark_mem_cache_max_mb", "32"),
             ("tshark_protocol_prefilter", "1"),
+            ("tshark_max_concurrency", "0"),
             ("tshark_cache_max_mb", "512"),
             ("tshark_cache_ttl_days", "14"),
             ("tshark_retry", "1"),
@@ -478,6 +480,13 @@ mod tests {
         assert_eq!(rules.len(), 95);
         assert_eq!(rules[0], r"(flag\{.+?\}|ctfshow\{.+?\}|hgame\{.+?\}|begin\{.+?\}|ctf\{.+?\})");
         assert_eq!(rules.last().unwrap(), "flag");
+    }
+
+    #[test]
+    fn parallelism_defaults_are_auto() {
+        let (_dir, config) = temp_config();
+        assert_eq!(config.get("feature_parallelism", "config", ""), "0");
+        assert_eq!(config.get("tshark_max_concurrency", "config", ""), "0");
     }
 
     #[test]
