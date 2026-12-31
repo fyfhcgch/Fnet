@@ -796,6 +796,8 @@
     applyLanguage(state.meta.language
       || localStorage.getItem("fnet.lang") || "zh");
     bindEvents();
+    switchTab("log");
+    syncSidebarAccessibility();
     restoreLocalSettings();
     restoreFindingsColumns();
     applyTheme(state.meta.theme || localStorage.getItem("fnet.theme") || "dark");
@@ -4954,14 +4956,34 @@
     return MOBILE_QUERY.matches;
   }
 
+  function syncSidebarAccessibility() {
+    const sidebar = $("#sidebar");
+    const app = $("#app");
+    if (!sidebar) return;
+    const mobile = isMobileLayout();
+    const drawerOpen = sidebar.classList.contains("open");
+    const collapsed = !!(app && app.classList.contains("sidebar-collapsed"));
+    const hidden = mobile ? !drawerOpen : collapsed;
+    sidebar.inert = hidden;
+    if (hidden) sidebar.setAttribute("aria-hidden", "true");
+    else sidebar.removeAttribute("aria-hidden");
+    const toggle = $("#sidebar-toggle");
+    if (toggle) {
+      toggle.setAttribute("aria-expanded", String(mobile ? drawerOpen : !collapsed));
+    }
+  }
+
   function setSidebarDrawer(open) {
     const sidebar = $("#sidebar");
     const backdrop = $("#sidebar-backdrop");
-    const toggle = $("#sidebar-toggle");
     if (!sidebar) return;
+    if (!open && isMobileLayout() && sidebar.contains(document.activeElement)) {
+      const toggle = $("#sidebar-toggle");
+      if (toggle) toggle.focus();
+    }
     sidebar.classList.toggle("open", open);
     if (backdrop) backdrop.classList.toggle("hidden", !open);
-    if (toggle) toggle.setAttribute("aria-expanded", String(open));
+    syncSidebarAccessibility();
   }
 
   function closeSidebarDrawer() {
@@ -4976,9 +4998,8 @@
       return;
     }
     const app = $("#app");
-    const collapsed = app.classList.toggle("sidebar-collapsed");
-    const toggle = $("#sidebar-toggle");
-    if (toggle) toggle.setAttribute("aria-expanded", String(!collapsed));
+    app.classList.toggle("sidebar-collapsed");
+    syncSidebarAccessibility();
   }
 
   function bindEvents() {
@@ -5111,15 +5132,7 @@
     const sidebarBackdrop = $("#sidebar-backdrop");
     if (sidebarBackdrop) sidebarBackdrop.addEventListener("click", closeSidebarDrawer);
     if (MOBILE_QUERY.addEventListener) {
-      MOBILE_QUERY.addEventListener("change", () => {
-        setSidebarDrawer(false);
-        const app = $("#app");
-        const toggle = $("#sidebar-toggle");
-        if (toggle && app) {
-          toggle.setAttribute("aria-expanded",
-            String(!app.classList.contains("sidebar-collapsed")));
-        }
-      });
+      MOBILE_QUERY.addEventListener("change", () => setSidebarDrawer(false));
     }
 
     $("#batch-refresh").addEventListener("click", () => {
@@ -5241,22 +5254,20 @@
       downloadText(`fnet-log-${Date.now()}.txt`, text || "（无日志）");
     });
 
-    $$(".tab").forEach((tab) => {
-      tab.addEventListener("click", () => {
-        switchTab(tab.dataset.tab);
-        if (isMobileLayout()) closeSidebarDrawer();
-        if (tab.dataset.tab === "history") {
-          loadHistory().catch((error) => toast(error.message, "error", 7000));
-        }
-        if (tab.dataset.tab === "findings") {
-          loadFindings(state.jobId, { quiet: true });
-        }
-        if (tab.dataset.tab === "batch") {
-          pollBatch();
-        }
-        if (tab.dataset.tab === "viz") {
-          loadViz().catch((error) => toast(error.message, "error", 7000));
-        }
+    const tabs = $$(".tab");
+    tabs.forEach((tab, index) => {
+      tab.addEventListener("click", () => activateTab(tab));
+      tab.addEventListener("keydown", (event) => {
+        let next = -1;
+        if (event.key === "ArrowRight") next = (index + 1) % tabs.length;
+        else if (event.key === "ArrowLeft") next = (index - 1 + tabs.length) % tabs.length;
+        else if (event.key === "Home") next = 0;
+        else if (event.key === "End") next = tabs.length - 1;
+        else return;
+        event.preventDefault();
+        const target = tabs[next];
+        target.focus();
+        activateTab(target);
       });
     });
 
@@ -5486,6 +5497,24 @@
       panel.classList.toggle("active", active);
       panel.hidden = !active;
     });
+  }
+
+  function activateTab(tab) {
+    if (!tab) return;
+    switchTab(tab.dataset.tab);
+    if (isMobileLayout()) closeSidebarDrawer();
+    if (tab.dataset.tab === "history") {
+      loadHistory().catch((error) => toast(error.message, "error", 7000));
+    }
+    if (tab.dataset.tab === "findings") {
+      loadFindings(state.jobId, { quiet: true });
+    }
+    if (tab.dataset.tab === "batch") {
+      pollBatch();
+    }
+    if (tab.dataset.tab === "viz") {
+      loadViz().catch((error) => toast(error.message, "error", 7000));
+    }
   }
 
   /* ------------------------------------------------------------- actions */

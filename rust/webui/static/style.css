@@ -2075,19 +2075,22 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
     width: min(380px, 90vw);
     z-index: 120;
     transform: translateX(-102%);
-    transition: transform 260ms var(--ease-out);
+    transition: transform 260ms var(--ease-out), visibility 0s linear 260ms;
     background: color-mix(in srgb, var(--panel) 98%, transparent);
     border-right: 1px solid var(--line);
     box-shadow: var(--shadow-lg);
     padding: 12px;
     opacity: 1;
-    visibility: visible;
+    visibility: hidden;
   }
-  .sidebar.open { transform: none; }
+  .sidebar.open {
+    transform: none;
+    visibility: visible;
+    transition: transform 260ms var(--ease-out), visibility 0s linear 0s;
+  }
   #app.sidebar-collapsed .sidebar {
     padding: 12px;
     opacity: 1;
-    visibility: visible;
     border-right: 1px solid var(--line);
   }
   .sidebar-mobile-head { display: flex; }
