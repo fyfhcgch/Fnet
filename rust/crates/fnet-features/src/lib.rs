@@ -8,8 +8,12 @@ pub mod arp;
 pub mod audit;
 pub mod bluetooth;
 pub mod codec;
+pub mod codec_w1f;
 pub mod common;
 pub mod crypto;
+pub mod crypto_w1f;
+pub mod cs;
+pub mod entropy;
 pub mod evidence;
 pub mod flag_deep;
 pub mod flows;
@@ -23,18 +27,25 @@ pub mod logs;
 pub mod mail;
 pub mod misc;
 pub mod mysql;
+pub mod openssl_enc;
+pub mod openssl_file;
 pub mod payload_bin;
 pub mod pyutil;
 pub mod pyutil_w1g;
+pub mod quicinit;
+pub mod rdp;
 pub mod sql;
 pub mod stream;
 pub mod text_decode;
 pub mod text_scan;
+pub mod tls;
+pub mod tlsdeep;
 pub mod tunnel;
 pub mod usb;
 pub mod util;
 pub mod webshell;
 pub mod webshell_rules;
+pub mod wifi;
 
 use fnet_core::handler::{HandlerFn, HandlerRegistry};
 
@@ -108,6 +119,15 @@ pub fn handler_registry() -> HandlerRegistry {
     registry.register("misc.scsi", misc::scsi as HandlerFn);
     registry.register("misc.ipid", misc::ipid as HandlerFn);
     registry.register("flows.bluetooth", bluetooth::bluetooth as HandlerFn);
+    registry.register("tls.decrypt", tls::decrypt as HandlerFn);
+    registry.register("tls.quic", tls::quic as HandlerFn);
+    registry.register("wifi.crack", wifi::crack as HandlerFn);
+    registry.register("cs.analyze", cs::analyze as HandlerFn);
+    registry.register("rdp.handler", rdp::handler as HandlerFn);
+    registry.register(
+        "openssl_file.detect_encrypted_files",
+        openssl_file::detect_encrypted_files as HandlerFn,
+    );
     registry
 }
 
