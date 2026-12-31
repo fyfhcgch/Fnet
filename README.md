@@ -42,7 +42,7 @@ python3 -m fnet capture.pcapng          # 启动并预选流量包
 python3 -m fnet access.log              # 启动并预选文本日志
 python3 -m fnet capture.pcapng --features checkBox_10,http.extract
 python3 -m fnet --doctor                # 检查 tshark / java / hashcat 等
-python3 -m fnet --list-features         # 列出 56 个功能与复选框编号
+python3 -m fnet --list-features         # 列出 57 个功能与复选框编号
 ```
 
 WebUI 顶栏可切换中文 / English；大文件上传显示进度并可按 `Esc` 取消，
@@ -64,7 +64,7 @@ fnet
 # 运行默认勾选的功能，日志直接打印到终端
 python3 -m fnet -C capture.pcapng
 
-# 运行全部 56 个功能
+# 运行全部 57 个功能
 python3 -m fnet -C capture.pcapng --all
 
 # 直接分析文本日志：默认选中 5 项日志功能，不需要 tshark
@@ -77,6 +77,9 @@ python3 -m fnet -C docker.log --features checkBox_65 \
 
 # 工控：Modbus 寄存器隐写检测（自动解码藏进寄存器写请求的 ASCII/flag）
 python3 -m fnet -C modbus_traffic.pcap --features checkBox_11
+
+# SNMP：community 凭据、OID/值、SNMPv3 USM 用户与 Trap 目标
+python3 -m fnet -C snmp_traffic.pcap --features checkBox_67
 
 # 只运行指定功能（复选框编号或 handler 均可）
 python3 -m fnet -C capture.pcapng --features checkBox_10,webshell.decrypt
@@ -131,11 +134,11 @@ fnet --clean-cache
 
 ## WebUI 界面
 
-![Fnet WebUI：左侧 56 个功能的勾选面板，右侧分析结果表格与统计图表](docs/images/webui.webp)
+![Fnet WebUI：左侧 57 个功能的勾选面板，右侧分析结果表格与统计图表](docs/images/webui.webp)
 
 | 区域       | 说明                                                                                                             |
 | ---------- | ---------------------------------------------------------------------------------------------------------------- |
-| 左侧功能栏 | 56 个功能按 14 个分类折叠展示，可全选/全不选                                                                 |
+| 左侧功能栏 | 57 个功能按 14 个分类折叠展示，可全选/全不选                                                                 |
 | 顶部       | 全局功能搜索、文件/统计/设置/工具菜单、tshark 状态、语言切换、主题切换                                           |
 | 主区域     | 分析日志、分析结果、产出文件、批量队列、统计图表、任务历史、文本工具、关于                                        |
 | 分析结果   | 凭据、哈希、flag、导出文件等汇总为表格：新增“时间”列、默认按时间倒序，支持筛选、搜索、分页、列显示/隐藏、批量复制、按帧号跳转与 CSV 导出 |
@@ -246,7 +249,7 @@ Fnet/
 │   ├── findings.py        结构化结果（类别、级别、筛选、CSV）
 │   ├── report.py          纯文本/Markdown/HTML 报告渲染与章节选择
 │   ├── config.py          config.ini 读写与默认值
-│   ├── features/          56 个分析功能（按主题拆分）
+│   ├── features/          57 个分析功能（按主题拆分）
 │   ├── tools/runner.py    外部工具发现与 tshark 封装
 │   ├── utils/             编解码、AES/RC4/MD4/RSA、pcap、TCP 流重组、
 │   │                      MySQL/Kerberos/邮件/隧道/WPA/规则/日志解析

@@ -97,7 +97,7 @@ JobManager ─────────────►  worker thread
 | 实时抓包 | `fnet/live.py` | tshark 网卡枚举与单实例抓包控制 |
 | 结果 | `fnet/findings.py` | 结构化结果的格式、筛选、CSV 导出 |
 | 报告 | `fnet/report.py` | Markdown/HTML 报告渲染、章节选择、旧报告反解 |
-| 功能 | `fnet/features/` | 56 个分析功能，按主题拆文件；`logs.py` 处理文本日志 |
+| 功能 | `fnet/features/` | 57 个分析功能，按主题拆文件；`logs.py` 处理文本日志 |
 | 外部工具 | `fnet/tools/runner.py` | 工具发现、子进程、tshark 字段校验、单任务内存缓存与协议前置短路 |
 | 工具库 | `fnet/utils/` | 编解码、AES/RC4/MD4/RSA/GCM、pcap 辅助、TCP 流重组、RESP/PostgreSQL/BSON-MongoDB/WebSocket/MySQL 解析、Kerberos 原语、DNS/ICMP 隧道、邮件 MIME、WPA CCMP 解密、规则解析、文本日志格式识别（`logfile.py`） |
 | 配置 | `fnet/config.py` | `config.ini` 默认值、读写、最近文件 |

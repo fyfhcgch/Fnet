@@ -15,7 +15,7 @@ description: 把 pcap 或文本日志拖进浏览器，勾选需要的检查项�
   <p class="cta-row">
     <a class="btn" href="{{ '/manual/tutorial/' | relative_url }}">开始实战</a>
     <a class="btn ghost" href="{{ '/manual/install/' | relative_url }}">安装与启动</a>
-    <a class="btn ghost" href="{{ '/manual/features/' | relative_url }}">浏览 56 项功能</a>
+    <a class="btn ghost" href="{{ '/manual/features/' | relative_url }}">浏览 57 项功能</a>
     <a class="btn ghost" href="https://github.com/fyfhcgch/Fnet">GitHub 仓库</a>
     {%- if site.version %}
     <span class="badge version-badge">v{{ site.version }}</span>
@@ -92,7 +92,7 @@ description: 把 pcap 或文本日志拖进浏览器，勾选需要的检查项�
 
 <p class="shot">
   <img src="{{ '/assets/images/webui.webp' | relative_url }}"
-       alt="Fnet WebUI：左侧 56 个功能的勾选面板，右侧分析结果表格">
+       alt="Fnet WebUI：左侧 57 个功能的勾选面板，右侧分析结果表格">
 </p>
 <p class="shot-caption">真实界面截图：暖夜主题下的分析结果页</p>
 
@@ -105,7 +105,7 @@ description: 把 pcap 或文本日志拖进浏览器，勾选需要的检查项�
   </div>
   <div class="card">
     <h3>按赛题组织功能</h3>
-    <p>56 个分析功能分成 14 类：从 flag 扫描、文本日志、HTTP 与 Webshell，到工控、无线、TLS 解密。</p>
+    <p>57 个分析功能分成 14 类：从 flag 扫描、文本日志、HTTP 与 Webshell，到工控、无线、TLS 解密。</p>
   </div>
   <div class="card">
     <h3>结果能带走</h3>
@@ -221,9 +221,9 @@ python3 -m fnet</code></pre>
     <p>NTLM 哈希与 Kerberos 票据；keytab/口令/原始密钥解密、PAC 与用户时间线，输出 hashcat 格式；无 hashcat 时也可离线验证 NetNTLMv2 密码并派生 SMB 密码候选。</p>
   </div>
   <div class="card">
-    <span class="badge">18 项</span>
+    <span class="badge">19 项</span>
     <h3>协议流量</h3>
-    <p>TCP / UDP / DNS / ICMP / FTP / SMTP / Telnet / MySQL / ARP / GTP / LDAP / SMB / MongoDB / PostgreSQL / Redis / SSH；DNS/ICMP 隧道重组、邮件附件、MySQL 结果集与 LOAD，数据库与 SSH 会话凭据还原；SMB 加密链路智能串联。</p>
+    <p>TCP / UDP / DNS / ICMP / FTP / SMTP / Telnet / MySQL / ARP / GTP / LDAP / SMB / MongoDB / PostgreSQL / Redis / SSH / SNMP；DNS/ICMP 隧道重组、邮件附件、MySQL 结果集与 LOAD，数据库与 SSH 会话凭据还原、SNMP community/用户与 OID 还原；SMB 加密链路智能串联。</p>
   </div>
   <div class="card">
     <span class="badge">7 项</span>
@@ -283,7 +283,7 @@ python3 -m fnet</code></pre>
   <li>
     <a href="{{ '/manual/features/' | relative_url }}">
       <strong>功能清单</strong>
-      <span>56 项功能的作用、复选框编号与所需工具</span>
+      <span>57 项功能的作用、复选框编号与所需工具</span>
     </a>
   </li>
   <li>
