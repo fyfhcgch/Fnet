@@ -263,13 +263,9 @@ fn octets_text(data: &[u8]) -> String {
     let Ok(text) = std::str::from_utf8(data) else {
         return hex::encode(data);
     };
-    let printable = text.chars().all(|ch| {
-        ch == ' '
-            || ch == '\t'
-            || ch == '\r'
-            || ch == '\n'
-            || (!ch.is_control() && !matches!(ch, '\u{2028}' | '\u{2029}'))
-    });
+    let printable = text
+        .chars()
+        .all(|ch| matches!(ch, '\t' | '\r' | '\n') || crate::pyutil::is_printable_char(ch));
     if printable {
         text.to_string()
     } else {
@@ -666,12 +662,44 @@ impl Row {
     }
 }
 
+fn decode_py_hex(token: &str) -> Option<Vec<u8>> {
+    let bytes = token.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    let mut index = 0usize;
+    while index < bytes.len() {
+        while index < bytes.len() && matches!(bytes[index], b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) {
+            index += 1;
+        }
+        if index >= bytes.len() {
+            break;
+        }
+        let high = hex_nibble(bytes[index])?;
+        index += 1;
+        if index >= bytes.len() {
+            return None;
+        }
+        let low = hex_nibble(bytes[index])?;
+        index += 1;
+        out.push((high << 4) | low);
+    }
+    Some(out)
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 fn payload_bytes(row: &Row) -> Vec<u8> {
     let raw = row.get("udp.payload").trim().replace(':', "");
     if raw.is_empty() || raw.len() % 2 != 0 {
         return Vec::new();
     }
-    hex::decode(raw).unwrap_or_default()
+    decode_py_hex(&raw).unwrap_or_default()
 }
 
 fn split_joined(value: &str) -> Vec<String> {
@@ -695,9 +723,9 @@ fn varbinds_from_fields(row: &Row) -> Vec<Varbind> {
     for (field, type_name) in TSHARK_VALUE_FIELDS {
         for token in split_joined(row.get(field)) {
             let value = if *field == "snmp.value.octets" {
-                match hex::decode(&token) {
-                    Ok(bytes) => octets_text(&bytes),
-                    Err(_) => token,
+                match decode_py_hex(&token) {
+                    Some(bytes) => octets_text(&bytes),
+                    None => token,
                 }
             } else {
                 token
@@ -2106,5 +2134,42 @@ mod tests {
         assert_eq!(csv_escape("a,b"), "\"a,b\"");
         assert_eq!(csv_escape("a\"b"), "\"a\"\"b\"");
         assert_eq!(csv_escape("plain"), "plain");
+    }
+
+    #[test]
+    fn octets_text_uses_python_printability() {
+        assert_eq!(octets_text(b"hello world"), "hello world");
+        assert_eq!(octets_text(b"a\tb\r\nc"), "a\tb\r\nc");
+        assert_eq!(octets_text("abc\u{00a0}def".as_bytes()), "616263c2a0646566");
+        assert_eq!(octets_text("abc\u{200b}def".as_bytes()), "616263e2808b646566");
+        assert_eq!(
+            octets_text("abc\u{2066}def".as_bytes()),
+            hex::encode("abc\u{2066}def")
+        );
+        assert_eq!(octets_text(&[0xff]), "ff");
+        assert_eq!(octets_text(b""), "");
+    }
+
+    #[test]
+    fn varbind_octets_accept_python_fromhex_whitespace() {
+        let mut row = Row::default();
+        row.values.insert("snmp.name".into(), "1.3.6.1.2.1.1.1.0".into());
+        row.values.insert("snmp.value.octets".into(), "66 6c".into());
+        let varbinds = varbinds_from_fields(&row);
+        assert_eq!(varbinds.len(), 1);
+        assert_eq!(varbinds[0].value, "fl");
+
+        let mut row = Row::default();
+        row.values.insert("snmp.name".into(), "1.3.6.1.2.1.1.1.0".into());
+        row.values.insert("snmp.value.octets".into(), "6 6".into());
+        let varbinds = varbinds_from_fields(&row);
+        assert_eq!(varbinds[0].value, "6 6");
+
+        let mut row = Row::default();
+        row.values.insert("udp.payload".into(), "66 6c 7a".into());
+        assert_eq!(payload_bytes(&row), vec![b'f', b'l', b'z']);
+        let mut row = Row::default();
+        row.values.insert("udp.payload".into(), "66 6c".into());
+        assert!(payload_bytes(&row).is_empty());
     }
 }

@@ -14,7 +14,6 @@ use fnet_core::pcap::{hex_to_bytes, payload_text_bytes, printable_ratio};
 use num_bigint::BigUint;
 use regex::bytes::Regex as BytesRegex;
 use regex::Regex;
-use serde_json::Value;
 
 use crate::common::{clean_cell, tshark_rows};
 use crate::crypto_w1e::{
@@ -148,20 +147,7 @@ fn py_splitlines(text: &str) -> Vec<String> {
 }
 
 fn param_truthy_str(ctx: &FeatureContext, name: &str) -> String {
-    match ctx.params.get(name) {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Bool(true)) => "True".to_string(),
-        Some(Value::Bool(false)) => String::new(),
-        Some(Value::Number(number)) => {
-            if number.as_f64().map(|value| value == 0.0).unwrap_or(false) {
-                String::new()
-            } else {
-                number.to_string()
-            }
-        }
-        Some(other) => other.to_string(),
-    }
+    crate::pyutil::param_or_str(&ctx.params, name, "")
 }
 
 fn bytes_fromhex(value: &str) -> Option<Vec<u8>> {
@@ -397,15 +383,11 @@ pub fn meterpreter_stage_uri(uri: &str) -> Option<StageUri> {
         });
     }
     for offset in [0usize, 1usize] {
-        let target = if offset == 0 {
-            path
-        } else {
-            path.get(offset..).unwrap_or("")
-        };
+        let target: String = path.chars().skip(offset).collect();
         if target.is_empty() {
             continue;
         }
-        let value = checksum8(target);
+        let value = checksum8(&target);
         if value == 92 {
             return Some(StageUri {
                 checksum: Some(value),
@@ -1030,6 +1012,18 @@ pub fn decrypt_session(blob: &[u8], key: &[u8]) -> Option<DecryptInfo> {
     None
 }
 
+pub fn sliver_aesgcm_decrypt(blob: &[u8], key: &[u8]) -> Option<Vec<u8>> {
+    if blob.len() < 12 + 16 || !matches!(key.len(), 16 | 32) {
+        return None;
+    }
+    let (plain, valid) = aes_gcm_decrypt(&blob[12..], key, &blob[..12], &[], 16);
+    if valid && !plain.is_empty() {
+        Some(plain)
+    } else {
+        None
+    }
+}
+
 fn whitespace_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"\s+").unwrap())
@@ -1650,12 +1644,19 @@ fn tlv_candidates(data: &[u8]) -> Vec<(u64, usize)> {
     best
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SliverTlv {
+    pub tag: u64,
+    pub len: usize,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SliverSummary {
     pub envelope: Option<Envelope>,
     pub text: String,
     pub flags: Vec<String>,
     pub tlv_like: bool,
+    pub tlv: Vec<SliverTlv>,
 }
 
 pub fn sliver_summary(plaintext: &[u8]) -> SliverSummary {
@@ -1685,6 +1686,11 @@ pub fn sliver_summary(plaintext: &[u8]) -> SliverSummary {
         let pairs = tlv_candidates(plaintext);
         if !pairs.is_empty() {
             summary.tlv_like = true;
+            summary.tlv = pairs
+                .into_iter()
+                .take(16)
+                .map(|(tag, len)| SliverTlv { tag, len })
+                .collect();
         }
     }
     summary
@@ -2124,6 +2130,36 @@ pub fn iter_packets(
         }
     }
     packets
+}
+
+pub fn looks_like_xor_meterpreter(data: &[u8]) -> bool {
+    if data.len() < LEGACY_HEADER_SIZE {
+        return false;
+    }
+    !iter_packets(data, None, 4096, 1).is_empty()
+}
+
+pub fn decrypt_packet_body(data: &[u8], packet: &MPacket, key: &[u8]) -> Option<Vec<u8>> {
+    if key.is_empty() || !packet.encrypted {
+        return None;
+    }
+    let header = if packet.version == "modern" {
+        MODERN_HEADER_SIZE
+    } else {
+        LEGACY_HEADER_SIZE
+    };
+    let start = packet.offset.saturating_add(header);
+    let end = packet.offset.saturating_add(packet.total);
+    if start > end || end > data.len() {
+        return None;
+    }
+    let body = xor_bytes(&data[start..end], &packet.xor_key);
+    let (plain, reason) = decrypt_body(&body, packet.encrypt_flags, key);
+    if reason.is_empty() {
+        plain
+    } else {
+        None
+    }
 }
 
 fn tolerant_b64decode(value: &str, urlsafe: bool) -> Option<Vec<u8>> {
@@ -3629,6 +3665,19 @@ mod tests {
         assert_eq!(with[0].command_hex(), "0x0000000a");
         assert!(with[0].tlvs.iter().any(|tlv| tlv.name == "STRING"));
         assert!(iter_packets(b"HTTP/1.1 200 OK".repeat(8).as_slice(), None, 4096, 1000).is_empty());
+        assert!(looks_like_xor_meterpreter(&data));
+        assert!(looks_like_xor_meterpreter(&encrypted));
+        assert!(!looks_like_xor_meterpreter(b""));
+        assert!(!looks_like_xor_meterpreter(&b"HTTP/1.1 200 OK".repeat(8)));
+        assert_eq!(
+            decrypt_packet_body(&encrypted, &without[0], &key).unwrap(),
+            build_tlvs()
+        );
+        assert_eq!(
+            decrypt_packet_body(&encrypted, &with[0], &key).unwrap(),
+            build_tlvs()
+        );
+        assert!(decrypt_packet_body(&encrypted, &with[0], &[]).is_none());
     }
 
     #[test]
@@ -3701,5 +3750,54 @@ mod tests {
         assert_eq!(full.confidence, 95);
         assert_eq!(full.details, vec!["age-marker: full"]);
         assert!(classify_key_exchange(b"short", "").is_none());
+    }
+
+    #[test]
+    fn sliver_summary_includes_tlv_pairs() {
+        let tlv = b"\x01\x03abc\x02\x03def";
+        let summary = sliver_summary(tlv);
+        assert!(summary.tlv_like);
+        assert_eq!(summary.tlv.len(), 2);
+        assert_eq!(summary.tlv[0], SliverTlv { tag: 1, len: 3 });
+        assert_eq!(summary.tlv[1], SliverTlv { tag: 2, len: 3 });
+
+        let envelope = b"\x08\x2a\x10\x07";
+        let summary = sliver_summary(envelope);
+        assert!(!summary.tlv_like);
+        assert!(summary.tlv.is_empty());
+
+        let mut many = Vec::new();
+        for index in 0..20u8 {
+            many.extend_from_slice(&[index + 1, 1, b'x']);
+        }
+        let summary = sliver_summary(&many);
+        assert!(summary.tlv_like);
+        assert_eq!(summary.tlv.len(), 16);
+        assert_eq!(summary.tlv[15].tag, 16);
+    }
+
+    #[test]
+    fn meterpreter_stage_uri_skips_leading_multibyte_char() {
+        let info = meterpreter_stage_uri("é/xaT").unwrap();
+        assert_eq!(info.checksum, Some(92));
+        assert_eq!(info.arch, "x86");
+        let info = meterpreter_stage_uri("中/xaU").unwrap();
+        assert_eq!(info.checksum, Some(93));
+        assert_eq!(info.arch, "x64");
+    }
+
+    #[test]
+    fn sliver_aesgcm_decrypt_helper_matches_python() {
+        let key: Vec<u8> = (0..32u8).collect();
+        let iv = [7u8; 12];
+        let sealed = aes_gcm_encrypt(b"flag{sliver_http}", &key, &iv, &[], 16);
+        let mut blob = iv.to_vec();
+        blob.extend_from_slice(&sealed);
+        assert_eq!(
+            sliver_aesgcm_decrypt(&blob, &key),
+            Some(b"flag{sliver_http}".to_vec())
+        );
+        assert!(sliver_aesgcm_decrypt(&blob, &[0u8; 32]).is_none());
+        assert!(sliver_aesgcm_decrypt(&blob[..20], &key).is_none());
     }
 }
