@@ -10,6 +10,7 @@ base64.workspace = true
 chrono.workspace = true
 encoding_rs.workspace = true
 fnet-core = { path = "../fnet-core" }
+hex.workspace = true
 parking_lot.workspace = true
 regex.workspace = true
 serde.workspace = true

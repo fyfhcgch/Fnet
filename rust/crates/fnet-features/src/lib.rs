@@ -5,6 +5,7 @@
 //! (warn + continue).
 
 pub mod common;
+pub mod flag_deep;
 pub mod http;
 pub mod text_scan;
 
@@ -39,6 +40,7 @@ pub fn handler_registry() -> HandlerRegistry {
         text_scan::keyword_scan as HandlerFn,
     );
     registry.register("http.extract", http::extract as HandlerFn);
+    registry.register("text_scan.deep", flag_deep::deep_scan as HandlerFn);
     registry
 }
 
