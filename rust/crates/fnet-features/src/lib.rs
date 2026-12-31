@@ -43,6 +43,10 @@ pub mod proto_smb;
 pub mod proto_snmp;
 pub mod proto_ssh;
 pub mod proto_winrm;
+pub mod protocols;
+pub mod protocols_h2;
+pub mod protocols_hpack;
+pub mod protocols_ws;
 pub mod pyutil;
 pub mod pyutil_w1g;
 pub mod quicinit;
@@ -69,15 +73,6 @@ use fnet_core::handler::{HandlerFn, HandlerRegistry};
 pub const KNOWN_EXTRA_HANDLERS: &[&str] = &[
     "webshell.decrypt",
     "flows.http_login",
-    "protocols.credentials",
-    "protocols.redis",
-    "protocols.postgres",
-    "protocols.mongodb",
-    "protocols.ldap",
-    "protocols.smb2",
-    "protocols.websocket",
-    "protocols.http2",
-    "protocols.detect",
     "text_scan.deep",
     "forensics.correlate",
     "forensics.timeline",
@@ -152,10 +147,47 @@ pub fn handler_registry() -> HandlerRegistry {
     registry.register("snmp.analyze", proto_snmp::analyze as HandlerFn);
     registry.register("meterpreter.analyze", proto_meterpreter::analyze as HandlerFn);
     registry.register("c2ext.analyze", proto_c2ext::analyze as HandlerFn);
+    registry.register("protocols.redis", protocols::redis as HandlerFn);
+    registry.register("protocols.postgres", protocols::postgres as HandlerFn);
+    registry.register("protocols.mongodb", protocols::mongodb as HandlerFn);
+    registry.register("protocols.ldap", protocols::ldap as HandlerFn);
+    registry.register("protocols.smb2", protocols::smb2 as HandlerFn);
+    registry.register("protocols.detect", protocols::detect as HandlerFn);
+    registry.register("protocols.credentials", protocols::credentials as HandlerFn);
+    registry.register("protocols.websocket", protocols_ws::websocket as HandlerFn);
+    registry.register("protocols.http2", protocols_h2::http2 as HandlerFn);
     registry
 }
 
 /// True when ``handler`` is either registered or a known Python-only handler.
 pub fn is_known_handler(registry: &HandlerRegistry, handler: &str) -> bool {
     registry.contains(handler) || KNOWN_EXTRA_HANDLERS.contains(&handler)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protocols_handlers_are_registered_not_extra() {
+        let registry = handler_registry();
+        for name in [
+            "protocols.websocket",
+            "protocols.http2",
+            "protocols.detect",
+            "protocols.redis",
+            "protocols.postgres",
+            "protocols.mongodb",
+            "protocols.ldap",
+            "protocols.smb2",
+            "protocols.credentials",
+        ] {
+            assert!(registry.contains(name), "{name} should be registered");
+            assert!(
+                !KNOWN_EXTRA_HANDLERS.contains(&name),
+                "{name} should not remain in KNOWN_EXTRA_HANDLERS"
+            );
+            assert!(is_known_handler(&registry, name));
+        }
+    }
 }
