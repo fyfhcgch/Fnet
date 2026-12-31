@@ -2088,6 +2088,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: non
     visibility: visible;
     transition: transform 260ms var(--ease-out), visibility 0s linear 0s;
   }
+  #app.sidebar-collapsed .sidebar.open { visibility: visible; }
   #app.sidebar-collapsed .sidebar {
     padding: 12px;
     opacity: 1;
