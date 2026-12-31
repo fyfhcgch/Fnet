@@ -31,6 +31,8 @@
     findingsPageSize: 100,
     findingsSelected: new Set(),
     findingsHidden: new Set(),
+    findingsVisibleText: "",
+    findingsVirtual: null,
     history: [],
     features: [],
     recentFeatures: [],
@@ -39,9 +41,16 @@
     decodeText: "",
     localSeq: 0,
     featureCount: 0,
+    selectedCount: 0,
+    featureInputs: new Map(),
+    featureMap: new Map(),
+    kindLabels: {},
+    jobMeta: null,
+    fileSize: 0,
+    uploading: false,
     inputKind: "",
     batch: { ids: [], jobs: [], timer: null, active: false, summary: null, drag: null },
-    viz: { timeline: null, hierarchy: null, talkers: null, topology: null, topologyApi: null, zoom: null, svg: "", log: false },
+    viz: { timeline: null, hierarchy: null, talkers: null, topology: null, topologyApi: null, zoom: null, svg: "", log: false, entityData: null },
     tlsKeyKind: "keylog",
     language: "zh",
     featureSearch: "",
@@ -313,6 +322,72 @@
       keywords_label: "自定义关键字（分号分隔）", wordlist_label: "字典路径",
       auto_regex_label: "自动识别正则", post_only_label: "仅 POST 请求",
       decode_aux_label: "编码辅助扫描",
+      brand_tagline: "CTF 流量分析工具箱",
+      app_title: "Fnet - CTF 流量分析工具箱",
+      loading: "加载中…",
+      log_no_match: "没有匹配的日志。",
+      tshark_status: "tshark 状态",
+      language_label: "界面语言",
+      theme_label: "切换主题",
+      start_title: "开始分析（Ctrl+Enter）",
+      live_title_hint: "用 tshark 实时抓包",
+      progress_label: "分析进度",
+      winrm_password_label: "密码",
+      winrm_port_label: "端口",
+      theme_dark: "暖夜", theme_light: "暖昼", theme_pink0: "浅樱",
+      theme_pink1: "暮玫", theme_pink2blue: "莓紫",
+      kind_flag: "Flag", kind_credential: "凭据", kind_hash: "哈希",
+      kind_http: "HTTP", kind_webshell: "Webshell", kind_sql: "SQL 注入",
+      kind_dns: "DNS", kind_file: "文件", kind_protocol: "协议",
+      kind_tls_fingerprint: "TLS 指纹", kind_rule: "自定义规则",
+      kind_log: "日志", kind_other: "其他",
+      menu_open_file: "打开文件…",
+      menu_view_report: "查看 HTML 报告",
+      menu_export_report: "导出分析报告…",
+      menu_download_report: "下载纯文本报告",
+      menu_export_objects: "一键导出所有文件",
+      menu_carve: "一键分离所有文件",
+      menu_repair: "一键修复流量包",
+      menu_etl: "一键 ETL 转 PCAPNG",
+      menu_shutdown: "停止 WebUI 服务",
+      menu_stats_ports: "开放端口扫描统计",
+      menu_stats_http_uri: "HTTP URI 统计",
+      menu_stats_ip: "IP 会话信息",
+      menu_stats_hierarchy: "协议分层统计",
+      menu_set_tls_keylog: "设置 TLS keylog 路径",
+      menu_set_cobaltstrike: "设置 CS keys / minidump",
+      menu_set_passwddir: "设置暴力破解字典",
+      menu_set_javapath: "设置 Java 路径",
+      menu_set_rdp: "设置 RDP 私钥 / keylog",
+      menu_set_antsword: "设置 AntSword RSA 公钥",
+      menu_set_tshark: "设置 tshark 路径",
+      menu_rules_settings: "自定义规则…",
+      menu_upload_rules: "导入规则文件…",
+      menu_upload_tls_keylog: "上传 TLS keylog…",
+      menu_upload_tls_key: "上传 TLS 私钥…",
+      menu_save_config: "保存自定义配置",
+      menu_reload_config: "重新加载配置",
+      menu_open_log: "打开日志目录",
+      menu_tool_cyberchef: "CyberChef",
+      menu_tool_wireshark: "用 Wireshark 打开",
+      menu_tool_foremost: "Foremost 文件分离",
+      menu_tool_pcapfix: "PcapFix 修复",
+      menu_tool_hashcat: "Hashcat",
+      menu_tool_john: "John the Ripper",
+      menu_plugin_add: "添加工具…",
+      menu_plugin_manage: "管理自定义工具",
+      menu_special_http_login: "识别 HTTP 登录成功的账号密码",
+      menu_special_webshell: "Webshell 流量解密",
+      menu_special_credentials: "协议凭据提取（Redis/MongoDB/PostgreSQL/LDAP/WebSocket/HTTP2）",
+      menu_special_smb2: "SMB2 文件访问与 NTLM 认证",
+      menu_special_detect: "协议自动识别（非默认端口）",
+      menu_special_flag_deep: "深度 flag 扫描（流重组/解码/文件）",
+      menu_special_correlate: "跨协议凭据关联（去重/白名单）",
+      menu_special_timeline: "认证与横向移动时间线",
+      menu_help_oss: "开源说明",
+      menu_help_repo: "项目仓库",
+      menu_help_update: "检查更新",
+      menu_help_about: "关于 Fnet",
     },
     en: {
       tab_log: "Log", tab_findings: "Findings", tab_artifacts: "Artifacts",
@@ -582,6 +657,72 @@
       keywords_label: "Custom keywords (semicolon separated)", wordlist_label: "Wordlist path",
       auto_regex_label: "Auto-detect regex", post_only_label: "POST requests only",
       decode_aux_label: "Encoding assist scan",
+      brand_tagline: "CTF traffic analysis toolkit",
+      app_title: "Fnet - CTF Traffic Analysis Toolkit",
+      loading: "Loading…",
+      log_no_match: "No matching log lines.",
+      tshark_status: "tshark status",
+      language_label: "Interface language",
+      theme_label: "Theme",
+      start_title: "Start analysis (Ctrl+Enter)",
+      live_title_hint: "Capture live traffic with tshark",
+      progress_label: "Analysis progress",
+      winrm_password_label: "Password",
+      winrm_port_label: "Port",
+      theme_dark: "Warm Night", theme_light: "Warm Day", theme_pink0: "Blossom",
+      theme_pink1: "Dusk Rose", theme_pink2blue: "Berry",
+      kind_flag: "Flag", kind_credential: "Credential", kind_hash: "Hash",
+      kind_http: "HTTP", kind_webshell: "Webshell", kind_sql: "SQL injection",
+      kind_dns: "DNS", kind_file: "File", kind_protocol: "Protocol",
+      kind_tls_fingerprint: "TLS fingerprint", kind_rule: "Custom rule",
+      kind_log: "Log", kind_other: "Other",
+      menu_open_file: "Open file…",
+      menu_view_report: "View HTML report",
+      menu_export_report: "Export analysis report…",
+      menu_download_report: "Download plain-text report",
+      menu_export_objects: "Export all files",
+      menu_carve: "Carve all files",
+      menu_repair: "Repair capture",
+      menu_etl: "Convert ETL to PCAPNG",
+      menu_shutdown: "Stop WebUI server",
+      menu_stats_ports: "Open port scan statistics",
+      menu_stats_http_uri: "HTTP URI statistics",
+      menu_stats_ip: "IP conversations",
+      menu_stats_hierarchy: "Protocol hierarchy",
+      menu_set_tls_keylog: "Set TLS keylog path",
+      menu_set_cobaltstrike: "Set CS keys / minidump",
+      menu_set_passwddir: "Set cracking wordlist",
+      menu_set_javapath: "Set Java path",
+      menu_set_rdp: "Set RDP private key / keylog",
+      menu_set_antsword: "Set AntSword RSA public key",
+      menu_set_tshark: "Set tshark path",
+      menu_rules_settings: "Custom rules…",
+      menu_upload_rules: "Import rules file…",
+      menu_upload_tls_keylog: "Upload TLS keylog…",
+      menu_upload_tls_key: "Upload TLS private key…",
+      menu_save_config: "Save custom config",
+      menu_reload_config: "Reload config",
+      menu_open_log: "Open log directory",
+      menu_tool_cyberchef: "CyberChef",
+      menu_tool_wireshark: "Open in Wireshark",
+      menu_tool_foremost: "Foremost file carving",
+      menu_tool_pcapfix: "PcapFix repair",
+      menu_tool_hashcat: "Hashcat",
+      menu_tool_john: "John the Ripper",
+      menu_plugin_add: "Add tool…",
+      menu_plugin_manage: "Manage custom tools",
+      menu_special_http_login: "Detect successful HTTP logins",
+      menu_special_webshell: "Decrypt Webshell traffic",
+      menu_special_credentials: "Protocol credentials (Redis/MongoDB/PostgreSQL/LDAP/WebSocket/HTTP2)",
+      menu_special_smb2: "SMB2 file access & NTLM auth",
+      menu_special_detect: "Protocol auto-detection (non-default ports)",
+      menu_special_flag_deep: "Deep flag scan (reassembly/decoding/files)",
+      menu_special_correlate: "Cross-protocol credential correlation",
+      menu_special_timeline: "Auth & lateral movement timeline",
+      menu_help_oss: "Open-source notice",
+      menu_help_repo: "Repository",
+      menu_help_update: "Check for updates",
+      menu_help_about: "About Fnet",
     },
   };
 
@@ -590,9 +731,14 @@
     return dict[key] || (I18N.zh[key] ?? fallback ?? key);
   }
 
+  function msg(zh, en) {
+    return state.language === "en" ? en : zh;
+  }
+
   function applyLanguage(lang, persist = false) {
     state.language = lang === "en" ? "en" : "zh";
     document.documentElement.lang = state.language === "en" ? "en" : "zh-CN";
+    document.title = t("app_title");
     $$("[data-i18n]").forEach((node) => {
       const value = t(node.dataset.i18n);
       if (value) node.textContent = value;
@@ -616,6 +762,8 @@
     const selector = $("#lang-select");
     if (selector) selector.value = state.language;
     if (state.meta) {
+      refreshKindLabels();
+      renderThemeOptions();
       renderFeatures();
       refreshLanguageDependentUI();
     }
@@ -630,9 +778,12 @@
     renderFindingsKindOptions();
     renderRecentFeatures();
     refreshSelected();
+    refreshJobStateBadge();
+    setPauseButton();
+    updateFileMeta();
     renderHistory();
     renderBatch();
-    if (state.findingsJob || state.jobId || !state.findings.length) renderFindings();
+    renderFindings();
     if (state.jobId) renderArtifacts({ id: state.jobId }, state.artifacts);
     else renderArtifacts(null, []);
     renderTools((state.meta && state.meta.tools) || {});
@@ -661,6 +812,9 @@
       if (talkersTitle) {
         talkersTitle.textContent = state.viz.log
           ? t("viz_talkers_log") : t("viz_talkers");
+      }
+      if (state.viz.entityData && $("#viz-entities-card")) {
+        renderEntityStats(state.viz.entityData);
       }
     }
     updateStatusBar();
@@ -790,6 +944,8 @@
   /* --------------------------------------------------------------- init */
   async function init() {
     state.meta = await api("/api/meta");
+    const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || "");
+    setText("#search-kbd", isMac ? "⌘ K" : "Ctrl K");
     restoreRecentFeatures();
     restoreReportSections();
     applyMeta(state.meta);
@@ -812,27 +968,23 @@
     updateStatusBar();
     loadHistory().catch(() => {});
     if (!state.meta.tools.tshark?.available && state.inputKind !== "log") {
-      toast("未找到 tshark，依赖 tshark 的分析功能不可用。\nDebian/Ubuntu: sudo apt install tshark",
-        "warn", 9000);
+      toast(msg("未找到 tshark，依赖 tshark 的分析功能不可用。\nDebian/Ubuntu: sudo apt install tshark",
+        "tshark was not found; features that depend on it are unavailable.\nDebian/Ubuntu: sudo apt install tshark"),
+      "warn", 9000);
     }
   }
 
   function applyMeta(meta) {
     // Theme selector
+    renderThemeOptions();
     const select = $("#theme-select");
-    select.innerHTML = "";
-    meta.themes.forEach((theme) => {
-      const option = document.createElement("option");
-      option.value = theme.key;
-      option.textContent = theme.name;
-      select.appendChild(option);
-    });
-    select.value = meta.theme || "dark";
+    if (select) select.value = meta.theme || "dark";
 
     // Structured finding kinds for the result table filter.
     state.findingsKinds = Object.fromEntries(
       ((meta.findings && meta.findings.kinds) || [])
         .map((kind) => [kind.key, kind.name]));
+    refreshKindLabels();
     renderFindingsKindOptions();
 
     // Feature list grouped by category.
@@ -851,6 +1003,41 @@
     updateTsharkBadge();
   }
 
+  function refreshKindLabels() {
+    const kinds = ((state.meta && state.meta.findings && state.meta.findings.kinds) || []);
+    const labels = {};
+    kinds.forEach((kind) => {
+      labels[kind.key] = state.language === "en"
+        ? t(`kind_${kind.key}`, kind.name) : kind.name;
+    });
+    state.kindLabels = labels;
+  }
+
+  function kindLabel(key) {
+    if (state.kindLabels[key]) return state.kindLabels[key];
+    return state.language === "en" ? t(`kind_${key}`, key) : (key || "");
+  }
+
+  function featureTitle(item) {
+    if (!item) return "";
+    if (state.language === "en" && item.checkbox) {
+      const feature = state.featureMap.get(item.checkbox);
+      if (feature && feature.title_en) return feature.title_en;
+    }
+    return item.feature || "";
+  }
+
+  function historyFeatureTitles(job) {
+    if (state.language === "en" && Array.isArray(job.features) && job.features.length) {
+      const titles = job.features.map((id) => {
+        const feature = state.featureMap.get(id);
+        return feature ? (feature.title_en || feature.title) : "";
+      }).filter(Boolean);
+      if (titles.length) return titles;
+    }
+    return job.feature_titles || [];
+  }
+
   function renderFindingsKindOptions() {
     const select = $("#findings-kind");
     if (!select) return;
@@ -858,7 +1045,7 @@
     const kinds = ((state.meta && state.meta.findings && state.meta.findings.kinds) || []);
     select.innerHTML = `<option value="all">${esc(t("all_kinds"))}</option>` +
       kinds.map((kind) =>
-        `<option value="${esc(kind.key)}">${esc(kind.name)}</option>`).join("");
+        `<option value="${esc(kind.key)}">${esc(kindLabel(kind.key))}</option>`).join("");
     select.value = current;
   }
 
@@ -892,7 +1079,7 @@
     const selected = $("#status-selected");
     if (selected) {
       selected.textContent = t("status_selected")
-        .replace("{count}", String(selectedFeatures().length));
+        .replace("{count}", String(state.selectedCount));
     }
   }
 
@@ -905,6 +1092,9 @@
     const container = $("#features");
     if (!container) return;
     container.innerHTML = "";
+    state.featureMap = new Map((meta.features || [])
+      .map((feature) => [feature.checkbox, feature]));
+    state.featureInputs = new Map();
     (meta.categories || []).forEach((category) => {
       const features = (meta.features || [])
         .filter((f) => f.category === category.key);
@@ -949,6 +1139,7 @@
         input.dataset.handler = feature.handler;
         input.checked = hadList ? previous.has(feature.checkbox)
           : !!feature.default;
+        state.featureInputs.set(feature.checkbox, input);
         item.classList.toggle("checked", input.checked);
         input.addEventListener("change", () => {
           item.classList.toggle("checked", input.checked);
@@ -1041,15 +1232,15 @@
     light: {
       bg: "#f4f6fa", panel: "#ffffff", panel2: "#edf1f7",
       text: "#0f172a", muted: "#5b6779", border: "#d8e0ec",
-      accent: "#c2410c", accent2: "#15803d", danger: "#dc2626",
-      warn: "#b45309", input: "#ffffff", log: "#f8fafc",
+      accent: "#9f3409", accent2: "#116b35", danger: "#b91c1c",
+      warn: "#9a4106", input: "#ffffff", log: "#f8fafc",
       "on-accent": "#ffffff",
     },
     pink0: {
       bg: "#fdf5f7", panel: "#ffffff", panel2: "#fbe9ee",
       text: "#2a1820", muted: "#7d6470", border: "#eed3dc",
-      accent: "#be123c", accent2: "#15803d", danger: "#be123c",
-      warn: "#a16207", input: "#ffffff", log: "#fdf9fa",
+      accent: "#b01037", accent2: "#116b35", danger: "#b01037",
+      warn: "#854d0e", input: "#ffffff", log: "#fdf9fa",
       "on-accent": "#ffffff",
     },
     pink1: {
@@ -1068,6 +1259,26 @@
     },
   };
   const LIGHT_THEME_KEYS = new Set(["light", "pink0"]);
+  const THEME_NAMES_EN = {
+    dark: "Warm Night", light: "Warm Day", pink0: "Blossom",
+    pink1: "Dusk Rose", pink2blue: "Berry",
+  };
+
+  function renderThemeOptions() {
+    const select = $("#theme-select");
+    if (!select || !state.meta) return;
+    const current = select.value || document.documentElement.dataset.theme
+      || state.meta.theme || "dark";
+    select.innerHTML = "";
+    (state.meta.themes || []).forEach((theme) => {
+      const option = document.createElement("option");
+      option.value = theme.key;
+      option.textContent = state.language === "en"
+        ? (THEME_NAMES_EN[theme.key] || theme.name) : theme.name;
+      select.appendChild(option);
+    });
+    select.value = current;
+  }
 
   function applyTheme(key, persist = false) {
     const themes = state.meta.themes || [];
@@ -1090,36 +1301,77 @@
       saveConfig("config", { theme: theme.key }).catch(() => {});
       localStorage.setItem("fnet.theme", theme.key);
     }
+    if (state.viz.timeline || state.viz.topology) renderViz();
   }
 
   /* ------------------------------------------------------------ logging */
-  function parseQuery() {
-    const query = val("log-search");
-    if (!query) return null;
-    try { return new RegExp(query, "i"); }
-    catch (error) { return { test: (text) => text.toLowerCase().includes(query.toLowerCase()), literal: query }; }
-  }
-
-  function recordMatches(record) {
+  // Compile the search query and level filter once per render/poll batch
+  // instead of re-reading inputs and recompiling RegExp for every log line.
+  function compileLogFilter() {
     const level = val("log-level") || "all";
-    if (level !== "all" && record.level !== level) return false;
-    const query = parseQuery();
-    if (!query) return true;
-    const matched = query.test(record.text) || query.test(record.line || "");
-    if (checked("log-filter")) return matched;
-    return true;
+    const query = val("log-search");
+    const onlyMatch = checked("log-filter");
+    let regex = null;
+    if (query) {
+      try { regex = new RegExp(query, "i"); } catch (error) { regex = null; }
+    }
+    const literal = query.toLowerCase();
+    const matches = (record) => {
+      if (level !== "all" && record.level !== level) return false;
+      if (!query) return true;
+      const text = String(record.text ?? "");
+      const line = String(record.line ?? "");
+      const hit = regex
+        ? (regex.test(text) || regex.test(line))
+        : (text.toLowerCase().includes(literal) || line.toLowerCase().includes(literal));
+      return onlyMatch ? hit : true;
+    };
+    const highlighter = makeHighlighter(query, regex);
+    return { matches, highlighter };
   }
 
-  function highlight(text) {
-    const query = val("log-search");
-    if (!query) return esc(text);
-    try {
-      const rx = new RegExp(`(${query})`, "gi");
-      return String(text).split(rx).map((part, index) =>
-        index % 2 ? `<mark>${esc(part)}</mark>` : esc(part)).join("");
-    } catch (error) {
-      return esc(text);
+  function makeHighlighter(query, regex) {
+    if (!query) return (text) => esc(text);
+    if (!regex) {
+      const literal = query.toLowerCase();
+      const length = query.length;
+      return (text) => {
+        const source = String(text ?? "");
+        const lower = source.toLowerCase();
+        let out = "";
+        let pos = 0;
+        let index = lower.indexOf(literal, pos);
+        if (length === 0) return esc(source);
+        while (index !== -1) {
+          out += esc(source.slice(pos, index)) +
+            `<mark>${esc(source.slice(index, index + length))}</mark>`;
+          pos = index + length;
+          index = lower.indexOf(literal, pos);
+        }
+        return out + esc(source.slice(pos));
+      };
     }
+    const flags = regex.flags.includes("g") ? regex.flags : `${regex.flags}g`;
+    return (text) => {
+      const source = String(text ?? "");
+      const rx = new RegExp(regex.source, flags);
+      let out = "";
+      let pos = 0;
+      let guard = 0;
+      let match = rx.exec(source);
+      while (match !== null) {
+        if (match[0] === "") {
+          rx.lastIndex += 1;
+          if (rx.lastIndex > source.length) break;
+        } else {
+          out += esc(source.slice(pos, match.index)) + `<mark>${esc(match[0])}</mark>`;
+          pos = match.index + match[0].length;
+          if (++guard > 5000) break;
+        }
+        match = rx.exec(source);
+      }
+      return out + esc(source.slice(pos));
+    };
   }
 
   function frameLinks(html) {
@@ -1128,56 +1380,74 @@
       /^\[(?:<mark>)?(\d+)(?:<\/mark>)?\]|帧(\s*)(?:<mark>)?(\d+)(?:<\/mark>)?/g,
       (match, bracket, space, frame) => {
         const number = bracket || frame;
+        const title = esc(t("view_packet").replace("{frame}", String(number)));
+        const label = msg("帧", "Frame");
         return `<button type="button" class="frame-link" data-frame="${number}" ` +
-          `title="查看数据包 ${number}">帧${space || " "}${number}</button>`;
+          `title="${title}">${label}${space || " "}${number}</button>`;
       });
   }
 
-  function logLineHtml(record) {
+  function logLineHtml(record, highlighter) {
     return `<span class="log-time">${esc(record.time || nowTime())}</span> ` +
       `<span class="log-tag">${esc(record.tag || "[*]")}</span> ` +
-      `<span class="log-text">${frameLinks(highlight(record.text || ""))}</span>`;
+      `<span class="log-text">${frameLinks(highlighter(record.text || ""))}</span>`;
   }
 
-  function appendRecord(record) {
-    if (!recordMatches(record)) return;
+  function appendLogRecords(records, filter) {
     const log = $("#log");
+    if (!log || !records.length) return;
+    const { matches, highlighter } = filter || compileLogFilter();
+    const fragment = document.createDocumentFragment();
+    let added = 0;
+    records.forEach((record) => {
+      if (!matches(record)) return;
+      const line = document.createElement("div");
+      line.className = `log-line ${record.level || "info"}`;
+      line.innerHTML = logLineHtml(record, highlighter);
+      fragment.appendChild(line);
+      added += 1;
+    });
+    if (!added) return;
     const empty = $(".log-empty", log);
     if (empty) empty.remove();
-    const line = document.createElement("div");
-    line.className = `log-line ${record.level || "info"}`;
-    line.innerHTML = logLineHtml(record);
-    log.appendChild(line);
+    log.appendChild(fragment);
     while (log.childElementCount > 6000) log.removeChild(log.firstElementChild);
     if (checked("auto-scroll")) log.scrollTop = log.scrollHeight;
   }
 
   function reRenderLog() {
     const log = $("#log");
-    log.innerHTML = "";
-    const visible = state.logs.filter(recordMatches);
-    visible.slice(-4000).forEach((record) => {
-      // Bypass the filter check again (already filtered).
+    if (!log) return;
+    const filter = compileLogFilter();
+    const visible = state.logs.filter(filter.matches);
+    const shown = visible.slice(-4000);
+    const fragment = document.createDocumentFragment();
+    shown.forEach((record) => {
       const line = document.createElement("div");
       line.className = `log-line ${record.level || "info"}`;
-      line.innerHTML = logLineHtml(record);
-      log.appendChild(line);
+      line.innerHTML = logLineHtml(record, filter.highlighter);
+      fragment.appendChild(line);
     });
-    if (!visible.length) {
-      log.innerHTML = `<div class="log-empty">${esc(t("log_empty"))}</div>`;
+    log.innerHTML = "";
+    if (!shown.length) {
+      log.innerHTML = `<div class="log-empty">${esc(state.logs.length
+        ? t("log_no_match") : t("log_empty"))}</div>`;
+      return;
     }
+    log.appendChild(fragment);
     if (checked("auto-scroll")) log.scrollTop = log.scrollHeight;
   }
 
   function appendLogs(records) {
-    (records || []).forEach((record) => {
-      state.logs.push(record);
-      appendRecord(record);
-    });
+    const list = records || [];
+    if (!list.length) return;
+    list.forEach((record) => state.logs.push(record));
     if (state.logs.length > 30000) state.logs.splice(0, state.logs.length - 30000);
+    appendLogRecords(list);
   }
 
   function appendSystem(text, level = "info") {
+    const records = [];
     String(text || "").split("\n").forEach((line) => {
       if (!line.trim()) return;
       const record = {
@@ -1186,8 +1456,9 @@
           level === "good" ? "[+]" : "[*]", text: line,
       };
       state.logs.push(record);
-      appendRecord(record);
+      records.push(record);
     });
+    if (records.length) appendLogRecords(records);
   }
 
   /* --------------------------------------------------------------- jobs */
@@ -1214,6 +1485,7 @@
       sql_time_threshold: val("sql_time_threshold"),
       sql_char: checked("sql_char"),
       sql_reverse: checked("sql_reverse"),
+      sql_post_only: checked("sql_post_only"),
       sql_log: val("sql_log"),
       log_extra_paths: val("log_extra_paths"),
       log_correlate_window: val("log_correlate_window"),
@@ -1229,6 +1501,7 @@
 
   function refreshSelected() {
     const count = selectedFeatures().length;
+    state.selectedCount = count;
     const english = state.language === "en";
     setText("#selected-count", `${count} / ${state.featureCount} ${english ? "selected" : "项"}`);
     const start = $("#start-btn");
@@ -1312,8 +1585,7 @@
     title.textContent = t("recent_label");
     box.appendChild(title);
     items.forEach((feature) => {
-      const input = $$("#features input[type=checkbox]")
-        .find((el) => el.value === feature.checkbox);
+      const input = state.featureInputs.get(feature.checkbox);
       const chip = document.createElement("button");
       chip.type = "button";
       chip.className = `recent-chip${input && input.checked ? " active" : ""}`;
@@ -1321,9 +1593,9 @@
         ? feature.title_en : feature.title;
       chip.title = (english && feature.description_en
         ? feature.description_en : feature.description) || feature.handler;
+      chip.setAttribute("aria-pressed", String(!!(input && input.checked)));
       chip.addEventListener("click", () => {
-        const box2 = $$("#features input[type=checkbox]")
-          .find((el) => el.value === feature.checkbox);
+        const box2 = state.featureInputs.get(feature.checkbox);
         if (!box2) return;
         box2.checked = !box2.checked;
         box2.dispatchEvent(new Event("change"));
@@ -1401,7 +1673,7 @@
       const row = document.createElement("div");
       row.className = "history-item";
       const status = job.status || "";
-      const titles = (job.feature_titles || []).join(english ? ", " : "、");
+      const titles = historyFeatureTitles(job).join(english ? ", " : "、");
       const when = job.finished || job.started || job.created || "";
       row.innerHTML = `
         <div class="history-main">
@@ -1410,7 +1682,7 @@
             <strong>${esc(job.pcap_name || job.pcap || (english ? "Unknown file" : "未知文件"))}</strong>
           </div>
           <div class="muted small">${esc(when)} · ${(job.features || []).length} ${english ? "features" : "个功能"} · ${english ? "job" : "任务"} ${esc(String(job.id).slice(0, 8))}</div>
-          <div class="muted small history-features">${esc(titles)}</div>
+          <div class="muted small history-features" title="${esc(titles)}">${esc(titles)}</div>
         </div>
         <div class="history-actions">
           <a class="ghost small" href="${esc(reportUrl(job.id))}" download title="${english ? "Download HTML report" : "下载 HTML 报告"}">HTML</a>
@@ -1425,30 +1697,34 @@
   async function viewHistory(jobId) {
     const data = await api(`/api/history/${encodeURIComponent(jobId)}`);
     const job = data.job || {};
+    const none = msg("（无）", "(none)");
     const params = Object.entries(job.params || {})
       .filter(([, value]) => value !== "" && value !== null && value !== undefined)
-      .map(([key, value]) => `${key}=${value}`).join("  ") || "（无）";
-    const files = (data.artifacts || []).map((item) => item.name).join("、") || "（无）";
-    const report = data.report || "（该任务没有报告文本）";
-    let findingsLine = "（无）";
+      .map(([key, value]) => `${key}=${value}`).join("  ") || none;
+    const files = (data.artifacts || []).map((item) => item.name).join(msg("、", ", ")) || none;
+    const report = data.report || msg("（该任务没有报告文本）", "(no report text for this job)");
+    let findingsLine = none;
     try {
       const found = await api(`/api/findings?job=${encodeURIComponent(jobId)}&limit=1`);
       const kinds = Object.entries(found.kinds || {}).map(([key, count]) =>
-        `${state.findingsKinds[key] || key}×${count}`).join(" · ");
-      findingsLine = `${found.total} 条${kinds ? `（${kinds}）` : ""}` +
-        (found.derived ? " · 由日志推断" : "");
+        `${kindLabel(key)}×${count}`).join(" · ");
+      findingsLine = state.language === "en"
+        ? `${found.total} finding(s)${kinds ? ` (${kinds})` : ""}` +
+          (found.derived ? " · inferred from logs" : "")
+        : `${found.total} 条${kinds ? `（${kinds}）` : ""}` +
+          (found.derived ? " · 由日志推断" : "");
     } catch (error) {}
     await openModal({
       title: `${t("history_report_title")} · ${String(jobId).slice(0, 8)}`,
-      text: `参数: ${params}\n结构化结果: ${findingsLine}\n产出: ${files}\n\n${report}` +
-        (data.report_truncated ? "\n\n… 报告过长，已截断。" : ""),
+      text: `${msg("参数", "Parameters")}: ${params}\n${msg("结构化结果", "Findings")}: ${findingsLine}\n${msg("产出", "Artifacts")}: ${files}\n\n${report}` +
+        (data.report_truncated ? msg("\n\n… 报告过长，已截断。", "\n\n… Report truncated.") : ""),
       hideCancel: true, okText: t("close"),
     });
   }
 
   async function rerunHistory(jobId) {
     const job = state.history.find((item) => item.id === jobId);
-    if (!job) { toast("找不到历史任务", "warn"); return; }
+    if (!job) { toast(msg("找不到历史任务", "History job not found"), "warn"); return; }
     setPcap(job.pcap, job.pcap_name);
     const wanted = new Set(job.features || []);
     $$("#features input[type=checkbox]").forEach((input) => {
@@ -1457,15 +1733,15 @@
     refreshSelected();
     renderRecentFeatures();
     rememberFeatures(job.features || []);
-    await startJob(job.features || [], job.params || {}, "重跑历史任务");
+    await startJob(job.features || [], job.params || {}, msg("重跑历史任务", "Re-running history job"));
   }
 
   async function deleteHistory(jobId) {
-    if (!confirm("确定删除该历史任务及其产出文件吗？")) return;
+    if (!confirm(msg("确定删除该历史任务及其产出文件吗？", "Delete this history job and its artifacts?"))) return;
     await api(`/api/history/${encodeURIComponent(jobId)}/delete`, {
       method: "POST", body: {},
     });
-    toast("历史任务已删除", "good");
+    toast(msg("历史任务已删除", "History job deleted"), "good");
     if (state.jobId === jobId) {
       state.jobId = null;
       state.jobStatus = "idle";
@@ -1481,6 +1757,7 @@
       setProgress(0);
       const zip = $("#download-zip");
       zip.classList.add("disabled");
+      zip.setAttribute("aria-disabled", "true");
       zip.removeAttribute("href");
       $("#start-btn").disabled = selectedFeatures().length === 0 || !state.pcap;
       updateStatusBar();
@@ -1494,7 +1771,8 @@
     if (!initial) return;
     if (initial.pcap) {
       setPcap(initial.pcap);
-      toast(`已预选${inputKindOf(initial.pcap) === "log" ? "日志" : "流量包"}: `
+      toast(`${msg("已预选", "Preselected")} ${inputKindOf(initial.pcap) === "log"
+        ? msg("日志", "log") : msg("流量包", "capture")}: `
         + `${initial.pcap.split(/[\\/]/).pop()}`, "good");
     }
     const boxes = $$("#features input[type=checkbox]");
@@ -1535,20 +1813,34 @@
       box.dispatchEvent(new Event("change"));
     });
     toast(kind === "log"
-      ? "已按日志文件勾选日志分析功能（.log / .txt / .jsonl / .csv）"
-      : "已恢复抓包的默认功能", "good", 5000);
+      ? msg("已按日志文件勾选日志分析功能（.log / .txt / .jsonl / .csv）",
+        "Selected log analysis features for this log file (.log / .txt / .jsonl / .csv)")
+      : msg("已恢复抓包的默认功能", "Restored default capture features"), "good", 5000);
   }
 
   function setPcap(path, name, size) {
     state.pcap = path || "";
     state.fileName = name || (path ? path.split(/[\\/]/).pop() : "");
+    state.fileSize = size || 0;
+    state.jobMeta = null;
     applyInputKindDefaults(state.pcap);
     setText("#file-name", state.fileName || t("file_name_empty"));
-    setText("#file-meta", state.pcap
-      ? `${state.pcap}${size ? ` · ${fmtSize(size)}` : ""}`
-      : t("file_meta_empty"));
+    updateFileMeta();
     setVal("pcap-path", state.pcap);
     refreshSelected();
+  }
+
+  function updateFileMeta() {
+    if (!state.pcap) {
+      setText("#file-meta", t("file_meta_empty"));
+      return;
+    }
+    if (state.jobMeta && state.jobMeta.pcap === state.pcap) {
+      setText("#file-meta", `${state.jobMeta.pcap} · ${state.jobMeta.count} ` +
+        `${msg("个功能", "features")} · ${msg("任务", "job")} ${String(state.jobMeta.id).slice(0, 6)}`);
+      return;
+    }
+    setText("#file-meta", `${state.pcap}${state.fileSize ? ` · ${fmtSize(state.fileSize)}` : ""}`);
   }
 
   function uploadFile(file, options = {}) {
@@ -1580,11 +1872,11 @@
       };
       xhr.onerror = () => {
         state.upload = null;
-        reject(new Error("上传连接失败"));
+        reject(new Error(msg("上传连接失败", "Upload connection failed")));
       };
       xhr.onabort = () => {
         state.upload = null;
-        reject(new Error("上传已取消"));
+        reject(new Error(msg("上传已取消", "Upload cancelled")));
       };
       xhr.send(form);
     });
@@ -1601,50 +1893,60 @@
   function uploadProgress(frac, name) {
     const pct = Math.max(0, Math.min(100, Math.round(frac * 100)));
     setProgress(pct);
-    setText("#file-meta", `上传 ${name} · ${pct}%（Esc 取消）`);
+    setText("#file-meta", `${msg("上传", "Uploading")} ${name} · ${pct}%${msg("（Esc 取消）", " (Esc to cancel)")}`);
   }
 
   async function uploadFiles(files) {
     const list = Array.from(files || []).filter(Boolean);
     if (!list.length) return;
-    if (list.length === 1) {
-      toast(`正在上传 ${list[0].name}…`, "info");
-      try {
-        const data = await uploadFile(list[0], {
-          onProgress: (frac) => uploadProgress(frac, list[0].name),
-        });
-        setPcap(data.path, data.name, data.size);
-        setProgress(100);
-        toast(`已加载 ${data.name}`, "good");
-      } catch (error) {
-        setProgress(0);
-        toast(error.message, "error", 7000);
-      }
+    if (state.uploading) {
+      toast(msg("正在上传，请稍候…", "Upload in progress, please wait…"), "info", 2000);
       return;
     }
-    toast(`正在上传 ${list.length} 个文件…`, "info", 6000);
-    const uploaded = [];
+    state.uploading = true;
     try {
-      for (const [index, file] of list.entries()) {
-        uploaded.push(await uploadFile(file, {
-          onProgress: (frac) => uploadProgress(
-            (index + frac) / list.length, `${file.name} (${index + 1}/${list.length})`),
-        }));
+      if (list.length === 1) {
+        toast(`${msg("正在上传", "Uploading")} ${list[0].name}…`, "info");
+        try {
+          const data = await uploadFile(list[0], {
+            onProgress: (frac) => uploadProgress(frac, list[0].name),
+          });
+          setPcap(data.path, data.name, data.size);
+          setProgress(100);
+          toast(`${msg("已加载", "Loaded")} ${data.name}`, "good");
+        } catch (error) {
+          setProgress(0);
+          toast(error.message, "error", 7000);
+        }
+        return;
       }
-      setProgress(100);
-      setPcap(uploaded[0].path, uploaded[0].name, uploaded[0].size);
-      toast(`已上传 ${uploaded.length} 个文件，开始批量排队`, "good", 5000);
-      await startBatch(uploaded.map((item) => item.path));
-    } catch (error) {
-      setProgress(0);
-      toast(error.message, "error", 8000);
+      toast(`${msg("正在上传", "Uploading")} ${list.length} ${msg("个文件", "file(s)")}…`, "info", 6000);
+      const uploaded = [];
+      try {
+        for (const [index, file] of list.entries()) {
+          uploaded.push(await uploadFile(file, {
+            onProgress: (frac) => uploadProgress(
+              (index + frac) / list.length, `${file.name} (${index + 1}/${list.length})`),
+          }));
+        }
+        setProgress(100);
+        setPcap(uploaded[0].path, uploaded[0].name, uploaded[0].size);
+        toast(msg(`已上传 ${uploaded.length} 个文件，开始批量排队`,
+          `Uploaded ${uploaded.length} file(s), queuing batch`), "good", 5000);
+        await startBatch(uploaded.map((item) => item.path));
+      } catch (error) {
+        setProgress(0);
+        toast(error.message, "error", 8000);
+      }
+    } finally {
+      state.uploading = false;
     }
   }
 
   async function startBatch(paths) {
-    if (!paths || !paths.length) { toast("请先选择输入文件", "warn"); return; }
+    if (!paths || !paths.length) { toast(msg("请先选择输入文件", "Choose an input file first"), "warn"); return; }
     const features = selectedFeatures();
-    if (!features.length) { toast("请至少选择一个分析功能", "warn"); return; }
+    if (!features.length) { toast(msg("请至少选择一个分析功能", "Select at least one analysis feature"), "warn"); return; }
     const concurrency = Number(val("batch-concurrency")) || 1;
     try {
       const data = await api("/api/batch", {
@@ -1660,8 +1962,8 @@
       rememberFeatures(features);
       renderBatch();
       switchTab("batch");
-      toast(`已提交 ${state.batch.jobs.length} 个任务（并发 ${concurrency}）`,
-        "good", 4000);
+      toast(msg(`已提交 ${state.batch.jobs.length} 个任务（并发 ${concurrency}）`,
+        `Queued ${state.batch.jobs.length} job(s) (concurrency ${concurrency})`), "good", 4000);
       pollBatch();
     } catch (error) {
       toast(error.message, "error", 8000);
@@ -1689,7 +1991,7 @@
         state.batch.active = false;
       }
     } catch (error) {
-      toast(`批量队列刷新失败：${error.message}`, "error", 7000);
+      toast(`${msg("批量队列刷新失败", "Batch refresh failed")}：${error.message}`, "error", 7000);
       state.batch.timer = setTimeout(pollBatch, 5000);
     }
   }
@@ -1707,6 +2009,13 @@
       }
       return String(left.created || "").localeCompare(String(right.created || ""));
     });
+  }
+
+  function batchPendingIds() {
+    const pending = (state.batch.summary && state.batch.summary.pending) || [];
+    if (pending.length) return [...pending];
+    return orderedBatchJobs(state.batch.jobs || [])
+      .filter((job) => job.status === "queued").map((job) => job.id);
   }
 
   function renderBatch() {
@@ -1756,7 +2065,9 @@
         : `<button class="ghost small danger-text" type="button" data-batch="cancel" data-id="${esc(job.id)}">${esc(t("batch_cancel"))}</button>`;
       const draggable = job.status === "queued";
       const grip = draggable
-        ? `<span class="batch-grip" title="${english ? "Drag to reorder" : "拖拽调整排队顺序"}">⋮⋮</span>` : "";
+        ? `<span class="batch-grip" role="button" tabindex="0" data-batch-grip="${esc(job.id)}"`
+          + ` aria-label="${esc(msg("调整排队顺序：按方向键上移或下移", "Reorder queued job: press Arrow Up or Arrow Down"))}"`
+          + ` title="${esc(msg("拖拽调整排队顺序，或聚焦后按 ↑/↓", "Drag to reorder, or focus and press ↑/↓"))}">⋮⋮</span>` : "";
       return `
         <tr data-id="${esc(job.id)}" draggable="${draggable ? "true" : "false"}"
           class="${draggable ? "batch-queued" : ""}">
@@ -1765,7 +2076,7 @@
           <td class="batch-name">${esc(job.pcap_name || job.pcap || (english ? "Unknown file" : "未知文件"))}</td>
           <td>
             <div class="batch-progress">
-              <div class="batch-bar"><div style="width:${pct}%"></div></div>
+              <div class="batch-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="${esc(msg("任务进度", "Job progress"))}"><div style="width:${pct}%"></div></div>
               <span class="muted small">${pct}%${job.current ? ` · ${esc(job.current)}` : ""}</span>
             </div>
           </td>
@@ -1803,42 +2114,44 @@
   async function toggleBatchPause() {
     const paused = !!(state.batch.summary && state.batch.summary.paused);
     const data = await batchControl(paused ? "resume" : "pause");
-    if (data) toast(paused ? "队列已继续" : "队列已暂停", "good", 1800);
+    if (data) toast(paused ? msg("队列已继续", "Queue resumed") : msg("队列已暂停", "Queue paused"), "good", 1800);
   }
 
   async function reorderBatch(ids) {
     const data = await batchControl("reorder", { ids });
-    if (data) toast("排队顺序已更新", "good", 1600);
+    if (data) toast(msg("排队顺序已更新", "Queue order updated"), "good", 1600);
+    return data;
   }
 
   async function mergeBatchReport() {
     const ids = (state.batch.jobs || [])
       .filter((job) => job.status === "done").map((job) => job.id);
-    if (!ids.length) { toast("还没有已完成的任务可合并", "warn"); return; }
+    if (!ids.length) { toast(msg("还没有已完成的任务可合并", "No completed jobs to merge yet"), "warn"); return; }
     const values = await openModal({
-      title: `合并 ${ids.length} 个任务的报告`,
+      title: msg(`合并 ${ids.length} 个任务的报告`, `Merge reports for ${ids.length} jobs`),
       fields: [{
-        name: "format", label: "格式", type: "select", value: "html",
+        name: "format", label: msg("格式", "Format"), type: "select", value: "html",
         options: [
-          { value: "html", label: "HTML（可直接打印为 PDF）" },
+          { value: "html", label: msg("HTML（可直接打印为 PDF）", "HTML (printable to PDF)") },
           { value: "markdown", label: "Markdown" },
         ],
       }],
-      okText: "下载",
+      okText: msg("下载", "Download"),
     });
     if (!values) return;
     const url = `/api/batch/report?jobs=${encodeURIComponent(ids.join(","))}` +
       `&format=${encodeURIComponent(values.format || "html")}` +
       `&token=${encodeURIComponent(TOKEN)}`;
     window.location.href = url;
-    toast(`已开始下载 ${ids.length} 个任务的合并报告`, "good", 2400);
+    toast(msg(`已开始下载 ${ids.length} 个任务的合并报告`,
+      `Downloading merged report for ${ids.length} job(s)`), "good", 2400);
   }
 
   function viewBatchJob(jobId) {
     const job = (state.batch.jobs || []).find((item) => item.id === jobId);
-    if (!job) { toast("找不到该批量任务", "warn"); return; }
+    if (!job) { toast(msg("找不到该批量任务", "Batch job not found"), "warn"); return; }
     setPcap(job.pcap, job.pcap_name);
-    attachJob(job, `批量任务 · ${statusLabel(job.status)}`);
+    attachJob(job, `${msg("批量任务", "Batch job")} · ${statusLabel(job.status)}`);
   }
 
   async function cancelBatchJob(jobId) {
@@ -1846,7 +2159,7 @@
       await api(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
         method: "POST", body: {},
       });
-      toast("已发送取消请求", "warn", 2200);
+      toast(msg("已发送取消请求", "Cancellation requested"), "warn", 2200);
       pollBatch();
     } catch (error) {
       toast(error.message, "error", 7000);
@@ -1859,7 +2172,7 @@
       .filter((job) => !TERMINAL.has(job.status));
     state.batch.ids = state.batch.jobs.map((job) => job.id);
     renderBatch();
-    if (before !== state.batch.jobs.length) toast("已清空完成的任务", "good", 1800);
+    if (before !== state.batch.jobs.length) toast(msg("已清空完成的任务", "Cleared finished jobs"), "good", 1800);
   }
 
   /* ------------------------------------------------------ visualization */
@@ -1949,7 +2262,7 @@
     const { points, start, end } = timelineVisible();
     const isLog = !!(data && data.kind === "log");
     const metric = isLog || val("viz-metric") === "frames" ? "frames" : "bytes";
-    const unit = isLog ? "条" : "帧";
+    const unit = isLog ? msg("条", "items") : msg("帧", "frames");
     const max = Math.max(...points.map((point) => Number(point[metric]) || 0), 1);
     box.classList.remove("muted");
     const width = 1000, height = 260, left = 42, right = 12, top = 12, bottom = 34;
@@ -1984,7 +2297,7 @@
       ? `showing ${points.length}/${all.length} buckets (scroll to zoom, drag to select, double-click to reset)`
       : `当前显示 ${points.length}/${all.length} 个时间桶（滚轮缩放，拖拽框选，双击重置）`;
     const svg = `<svg id="viz-timeline-svg" viewBox="0 0 ${width} ${height}"
-      role="img" aria-label="${esc(t("viz_timeline"))}" xmlns="http://www.w3.org/2000/svg">
+      role="img" tabindex="0" aria-label="${esc(t("viz_timeline"))} — ${esc(zoomHint)}" xmlns="http://www.w3.org/2000/svg">
       <rect class="tl-bg" x="0" y="0" width="${width}" height="${height}"></rect>
       ${grid}
       <line class="tl-axis" x1="${left}" y1="${top + plotH}" x2="${left + plotW}" y2="${top + plotH}"></line>
@@ -1992,41 +2305,84 @@
       <rect id="tl-select" class="tl-select hidden" x="0" y="${top}" width="0" height="${plotH}"></rect>
     </svg>
     <div class="muted small">${esc(data.text || "")} · ${esc(zoomHint)}</div>`;
+    const hadFocus = box.contains(document.activeElement)
+      && document.activeElement.tagName.toLowerCase() === "svg";
     box.innerHTML = svg;
     state.viz.svg = box.querySelector("svg").outerHTML;
-    bindTimeline(box.querySelector("svg"), data, all);
+    const rendered = box.querySelector("svg");
+    bindTimeline(rendered, data, all);
+    if (hadFocus && rendered) rendered.focus({ preventScroll: true });
   }
 
   function bindTimeline(svg, data, all) {
     if (!svg) return;
     const left = 42, right = 12, width = 1000;
     const plotW = width - left - right;
-    let drag = null;
+    const total = Math.max(0, all.length - 1);
+    const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
+    const zoomAround = (center, factor) => {
+      const current = state.viz.zoom || [0, total];
+      const span = Math.max(2, current[1] - current[0]);
+      const nextSpan = clamp(Math.round(span * factor), 2, Math.max(2, total));
+      if (nextSpan >= total) {
+        state.viz.zoom = null;
+        renderTimeline();
+        return;
+      }
+      const low = clamp(center - Math.round(nextSpan / 2), 0, Math.max(0, total - nextSpan));
+      state.viz.zoom = [low, low + nextSpan];
+      renderTimeline();
+    };
     const indexAt = (event) => {
       const rect = svg.getBoundingClientRect();
-      const x = (event.clientX - rect.left) / rect.width * width;
-      const ratio = Math.max(0, Math.min(1, (x - left) / plotW));
-      return Math.round(ratio * (all.length - 1));
+      const x = (event.clientX - rect.left) / Math.max(1, rect.width) * width;
+      const ratio = clamp((x - left) / plotW, 0, 1);
+      return Math.round(ratio * total);
     };
+    let wheelState = null;
+    let wheelRaf = null;
     svg.addEventListener("wheel", (event) => {
       event.preventDefault();
       const center = indexAt(event);
-      const current = state.viz.zoom || [0, all.length - 1];
-      const span = Math.max(2, current[1] - current[0]);
       const factor = event.deltaY < 0 ? 0.7 : 1.4;
-      const next = Math.max(2, Math.round(span * factor));
-      const low = Math.max(0, Math.min(center - Math.round(next / 2),
-        Math.max(0, all.length - 1 - next)));
-      state.viz.zoom = [low, Math.min(all.length - 1, low + next)];
-      renderTimeline();
+      if (!wheelState) wheelState = { center, factor: 1 };
+      wheelState.center = center;
+      wheelState.factor *= factor;
+      if (wheelRaf) return;
+      wheelRaf = requestAnimationFrame(() => {
+        wheelRaf = null;
+        const pending = wheelState;
+        wheelState = null;
+        if (pending) zoomAround(pending.center, pending.factor);
+      });
     }, { passive: false });
-    svg.addEventListener("mousedown", (event) => {
-      if (event.button !== 0) return;
-      drag = { start: indexAt(event), current: indexAt(event) };
+    let drag = null;
+    let justDragged = false;
+    const finishDrag = (commit) => {
+      if (!drag) return;
+      const { start, current, pointerId } = drag;
+      drag = null;
+      try { svg.releasePointerCapture(pointerId); } catch (error) {}
       const box = svg.querySelector("#tl-select");
-      box.classList.remove("hidden");
+      const low = Math.min(start, current);
+      const high = Math.max(start, current);
+      if (commit && high - low >= 2) {
+        justDragged = true;
+        setTimeout(() => { justDragged = false; }, 0);
+        state.viz.zoom = [low, high];
+        renderTimeline();
+      } else if (box) {
+        box.classList.add("hidden");
+      }
+    };
+    svg.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      drag = { start: indexAt(event), current: indexAt(event), pointerId: event.pointerId };
+      try { svg.setPointerCapture(event.pointerId); } catch (error) {}
+      const box = svg.querySelector("#tl-select");
+      if (box) box.classList.remove("hidden");
     });
-    svg.addEventListener("mousemove", (event) => {
+    svg.addEventListener("pointermove", (event) => {
       if (!drag) return;
       drag.current = indexAt(event);
       const low = Math.min(drag.start, drag.current);
@@ -2034,27 +2390,48 @@
       if (high - low < 1) return;
       const slot = plotW / Math.max(all.length, 1);
       const box = svg.querySelector("#tl-select");
+      if (!box) return;
       box.setAttribute("x", (left + low * slot).toFixed(2));
       box.setAttribute("width", (Math.max(1, (high - low + 1) * slot)).toFixed(2));
     });
-    svg.addEventListener("mouseup", () => {
-      if (!drag) return;
-      const low = Math.min(drag.start, drag.current);
-      const high = Math.max(drag.start, drag.current);
-      drag = null;
-      if (high - low >= 2) {
-        state.viz.zoom = [low, high];
-        renderTimeline();
-      } else {
-        const box = svg.querySelector("#tl-select");
-        if (box) box.classList.add("hidden");
-      }
-    });
+    svg.addEventListener("pointerup", () => finishDrag(true));
+    svg.addEventListener("pointercancel", () => finishDrag(false));
     svg.addEventListener("dblclick", () => {
       state.viz.zoom = null;
       renderTimeline();
     });
+    svg.addEventListener("keydown", (event) => {
+      const current = state.viz.zoom || [0, total];
+      const span = Math.max(2, current[1] - current[0]);
+      const center = Math.round((current[0] + current[1]) / 2);
+      let handled = true;
+      if (event.key === "+" || event.key === "=") zoomAround(center, 0.7);
+      else if (event.key === "-" || event.key === "_") zoomAround(center, 1.4);
+      else if (event.key === "0" || event.key === "Home") {
+        state.viz.zoom = null;
+        renderTimeline();
+      } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        if (!state.viz.zoom) {
+          handled = false;
+        } else {
+          const delta = Math.max(1, Math.round(span / 8)) * (event.key === "ArrowLeft" ? -1 : 1);
+          const low = clamp(current[0] + delta, 0, Math.max(0, total - span));
+          state.viz.zoom = [low, Math.min(total, low + span)];
+          renderTimeline();
+        }
+      } else if (event.key === "Escape") {
+        state.viz.zoom = null;
+        renderTimeline();
+      } else {
+        handled = false;
+      }
+      if (handled) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    });
     svg.addEventListener("click", (event) => {
+      if (justDragged) return;
       const bar = event.target.closest(".tl-bar");
       if (!bar) return;
       openTimelineBucket(Number(bar.dataset.start), Number(bar.dataset.end));
@@ -2075,8 +2452,8 @@
         `#${item.frame}  ${item.time}s  ${item.protocol || ""}  ` +
         `${item.src || ""} → ${item.dst || ""}  ${item.info || ""}`);
       await openModal({
-        title: data.text || "时间线数据包",
-        text: lines.join("\n") || "（无数据包）", hideCancel: true,
+        title: data.text || msg("时间线数据包", "Timeline packets"),
+        text: lines.join("\n") || msg("（无数据包）", "(no packets)"), hideCancel: true,
         okText: t("close"),
       });
     } catch (error) {
@@ -2085,7 +2462,7 @@
   }
 
   async function openProtocolDetail(protocol) {
-    if (!state.pcap) { toast("请先选择输入文件", "warn"); return; }
+    if (!state.pcap) { toast(msg("请先选择输入文件", "Choose an input file first"), "warn"); return; }
     try {
       const data = await api("/api/action", {
         method: "POST",
@@ -2098,8 +2475,9 @@
         `#${item.frame}  ${item.time}s  ${item.protocol || ""}  ` +
         `${item.src || ""} → ${item.dst || ""}  ${item.info || ""}`);
       await openModal({
-        title: `${protocol} 协议下钻 · ${lines.length} 个数据包`,
-        text: lines.join("\n") || "（无数据包）", hideCancel: true,
+        title: msg(`${protocol} 协议下钻 · ${lines.length} 个数据包`,
+          `${protocol} drill-down · ${lines.length} packet(s)`),
+        text: lines.join("\n") || msg("（无数据包）", "(no packets)"), hideCancel: true,
         okText: t("close"),
       });
     } catch (error) {
@@ -2143,20 +2521,22 @@
       const weight = 1 + Math.min(7, Math.sqrt(weightOf(edge) /
         Math.max((topoLog ? data.max_frames : data.max_bytes) || maxBytes, 1)) * 9);
       const color = protoColor(edge.protocol);
+      const dash = protoDash(edge.protocol);
+      const frameUnit = msg("帧", "frames");
       return `<line class="topo-edge" x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}"
         x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}"
-        stroke="${color}" stroke-width="${weight.toFixed(2)}"><title>${esc(edge.protocol)} · ${edge.frames} 帧 · ${fmtSize(edge.bytes)} · 帧 ${esc(edge.first_frame ?? "")}-${esc(edge.last_frame ?? "")}</title></line>`;
+        stroke="${color}" stroke-width="${weight.toFixed(2)}"${dash ? ` stroke-dasharray="${dash}"` : ""}><title>${esc(edge.protocol)} · ${edge.frames} ${frameUnit} · ${fmtSize(edge.bytes)} · ${frameUnit} ${esc(edge.first_frame ?? "")}-${esc(edge.last_frame ?? "")}</title></line>`;
     }).join("");
     const nodeSvg = nodes.map((node) => {
       const pos = positions[node.id];
       const label = node.label || (node.port ? `${node.ip}:${node.port}` : node.ip);
-      const nodeUnit = state.viz.log
-        ? (state.language === "en" ? "items" : "条")
-        : (state.language === "en" ? "frames" : "帧");
+      const nodeUnit = state.viz.log ? msg("条", "items") : msg("帧", "frames");
       const nodeAria = state.language === "en"
         ? `Filter findings by ${label}` : `按 ${label} 过滤结果`;
+      const hitRadius = Math.max(pos.radius + 6, 14);
       return `<g class="topo-node" data-node="${esc(node.id)}" tabindex="0" role="button"
         aria-label="${esc(nodeAria)}">
+        <circle class="topo-hit" cx="${pos.x.toFixed(1)}" cy="${pos.y.toFixed(1)}" r="${hitRadius.toFixed(1)}"></circle>
         <circle cx="${pos.x.toFixed(1)}" cy="${pos.y.toFixed(1)}" r="${pos.radius.toFixed(1)}"
           fill="${protoColor((node.protocols || [])[0])}"><title>${esc(label)} · ${node.count ?? node.frames ?? 0} ${nodeUnit} · ${fmtSize(node.bytes)} · ${esc((node.protocols || []).join(", "))}</title></circle>
         <text x="${pos.x.toFixed(1)}" y="${(pos.y + pos.radius + 13).toFixed(1)}"
@@ -2164,8 +2544,10 @@
       </g>`;
     }).join("");
     const protocols = [...new Set(edges.map((edge) => edge.protocol))].slice(0, 8);
-    const legend = protocols.map((name) =>
-      `<span class="topo-legend-item"><span class="dot" style="background:${protoColor(name)}"></span>${esc(name)}</span>`).join("");
+    const legend = protocols.map((name) => {
+      const dash = protoDash(name);
+      return `<span class="topo-legend-item"><svg class="topo-legend-line" width="18" height="6" viewBox="0 0 18 6" aria-hidden="true"><line x1="0" y1="3" x2="18" y2="3" stroke="${protoColor(name)}" stroke-width="2"${dash ? ` stroke-dasharray="${dash}"` : ""}/></svg>${esc(name)}</span>`;
+    }).join("");
     box.innerHTML = `<svg id="viz-topology-svg" viewBox="0 0 ${width} ${height}"
       role="img" aria-label="${esc(t("viz_topology"))}" xmlns="http://www.w3.org/2000/svg">
       <rect class="tl-bg" x="0" y="0" width="${width}" height="${height}"></rect>
@@ -2179,15 +2561,35 @@
     DNS: "#ffd166", TCP: "#c792ea", UDP: "#67d8ef", SSH: "#ff7b72",
     HTTP2: "#a3e635", QUIC: "#f78c6c", SMB: "#e0a3ff", ARP: "#9aa4b0",
   };
+  const PROTO_COLORS_LIGHT = {
+    HTTP: "#1d4ed8", HTTPS: "#1d4ed8", TLS: "#15803d", SSL: "#15803d",
+    DNS: "#b45309", TCP: "#7c3aed", UDP: "#0e7490", SSH: "#b91c1c",
+    HTTP2: "#4d7c0f", QUIC: "#c2410c", SMB: "#9333ea", ARP: "#64748b",
+  };
+  const PROTO_DASH = {
+    TLS: "8 4", SSL: "8 4", DNS: "2 4", UDP: "6 3",
+    SSH: "10 3 2 3", HTTP2: "4 4", QUIC: "8 2", SMB: "3 3", ARP: "1 4",
+  };
 
   function protoColor(name) {
     const key = String(name || "").toUpperCase();
-    if (PROTO_COLORS[key]) return PROTO_COLORS[key];
+    const light = document.documentElement.dataset.mode === "light";
+    const palette = light ? PROTO_COLORS_LIGHT : PROTO_COLORS;
+    if (palette[key]) return palette[key];
     let hash = 0;
     for (let i = 0; i < key.length; i++) hash = (hash * 31 + key.charCodeAt(i)) | 0;
-    const palette = ["#4ea1ff", "#7ad97a", "#ffd166", "#ff7b72", "#c792ea",
-      "#67d8ef", "#f78c6c", "#a3e635"];
-    return palette[Math.abs(hash) % palette.length];
+    const fallback = light
+      ? ["#1d4ed8", "#15803d", "#b45309", "#b91c1c", "#7c3aed", "#0e7490", "#c2410c", "#4d7c0f"]
+      : ["#4ea1ff", "#7ad97a", "#ffd166", "#ff7b72", "#c792ea", "#67d8ef", "#f78c6c", "#a3e635"];
+    return fallback[Math.abs(hash) % fallback.length];
+  }
+
+  function protoDash(name) {
+    const key = String(name || "").toUpperCase();
+    if (key in PROTO_DASH) return PROTO_DASH[key];
+    let hash = 0;
+    for (let i = 0; i < key.length; i++) hash = (hash * 31 + key.charCodeAt(i)) | 0;
+    return ["", "6 3", "2 4", "8 3"][Math.abs(hash) % 4];
   }
 
   function filterFindingsByEndpoint(endpoint) {
@@ -2204,7 +2606,7 @@
   }
 
   async function loadViz() {
-    if (!state.pcap) { toast("请先选择输入文件", "warn"); return; }
+    if (!state.pcap) { toast(msg("请先选择输入文件", "Choose an input file first"), "warn"); return; }
     const buckets = Number(val("viz-buckets")) || 60;
     setText("#viz-summary", t("viz_loading"));
     const grid = $("#tab-viz .viz-grid");
@@ -2251,7 +2653,7 @@
           ? t("viz_talkers_log") : t("viz_talkers");
       }
       setText("#viz-summary", timeline.ok
-        ? (timeline.text || "") : (timeline.text || "统计失败"));
+        ? (timeline.text || "") : (timeline.text || msg("统计失败", "Statistics failed")));
       renderViz();
     } finally {
       if (grid) grid.classList.remove("loading");
@@ -2316,7 +2718,7 @@
     const box = $("#viz-entity-table");
     if (box) {
       box.classList.add("muted");
-      box.textContent = text || "统计失败";
+      box.textContent = text || msg("统计失败", "Statistics failed");
     }
   }
 
@@ -2338,7 +2740,7 @@
     if (!state.viz.log || !state.pcap) return;
     if (!ensureEntityCard()) return;
     const dim = dimension || state.viz.entityDimension || "client_id";
-    setEntityError("正在统计…");
+    setEntityError(t("viz_loading"));
     let data;
     try {
       data = await postActionRaw({
@@ -2357,11 +2759,13 @@
       return loadEntityStats(dims[0]);
     }
     state.viz.entityDimension = data.ok ? data.dimension : dim;
+    state.viz.entityData = data;
     renderEntityStats(data);
   }
 
   function renderEntityStats(data) {
     if (!ensureEntityCard()) return;
+    state.viz.entityData = data;
     const dims = data.dimensions || [];
     const select = $("#viz-entity-dim");
     if (select && dims.length) {
@@ -2376,23 +2780,27 @@
         label: String(item.value ?? ""), frames: Number(item.count) || 0,
         bytes: 0,
       })),
-      "frames", data.ok ? "没有实体统计数据" : "");
+      "frames", data.ok ? msg("没有实体统计数据", "No entity statistics") : "");
     if (!data.ok) {
-      setEntityError(data.text || "统计失败");
+      setEntityError(data.text || msg("统计失败", "Statistics failed"));
       if (note) note.textContent = "";
       return;
     }
     if (!items.length) {
-      setEntityError("没有实体统计数据");
+      setEntityError(msg("没有实体统计数据", "No entity statistics"));
       if (note) note.textContent = "";
       return;
     }
     const table = $("#viz-entity-table");
     table.classList.remove("muted");
     const pct = (ratio) => `${(Number(ratio) * 100).toFixed(1)}%`;
+    const headers = state.language === "en"
+      ? ["Value", "Count", "Share", "Failures", "Failure rate",
+        "Successes", "Success rate", "First", "Last"]
+      : ["值", "次数", "占比", "失败次数", "失败率",
+        "成功次数", "成功率", "首次", "末次"];
     table.innerHTML = `<table class="entity-table"><thead><tr>
-        <th>值</th><th>次数</th><th>占比</th><th>失败次数</th><th>失败率</th>
-        <th>成功次数</th><th>成功率</th><th>首次</th><th>末次</th></tr></thead>
+        ${headers.map((label) => `<th>${esc(label)}</th>`).join("")}</tr></thead>
       <tbody>${items.map((item) => `<tr>
         <td class="mono" title="${esc(item.sample || "")}">${esc(item.value)}</td>
         <td>${esc(item.count)}</td>
@@ -2406,41 +2814,44 @@
       </tr>`).join("")}</tbody></table>`;
     if (note) {
       note.textContent = data.truncated
-        ? `仅显示前 ${items.length} 条（共 ${data.total} 条），完整数据见 log_entities.csv`
+        ? msg(`仅显示前 ${items.length} 条（共 ${data.total} 条），完整数据见 log_entities.csv`,
+          `Showing the first ${items.length} of ${data.total}; full data in log_entities.csv`)
         : (data.text || "");
     }
   }
 
   function downloadSvg() {
-    if (!state.viz.svg) { toast("请先刷新图表", "warn"); return; }
+    if (!state.viz.svg) { toast(msg("请先刷新图表", "Refresh charts first"), "warn"); return; }
     downloadText(`fnet-timeline-${Date.now()}.svg`, state.viz.svg);
   }
 
   async function downloadPng() {
-    if (!state.viz.svg) { toast("请先刷新图表", "warn"); return; }
+    if (!state.viz.svg) { toast(msg("请先刷新图表", "Refresh charts first"), "warn"); return; }
     try {
-      const svg = state.viz.svg.replace("<svg ", '<svg style="background:#12161c" ');
+      const background = (getComputedStyle(document.documentElement)
+        .getPropertyValue("--log") || "#12161c").trim() || "#12161c";
+      const svg = state.viz.svg.replace("<svg ", `<svg style="background:${background}" `);
       const url = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
       const image = new Image();
       await new Promise((resolve, reject) => {
         image.onload = resolve;
-        image.onerror = () => reject(new Error("SVG 渲染失败"));
+        image.onerror = () => reject(new Error(msg("SVG 渲染失败", "SVG rendering failed")));
         image.src = url;
       });
       const canvas = document.createElement("canvas");
       canvas.width = 1600;
       canvas.height = 416;
       const ctx = canvas.getContext("2d");
-      ctx.fillStyle = "#12161c";
+      ctx.fillStyle = background;
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
       const link = document.createElement("a");
       link.href = canvas.toDataURL("image/png");
       link.download = `fnet-timeline-${Date.now()}.png`;
       link.click();
-      toast("PNG 已导出", "good", 1800);
+      toast(msg("PNG 已导出", "PNG exported"), "good", 1800);
     } catch (error) {
-      toast(`PNG 导出失败：${error.message}`, "error", 7000);
+      toast(`${msg("PNG 导出失败", "PNG export failed")}：${error.message}`, "error", 7000);
     }
   }
 
@@ -2449,7 +2860,7 @@
     const kind = state.tlsKeyKind === "key" ? "key" : "keylog";
     try {
       const data = await uploadFile(file, { kind });
-      toast(data.text || "TLS 密钥已上传", "good", 6000);
+      toast(data.text || msg("TLS 密钥已上传", "TLS key uploaded"), "good", 6000);
       await refreshMeta();
     } catch (error) {
       toast(error.message, "error", 8000);
@@ -2457,8 +2868,8 @@
   }
 
   async function startJob(features, params, label) {
-    if (!state.pcap) { toast("请先选择输入文件", "warn"); return; }
-    if (!features.length) { toast("请至少选择一个分析功能", "warn"); return; }
+    if (!state.pcap) { toast(msg("请先选择输入文件", "Choose an input file first"), "warn"); return; }
+    if (!features.length) { toast(msg("请至少选择一个分析功能", "Select at least one analysis feature"), "warn"); return; }
     try {
       const data = await api("/api/analyze", {
         method: "POST",
@@ -2473,18 +2884,22 @@
 
   function attachJob(job, label) {
     if (!job) return;
+    clearTimeout(state.pollTimer);
+    state.pollTimer = null;
     state.jobId = job.id;
     state.jobStatus = job.status || "running";
     state.jobCurrent = "";
     state.cursor = 0;
     state.logs = [];
     state.artifacts = [];
+    state.jobMeta = null;
     $("#log").innerHTML = `<div class="log-empty">${esc(t("log_empty"))}</div>`;
     renderArtifacts(job, []);
     setText("#artifact-count", "0");
     resetFindings();
     const zip = $("#download-zip");
     zip.classList.add("disabled");
+    zip.setAttribute("aria-disabled", "true");
     zip.removeAttribute("href");
     $("#start-btn").disabled = true;
     $("#cancel-btn").disabled = false;
@@ -2502,9 +2917,7 @@
   function setPauseButton() {
     const button = $("#pause-btn");
     if (!button) return;
-    const text = state.paused
-      ? (state.language === "en" ? "Resume" : "继续")
-      : t("pause");
+    const text = state.paused ? msg("继续", "Resume") : t("pause");
     const label = button.querySelector(".btn-label");
     if (label) label.textContent = text;
     else button.textContent = text;
@@ -2552,6 +2965,7 @@
       state.cursor = data.cursor || state.cursor;
       updateJob(data.job, data.artifacts);
       if (TERMINAL.has(data.job.status)) {
+        state.pollTimer = null;
         $("#cancel-btn").disabled = true;
         $("#start-btn").disabled = selectedFeatures().length === 0 || !state.pcap;
         if (data.job.status !== "paused") {
@@ -2560,10 +2974,11 @@
         }
         if (data.job.status === "done") {
           $("#pause-btn").disabled = true;
-          toast(`分析完成：${data.job.feature_titles.length} 个功能`, "good");
+          toast(msg(`分析完成：${data.job.feature_titles.length} 个功能`,
+            `Analysis complete: ${data.job.feature_titles.length} feature(s)`), "good");
         } else if (data.job.status === "cancelled") {
           $("#pause-btn").disabled = true;
-          toast("分析已取消", "warn");
+          toast(msg("分析已取消", "Analysis cancelled"), "warn");
         } else if (data.job.status === "paused") {
           state.paused = true;
           $("#pause-btn").disabled = false;
@@ -2573,8 +2988,8 @@
             : "任务已暂停，点击“继续”恢复", "warn", 6000);
         } else {
           $("#pause-btn").disabled = true;
-          toast(`分析结束（${data.job.status}）${data.job.error ? "：" + data.job.error : ""}`,
-            "error", 8000);
+          toast(`${msg("分析结束", "Analysis ended")} (${data.job.status})${data.job.error
+            ? `${msg("：", ": ")}${data.job.error}` : ""}`, "error", 8000);
         }
         loadHistory().catch(() => {});
         loadFindings(jobId, { quiet: true });
@@ -2583,7 +2998,7 @@
       $("#pause-btn").disabled = false;
       state.pollTimer = setTimeout(() => pollJob(jobId), 450);
     } catch (error) {
-      toast(`获取任务状态失败：${error.message}`, "error", 7000);
+      toast(`${msg("获取任务状态失败", "Failed to fetch job status")}：${error.message}`, "error", 7000);
       state.pollTimer = setTimeout(() => pollJob(jobId), 1200);
     }
   }
@@ -2603,7 +3018,10 @@
       job.status === "done" ? "ok" : job.status === "running" ? "running" :
         job.status === "error" ? "bad" : ""}`;
     if (job.feature_titles) {
-      setText("#file-meta", `${job.pcap} · ${job.feature_titles.length} ${state.language === "en" ? "features" : "个功能"} · ${state.language === "en" ? "job" : "任务"} ${job.id.slice(0, 6)}`);
+      state.jobMeta = {
+        pcap: job.pcap, count: job.feature_titles.length, id: job.id,
+      };
+      updateFileMeta();
     }
     if (typeof job.findings_count === "number" && !state.findingsJob) {
       setText("#findings-count", String(job.findings_count));
@@ -2616,7 +3034,7 @@
     if (!state.jobId) return;
     try {
       await api(`/api/jobs/${state.jobId}/cancel`, { method: "POST", body: {} });
-      toast("已发送取消请求", "warn");
+      toast(msg("已发送取消请求", "Cancellation requested"), "warn");
     } catch (error) {
       toast(error.message, "error");
     }
@@ -2647,6 +3065,7 @@
     const zip = $("#download-zip");
     zip.href = `/api/download?job=${encodeURIComponent(job.id)}&token=${encodeURIComponent(TOKEN)}`;
     zip.classList.remove("disabled");
+    zip.removeAttribute("aria-disabled");
   }
 
   /* ------------------------------------------------------------ findings */
@@ -2675,15 +3094,16 @@
   const FINDING_ROW_HEIGHT = 42;
   const FINDINGS_VIRTUAL_THRESHOLD = 120;
 
-  let findingsSortCache = { source: null, key: null, dir: null, items: null };
+  let findingsSortCache = { source: null, key: null, dir: null, lang: null, items: null };
   let findingsFilterCache = {
-    source: null, kind: null, level: null, query: null, items: null,
+    source: null, kind: null, level: null, query: null, lang: null, items: null,
   };
   let findingsScrollRaf = null;
 
   function findingValue(item, key) {
-    if (key === "kind") return state.findingsKinds[item.kind] || item.kind || "";
+    if (key === "kind") return kindLabel(item.kind) || "";
     if (key === "level") return levelName(item.level);
+    if (key === "feature") return featureTitle(item);
     return String(item[key] ?? "");
   }
 
@@ -2691,24 +3111,21 @@
     return String(item.capture || item.time || "");
   }
 
-  function findingMatches(item) {
-    const kind = val("findings-kind") || "all";
-    if (kind !== "all" && item.kind !== kind) return false;
-    const level = val("findings-level") || "all";
-    if (level !== "all" && item.level !== level) return false;
-    const query = val("findings-search").toLowerCase();
-    if (!query) return true;
+  function findingMatches(item, criteria) {
+    if (criteria.kind !== "all" && item.kind !== criteria.kind) return false;
+    if (criteria.level !== "all" && item.level !== criteria.level) return false;
+    if (!criteria.query) return true;
     return FINDING_COLUMNS.some(([key]) =>
-      findingValue(item, key).toLowerCase().includes(query))
-      || String(LEVEL_NAMES.zh[item.level] || "").toLowerCase().includes(query)
-      || String(LEVEL_NAMES.en[item.level] || "").toLowerCase().includes(query);
+      findingValue(item, key).toLowerCase().includes(criteria.query))
+      || String(LEVEL_NAMES.zh[item.level] || "").toLowerCase().includes(criteria.query)
+      || String(LEVEL_NAMES.en[item.level] || "").toLowerCase().includes(criteria.query);
   }
 
   function sortedFindings() {
     const { key, dir } = state.findingsSort || FINDINGS_DEFAULT_SORT;
     const cache = findingsSortCache;
     if (cache.source === state.findings && cache.key === key
-        && cache.dir === dir && cache.items) {
+        && cache.dir === dir && cache.lang === state.language && cache.items) {
       return cache.items;
     }
     const items = [...state.findings].sort((left, right) => {
@@ -2727,7 +3144,7 @@
       const b = findingValue(right, key).toLowerCase();
       return (a < b ? -1 : a > b ? 1 : 0) * dir;
     });
-    findingsSortCache = { source: state.findings, key, dir, items };
+    findingsSortCache = { source: state.findings, key, dir, lang: state.language, items };
     return items;
   }
 
@@ -2737,11 +3154,13 @@
     const query = val("findings-search").toLowerCase();
     const cache = findingsFilterCache;
     if (cache.source === sorted && cache.kind === kind
-        && cache.level === level && cache.query === query && cache.items) {
+        && cache.level === level && cache.query === query
+        && cache.lang === state.language && cache.items) {
       return cache.items;
     }
-    const items = sorted.filter(findingMatches);
-    findingsFilterCache = { source: sorted, kind, level, query, items };
+    const criteria = { kind, level, query };
+    const items = sorted.filter((item) => findingMatches(item, criteria));
+    findingsFilterCache = { source: sorted, kind, level, query, lang: state.language, items };
     return items;
   }
 
@@ -2843,6 +3262,40 @@
     if (box) box.scrollTop = 0;
   }
 
+  function syncPageSelectionState() {
+    const box = $("#findings-select-page");
+    if (!box) return;
+    const page = pageSlice(state.findingsVisible);
+    const selectedOnPage = page.items.filter((item) =>
+      state.findingsSelected.has(String(item.seq))).length;
+    box.checked = page.items.length > 0 && selectedOnPage === page.items.length;
+    box.indeterminate = selectedOnPage > 0 && selectedOnPage < page.items.length;
+  }
+
+  function updateFindingsVisibleText() {
+    const base = state.findingsVisibleText || "";
+    const count = state.findingsSelected.size;
+    const suffix = count ? ` · ${msg(`已选 ${count} 条`, `${count} selected`)}` : "";
+    if (base) setText("#findings-visible", base + suffix);
+    else setText("#findings-visible", count ? suffix.replace(/^ · /, "") : "");
+  }
+
+  function updateSelectionIndicators() {
+    syncPageSelectionState();
+    updateFindingsVisibleText();
+    const copySel = $("#findings-copy-selected");
+    if (copySel) copySel.disabled = state.findingsSelected.size === 0;
+  }
+
+  function applySelectionToRenderedRows() {
+    $$("#findings tbody tr[data-seq]").forEach((row) => {
+      const selected = state.findingsSelected.has(row.dataset.seq);
+      row.classList.toggle("selected", selected);
+      const box = row.querySelector(".finding-select");
+      if (box) box.checked = selected;
+    });
+  }
+
   // Rows beyond ~120 per page are virtualised: only the visible window (plus
   // overscan) lives in the DOM, with spacer rows preserving the scroll height.
   function renderVirtualRows(force = false, forcedScrollTop = null) {
@@ -2897,29 +3350,26 @@
     const total = state.findings.length;
     const page = pageSlice(state.findingsVisible);
     const english = state.language === "en";
-    setText("#findings-visible", total
+    state.findingsVisibleText = state.findingsTruncated
       ? (english
-        ? `${state.findingsVisible.length} / ${total} matched · ${page.items.length} on page`
-        : `匹配 ${state.findingsVisible.length} / ${total} 条 · 本页 ${page.items.length} 条`)
-      : "");
+        ? `${state.findingsVisible.length} / ${total} matched (truncated, export CSV for all)`
+        : `匹配 ${state.findingsVisible.length} / ${total} 条（已截断，可导出 CSV 查看全部）`)
+      : (total
+        ? (english
+          ? `${state.findingsVisible.length} / ${total} matched · ${page.items.length} on page`
+          : `匹配 ${state.findingsVisible.length} / ${total} 条 · 本页 ${page.items.length} 条`)
+        : "");
     let summary = "";
     if (state.findingsDerived) {
       summary = english
         ? "(legacy job: inferred from logs)" : "（旧任务：结果由日志推断）";
     } else if (total) {
-      const kinds = Object.entries(state.findings.reduce((acc, item) => {
+      summary = Object.entries(state.findings.reduce((acc, item) => {
         acc[item.kind] = (acc[item.kind] || 0) + 1;
         return acc;
-      }, {})).map(([key, count]) =>
-        `${state.findingsKinds[key] || key}×${count}`).join(" · ");
-      summary = kinds;
+      }, {})).map(([key, count]) => `${kindLabel(key)}×${count}`).join(" · ");
     }
     setText("#findings-summary", summary);
-    if (state.findingsTruncated) {
-      setText("#findings-visible", english
-        ? `${state.findingsVisible.length} / ${total} matched (truncated, export CSV for all)`
-        : `匹配 ${state.findingsVisible.length} / ${total} 条（已截断，可导出 CSV 查看全部）`);
-    }
     renderFindingsColumns();
     const previousScrollTop = box.scrollTop;
     state.findingsVirtual = null;
@@ -2928,28 +3378,36 @@
         ? emptyState(t("findings_empty_job_title"), t("findings_empty_job_hint"), "inbox")
         : emptyState(t("findings_empty_title"), t("findings_empty_hint"), "inbox");
       renderFindingsPager(page);
+      updateSelectionIndicators();
       return;
     }
     if (!state.findingsVisible.length) {
       box.innerHTML = emptyState(t("findings_no_match_title"), t("findings_no_match_hint"), "search");
       renderFindingsPager(page);
+      updateSelectionIndicators();
       return;
     }
     const sort = state.findingsSort || FINDINGS_DEFAULT_SORT;
     const columns = visibleFindingColumns();
     const pageSelected = page.items.length > 0
       && page.items.every((item) => state.findingsSelected.has(String(item.seq)));
+    const selectedOnPage = page.items.filter((item) =>
+      state.findingsSelected.has(String(item.seq))).length;
     const head = columns.map(([key, labelKey]) => {
       const active = sort.key === key;
       const mark = active
-        ? `<span class="sort-mark">${sort.dir > 0 ? "▲" : "▼"}</span>` : "";
+        ? `<span class="sort-mark" aria-hidden="true">${sort.dir > 0 ? "▲" : "▼"}</span>` : "";
       const ariaSort = active ? (sort.dir > 0 ? "ascending" : "descending") : "none";
-      return `<th data-sort="${key}" class="${active ? "sorted" : ""}"
+      return `<th data-sort="${key}" tabindex="0" class="${active ? "sorted" : ""}"
         aria-sort="${ariaSort}" title="${esc(t("sort_hint"))}">${esc(t(labelKey))}${mark}</th>`;
     }).join("");
     const colgroup = `<colgroup><col style="width:40px">` + columns.map(([key]) =>
       FINDING_COL_WIDTH[key] ? `<col style="width:${FINDING_COL_WIDTH[key]}px">` : "<col>").join("") + `</colgroup>`;
-    box.innerHTML = `<table class="findings-table">
+    const allColumns = columns.length === FINDING_COLUMNS.length;
+    const minWidth = allColumns ? 0 : Math.max(420,
+      40 + columns.reduce((sum, [key]) => sum + (FINDING_COL_WIDTH[key] || 180), 0));
+    const tableStyle = minWidth ? ` style="min-width:${minWidth}px"` : "";
+    box.innerHTML = `<table class="findings-table"${tableStyle}>
       ${colgroup}
       <thead><tr><th class="select-cell"><input type="checkbox" id="findings-select-page"
         ${pageSelected ? "checked" : ""} aria-label="${esc(t("select_page"))}"></th>${head}</tr></thead>
@@ -2964,8 +3422,12 @@
       box.scrollTop = previousScrollTop;
     } else {
       tbody.innerHTML = page.items.map((item) => findingRowHtml(item, columns)).join("");
+      box.scrollTop = previousScrollTop;
     }
+    const pageBox = $("#findings-select-page");
+    if (pageBox) pageBox.indeterminate = selectedOnPage > 0 && selectedOnPage < page.items.length;
     renderFindingsPager(page);
+    updateSelectionIndicators();
   }
 
   function highlightFlags(escaped) {
@@ -3048,10 +3510,14 @@
     bar.classList.remove("hidden");
     const title = t("flag_bar_title").replace("{count}", String(flags.length));
     const items = flags.map((entry) => {
-      const seqAttr = entry.seq ? ` data-flag-seq="${esc(entry.seq)}"` : "";
-      return `<span class="flag-chip"${seqAttr}>${esc(entry.flag)}</span>`
+      const chip = entry.seq
+        ? `<button type="button" class="flag-chip" data-flag-seq="${esc(entry.seq)}"`
+          + ` aria-label="${esc(msg("查看结果", "Open finding"))} ${esc(entry.flag)}">${esc(entry.flag)}</button>`
+        : `<span class="flag-chip">${esc(entry.flag)}</span>`;
+      return chip
         + `<button type="button" class="ghost small flag-copy"`
-        + ` data-flag-copy="${esc(entry.flag)}">${esc(t("flag_copy"))}</button>`;
+        + ` data-flag-copy="${esc(entry.flag)}" aria-label="${esc(msg("复制", "Copy"))} ${esc(entry.flag)}">`
+        + `${esc(t("flag_copy"))}</button>`;
     }).join("");
     bar.innerHTML = `<div class="flag-bar-head">${esc(title)}</div>`
       + `<div class="flag-bar-items">${items}</div>`;
@@ -3281,17 +3747,23 @@
 
   async function runFindingDecode(index) {
     const hit = findingDecodeHits[index];
-    const area = $(`[data-decode-result="${index}"]`);
+    let area = $(`[data-decode-result="${index}"]`);
     if (!hit || !area) return;
     area.innerHTML = `<div class="muted small">${esc(t("decode_running"))}</div>`;
     let data = null;
     try {
       data = await api("/api/decode", { method: "POST", body: { text: hit.token } });
     } catch (error) {
+      if (findingDecodeHits[index] !== hit) return;
+      area = $(`[data-decode-result="${index}"]`);
+      if (!area) return;
       area.innerHTML = `<div class="decode-error">${esc(t("decode_failed"))}：`
         + `${esc(clip(String(error.message || error), 200))}</div>`;
       return;
     }
+    if (findingDecodeHits[index] !== hit) return;
+    area = $(`[data-decode-result="${index}"]`);
+    if (!area) return;
     if (!data || data.ok === false) {
       area.innerHTML = `<div class="decode-error">${esc(t("decode_failed"))}：`
         + `${esc(clip(String((data && data.error) || ""), 200))}</div>`;
@@ -3566,17 +4038,27 @@
   async function showFinding(seq) {
     const item = state.findings.find((entry) => String(entry.seq) === String(seq));
     if (!item) return;
-    const lines = [
-      `类别: ${findingValue(item, "kind")}`,
-      `级别: ${findingValue(item, "level")}`,
-      `功能: ${item.feature || "—"}`,
-      `帧: ${item.frame || "—"}    时间: ${item.capture || item.time || "—"}`,
-      "",
-      item.summary || "",
-    ];
+    const dash = "—";
+    const lines = state.language === "en"
+      ? [
+        `Kind: ${findingValue(item, "kind")}`,
+        `Level: ${findingValue(item, "level")}`,
+        `Feature: ${featureTitle(item) || dash}`,
+        `Frame: ${item.frame || dash}    Time: ${item.capture || item.time || dash}`,
+        "",
+        item.summary || "",
+      ]
+      : [
+        `类别: ${findingValue(item, "kind")}`,
+        `级别: ${findingValue(item, "level")}`,
+        `功能: ${featureTitle(item) || dash}`,
+        `帧: ${item.frame || dash}    时间: ${item.capture || item.time || dash}`,
+        "",
+        item.summary || "",
+      ];
     if (item.detail) lines.push("", item.detail);
     if (item.annotation && item.annotation.note) {
-      lines.push("", `备注: ${item.annotation.note}`);
+      lines.push("", `${msg("备注", "Note")}: ${item.annotation.note}`);
     }
     const ann = item.annotation || { status: "", note: "" };
     const crackable = Boolean(item.extra && item.extra.hash)
@@ -3609,7 +4091,7 @@
       extraButtons.push({ name: "ntlmcrack", label: t("ntlmcrack_button") });
     }
     const modalPromise = openModal({
-      title: `结果详情 · ${findingValue(item, "kind")}`,
+      title: `${msg("结果详情", "Finding detail")} · ${findingValue(item, "kind")}`,
       text: lines.join("\n"),
       html: detailHtml,
       fields: [
@@ -4446,18 +4928,31 @@
     return state.jobId || state.findingsJob || "";
   }
 
+  let packetReturnFocus = null;
+  let packetRequestSeq = 0;
+
   function closePacket() {
-    $("#packet-modal").classList.add("hidden");
+    const modal = $("#packet-modal");
+    if (!modal || modal.classList.contains("hidden")) return;
+    modal.classList.add("hidden");
+    syncBackgroundInert();
+    const restore = packetReturnFocus;
+    packetReturnFocus = null;
+    if (restore && restore.focus && document.contains(restore)) {
+      restore.focus({ preventScroll: true });
+    }
   }
 
   async function openPacket(frame) {
     const job = packetJob();
     const number = Number(frame);
-    if (!job) { toast("请先运行或选择一个分析任务", "warn"); return; }
+    if (!job) { toast(msg("请先运行或选择一个分析任务", "Run or select an analysis job first"), "warn"); return; }
     if (!number) return;
+    const requestSeq = ++packetRequestSeq;
     try {
       const data = await api(
         `/api/packet?job=${encodeURIComponent(job)}&frame=${number}&context=2`);
+      if (requestSeq !== packetRequestSeq) return;
       packetState.job = job;
       packetState.frame = number;
       packetState.range = data.range || [number, number];
@@ -4466,8 +4961,8 @@
       setText("#packet-title",
         `${t("packet_title")} · ${t("packet_col_frame")} ${number}${packet.protocol ? ` · ${packet.protocol}` : ""}`);
       const rows = (data.neighbors || []).map((item) => {
-        const active = String(item.frame) === String(number) ? " active" : "";
-        return `<tr class="clickable${active}" data-frame="${esc(item.frame)}" title="${esc(t("view_packet").replace("{frame}", String(item.frame)))}"><td class="mono">${esc(item.frame)}</td>` +
+        const active = String(item.frame) === String(number);
+        return `<tr class="clickable${active ? " active" : ""}" tabindex="0"${active ? ' aria-current="true"' : ""} data-frame="${esc(item.frame)}" title="${esc(t("view_packet").replace("{frame}", String(item.frame)))}"><td class="mono">${esc(item.frame)}</td>` +
           `<td class="mono">${esc(item.time)}</td><td>${esc(item.protocol)}</td>` +
           `<td>${esc(item.info)}</td><td class="mono">${esc(item.length)}</td></tr>`;
       }).join("");
@@ -4482,8 +4977,13 @@
       const wireshark = $("#packet-wireshark");
       wireshark.disabled = !packetState.wireshark;
       wireshark.title = packetState.wireshark ? ""
-        : (state.language === "en" ? "Wireshark not detected" : "未检测到 Wireshark");
-      $("#packet-modal").classList.remove("hidden");
+        : msg("未检测到 Wireshark", "Wireshark not detected");
+      const modal = $("#packet-modal");
+      if (modal.classList.contains("hidden")) packetReturnFocus = document.activeElement;
+      modal.classList.remove("hidden");
+      syncBackgroundInert();
+      const focusTarget = $("#packet-close");
+      if (focusTarget) focusTarget.focus();
     } catch (error) {
       toast(error.message, "error", 7000);
     }
@@ -4514,7 +5014,8 @@
       link.click();
       link.remove();
       setTimeout(() => URL.revokeObjectURL(href), 4000);
-      toast(`已导出帧 ${packetState.range[0]}-${packetState.range[1]} 的抓包片段`, "good");
+      toast(msg(`已导出帧 ${packetState.range[0]}-${packetState.range[1]} 的抓包片段`,
+        `Exported capture slice for frames ${packetState.range[0]}-${packetState.range[1]}`), "good");
     } catch (error) {
       toast(error.message, "error", 7000);
     }
@@ -4530,7 +5031,7 @@
           frame: packetState.frame,
         },
       });
-      toast(data.text || "已交给 Wireshark 打开", "good");
+      toast(data.text || msg("已交给 Wireshark 打开", "Opened in Wireshark"), "good");
     } catch (error) {
       toast(error.message, "error", 7000);
     }
@@ -4577,6 +5078,14 @@
       const frame = Number(row.dataset.frame);
       if (frame && frame !== packetState.frame) openPacket(frame);
     });
+    $("#packet-body").addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      const row = event.target.closest("tr[data-frame]");
+      if (!row || event.target.closest("button, a, input, select")) return;
+      event.preventDefault();
+      const frame = Number(row.dataset.frame);
+      if (frame && frame !== packetState.frame) openPacket(frame);
+    });
   }
 
   async function loadFindings(jobId, options = {}) {
@@ -4588,29 +5097,37 @@
         '<div class="skeleton-row"><span class="skeleton"></span>'
         + '<span class="skeleton"></span><span class="skeleton"></span>'
         + '<span class="skeleton"></span></div>').join("");
-      box.innerHTML = `<div class="skeleton-wrap" role="status" aria-label="${esc(t("findings_loading"))}">${skeleton}</div>`;
+      box.innerHTML = `<div class="skeleton-wrap" role="status" aria-label="${esc(t("findings_loading"))}"><span class="sr-only">${esc(t("findings_loading"))}</span>${skeleton}</div>`;
     }
     try {
       const data = await api(`/api/findings?job=${encodeURIComponent(id)}`);
-      if (state.jobId !== id) return;
+      if (state.jobId !== id && state.findingsJob !== id) return;
+      const sameJob = state.findingsJob === id;
       state.findingsJob = id;
       state.findings = data.findings || [];
       state.findingsDerived = !!data.derived;
       state.findingsTruncated = !!data.truncated;
-      state.findingsPage = 1;
-      state.findingsSelected = new Set();
       state.findingsVirtual = null;
+      if (!sameJob) {
+        state.findingsPage = 1;
+        state.findingsSelected = new Set();
+        resetFindingsScroll();
+      } else {
+        const known = new Set(state.findings.map((item) => String(item.seq)));
+        state.findingsSelected = new Set(
+          Array.from(state.findingsSelected).filter((seq) => known.has(seq)));
+      }
       setText("#findings-count", String(data.total ?? state.findings.length));
       const csv = $("#findings-csv");
       csv.href = `/api/findings?job=${encodeURIComponent(id)}&format=csv&token=${
         encodeURIComponent(TOKEN)}`;
       csv.classList.remove("disabled");
-      resetFindingsScroll();
+      csv.removeAttribute("aria-disabled");
       renderFindings();
     } catch (error) {
       if (!options.quiet) {
         renderFindings();
-        toast(`获取分析结果失败：${error.message}`, "error", 7000);
+        toast(`${msg("获取分析结果失败", "Failed to load findings")}：${error.message}`, "error", 7000);
       }
     }
   }
@@ -4625,12 +5142,14 @@
     state.findingsPage = 1;
     state.findingsSelected = new Set();
     state.findingsVirtual = null;
+    state.findingsVisibleText = "";
     setText("#findings-count", "0");
     setText("#findings-visible", "");
     setText("#findings-summary", "");
     const csv = $("#findings-csv");
     if (csv) {
       csv.classList.add("disabled");
+      csv.setAttribute("aria-disabled", "true");
       csv.href = "#";
     }
     const box = $("#findings");
@@ -4639,6 +5158,7 @@
       box.innerHTML = emptyState(t("findings_empty_title"), t("findings_empty_hint"), "inbox");
     }
     renderFlagBar();
+    updateSelectionIndicators();
   }
 
   function restoreFindingsColumns() {
@@ -4668,7 +5188,9 @@
       ? selectedFindingItems()
       : pageSlice(state.findingsVisible).items;
     if (!items.length) {
-      toast(mode === "selected" ? "请先勾选要复制的结果" : "当前没有可复制的结果", "warn");
+      toast(mode === "selected"
+        ? msg("请先勾选要复制的结果", "Select findings to copy first")
+        : msg("当前没有可复制的结果", "Nothing to copy right now"), "warn");
       return;
     }
     const columns = visibleFindingColumns();
@@ -4681,9 +5203,9 @@
       .join("\n");
     try {
       await navigator.clipboard.writeText(text);
-      toast(`已复制 ${items.length} 条结果`, "good", 1800);
+      toast(msg(`已复制 ${items.length} 条结果`, `Copied ${items.length} finding(s)`), "good", 1800);
     } catch (error) {
-      toast("复制失败，请改用“导出 CSV”", "warn");
+      toast(msg("复制失败，请改用“导出 CSV”", "Copy failed; use Export CSV instead"), "warn");
     }
   }
 
@@ -4807,23 +5329,35 @@
   }
 
   /* --------------------------------------------------------- live capture */
+  let liveReturnFocus = null;
+
   function closeLiveDialog() {
-    $("#live-modal").classList.add("hidden");
+    const modal = $("#live-modal");
+    if (!modal || modal.classList.contains("hidden")) return;
+    modal.classList.add("hidden");
     if (state.liveTimer) {
       clearInterval(state.liveTimer);
       state.liveTimer = null;
+    }
+    syncBackgroundInert();
+    const restore = liveReturnFocus;
+    liveReturnFocus = null;
+    if (restore && restore.focus && document.contains(restore)) {
+      restore.focus({ preventScroll: true });
     }
   }
 
   async function openLiveDialog() {
     if (!(state.meta.live && state.meta.live.available)) {
-      toast(state.language === "en"
-        ? "Live capture needs tshark" : "实时抓包需要 tshark", "warn");
+      toast(msg("实时抓包需要 tshark", "Live capture needs tshark"), "warn");
       return;
     }
-    $("#live-modal").classList.remove("hidden");
+    const modal = $("#live-modal");
+    if (modal.classList.contains("hidden")) liveReturnFocus = document.activeElement;
+    modal.classList.remove("hidden");
+    syncBackgroundInert();
     const select = $("#live-interface");
-    select.innerHTML = '<option value="">加载中…</option>';
+    select.innerHTML = `<option value="">${esc(t("loading"))}</option>`;
     try {
       const data = await api("/api/capture/interfaces");
       const interfaces = data.interfaces || [];
@@ -4831,13 +5365,14 @@
         ? interfaces.map((item) =>
           `<option value="${esc(item.name)}">${esc(item.name)}${
             item.description ? ` — ${esc(item.description)}` : ""}</option>`).join("")
-        : '<option value="">未找到可用网卡（需要抓包权限）</option>';
+        : `<option value="">${esc(msg("未找到可用网卡（需要抓包权限）", "No capture interface available (check permissions)"))}</option>`;
     } catch (error) {
       select.innerHTML = `<option value="">${esc(error.message)}</option>`;
     }
     await refreshLiveStatus();
     if (state.liveTimer) clearInterval(state.liveTimer);
     state.liveTimer = setInterval(refreshLiveStatus, 1200);
+    if (select) select.focus();
   }
 
   async function refreshLiveStatus() {
@@ -4850,23 +5385,23 @@
       $("#live-start").disabled = running;
       $("#live-stop").disabled = !running;
       const lines = [];
-      lines.push(state.language === "en"
-        ? `Status: ${running ? "capturing" : "stopped"}`
-        : `状态: ${running ? "抓包中" : "已停止"}`);
+      lines.push(msg(
+        `状态: ${running ? "抓包中" : "已停止"}`,
+        `Status: ${running ? "capturing" : "stopped"}`));
       if (capture.interface) {
-        lines.push(`${state.language === "en" ? "Interface" : "网卡"}: ${capture.interface}`);
+        lines.push(`${msg("网卡", "Interface")}: ${capture.interface}`);
       }
       if (capture.filter) {
-        lines.push(`${state.language === "en" ? "Filter" : "过滤器"}: ${capture.filter}`);
+        lines.push(`${msg("过滤器", "Filter")}: ${capture.filter}`);
       }
       if (capture.path) {
-        lines.push(`${state.language === "en" ? "File" : "文件"}: ${capture.path}`);
+        lines.push(`${msg("文件", "File")}: ${capture.path}`);
       }
       if (running) {
-        lines.push(`${state.language === "en" ? "Elapsed" : "已抓包"}: ${
+        lines.push(`${msg("已抓包", "Elapsed")}: ${
           capture.elapsed || 0}s · ${fmtSize(capture.size || 0)}`);
       } else if (capture.size) {
-        lines.push(`${state.language === "en" ? "Size" : "大小"}: ${fmtSize(capture.size)}`);
+        lines.push(`${msg("大小", "Size")}: ${fmtSize(capture.size)}`);
       }
       if (capture.output) lines.push(capture.output.trim().slice(-800));
       box.textContent = lines.join("\n");
@@ -4878,7 +5413,7 @@
   async function startLiveCapture() {
     const interfaceName = val("live-interface");
     if (!interfaceName) {
-      toast(state.language === "en" ? "Pick an interface" : "请选择网卡", "warn");
+      toast(msg("请选择网卡", "Pick an interface"), "warn");
       return;
     }
     try {
@@ -4890,7 +5425,7 @@
           name: val("live-name"),
         },
       });
-      toast(state.language === "en" ? "Capture started" : "已开始抓包", "good");
+      toast(msg("已开始抓包", "Capture started"), "good");
       await refreshLiveStatus();
     } catch (error) {
       setText("#live-status", error.message);
@@ -4911,7 +5446,7 @@
       });
       const capture = data.capture || {};
       if (capture.path) setPcap(capture.path);
-      toast(state.language === "en" ? "Capture stopped" : "抓包已停止", "good");
+      toast(msg("抓包已停止", "Capture stopped"), "good");
       await refreshLiveStatus();
       if (analyze && data.job) {
         closeLiveDialog();
@@ -4923,28 +5458,81 @@
   }
 
   /* --------------------------------------------------------------- menus */
-  function closeMenus() {
+  function closeMenus(restoreFocus = false) {
+    const active = document.activeElement;
     $$(".menu.open").forEach((item) => {
-      item.classList.remove("open");
       const button = item.querySelector(".menu-btn");
+      if (restoreFocus && button && item.contains(active)) button.focus();
+      item.classList.remove("open");
       if (button) button.setAttribute("aria-expanded", "false");
     });
   }
 
+  function menuItems(dropdown) {
+    return $$("button", dropdown).filter((button) => !button.disabled);
+  }
+
+  function openMenu(menu, focusFirst = false, focusLast = false) {
+    closeMenus();
+    const button = menu.querySelector(".menu-btn");
+    menu.classList.add("open");
+    if (button) button.setAttribute("aria-expanded", "true");
+    const dropdown = menu.querySelector(".dropdown");
+    if (!dropdown) return;
+    const items = menuItems(dropdown);
+    if (!items.length) return;
+    if (focusFirst) items[0].focus();
+    else if (focusLast) items[items.length - 1].focus();
+  }
+
   function bindMenus() {
     $$(".menu-btn").forEach((button) => {
+      const menu = button.parentElement;
+      const dropdown = menu.querySelector(".dropdown");
       button.addEventListener("click", (event) => {
         event.stopPropagation();
-        const menu = button.parentElement;
         const open = menu.classList.contains("open");
         closeMenus();
-        if (!open) {
-          menu.classList.add("open");
-          button.setAttribute("aria-expanded", "true");
+        if (!open) openMenu(menu, event.detail === 0);
+      });
+      button.addEventListener("keydown", (event) => {
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          openMenu(menu, true);
+        } else if (event.key === "ArrowUp") {
+          event.preventDefault();
+          openMenu(menu, false, true);
+        } else if (event.key === "Escape" && menu.classList.contains("open")) {
+          event.preventDefault();
+          closeMenus(true);
+        }
+      });
+      if (!dropdown) return;
+      dropdown.addEventListener("keydown", (event) => {
+        const items = menuItems(dropdown);
+        if (!items.length) return;
+        const index = items.indexOf(document.activeElement);
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          items[(index + 1) % items.length].focus();
+        } else if (event.key === "ArrowUp") {
+          event.preventDefault();
+          items[(index - 1 + items.length) % items.length].focus();
+        } else if (event.key === "Home") {
+          event.preventDefault();
+          items[0].focus();
+        } else if (event.key === "End") {
+          event.preventDefault();
+          items[items.length - 1].focus();
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          closeMenus(true);
+        } else if (event.key === "Tab") {
+          closeMenus();
         }
       });
     });
-    document.addEventListener("click", closeMenus);
+    document.addEventListener("click", () => closeMenus());
     $$(".dropdown").forEach((dropdown) => {
       dropdown.addEventListener("click", (event) => event.stopPropagation());
     });
@@ -4977,13 +5565,22 @@
     const sidebar = $("#sidebar");
     const backdrop = $("#sidebar-backdrop");
     if (!sidebar) return;
-    if (!open && isMobileLayout() && sidebar.contains(document.activeElement)) {
-      const toggle = $("#sidebar-toggle");
-      if (toggle) toggle.focus();
+    const mobile = isMobileLayout();
+    const wasOpen = sidebar.classList.contains("open");
+    if (!open && mobile && wasOpen) {
+      const active = document.activeElement;
+      if (sidebar.contains(active) || active === document.body || active === backdrop) {
+        const toggle = $("#sidebar-toggle");
+        if (toggle) toggle.focus();
+      }
     }
     sidebar.classList.toggle("open", open);
     if (backdrop) backdrop.classList.toggle("hidden", !open);
     syncSidebarAccessibility();
+    if (open && mobile && !wasOpen) {
+      const target = sidebar.querySelector("#sidebar-close") || focusableIn(sidebar)[0];
+      if (target) target.focus({ preventScroll: true });
+    }
   }
 
   function closeSidebarDrawer() {
@@ -5006,7 +5603,7 @@
     bindMenus();
     $("#theme-select").addEventListener("change", (event) => {
       applyTheme(event.target.value, true);
-      toast(`主题已切换：${event.target.selectedOptions[0].textContent}`, "info", 1800);
+      toast(`${msg("主题已切换", "Theme changed")}：${event.target.selectedOptions[0].textContent}`, "info", 1800);
     });
     const langSelect = $("#lang-select");
     if (langSelect) {
@@ -5037,7 +5634,7 @@
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && state.upload) {
         cancelUpload();
-        toast("上传已取消", "warn");
+        toast(msg("上传已取消", "Upload cancelled"), "warn");
       }
     });
 
@@ -5045,32 +5642,55 @@
       uploadFiles(event.target.files);
       event.target.value = "";
     });
-    $("#drop-zone").addEventListener("click", () => $("#file-input").click());
+    $("#drop-zone").addEventListener("click", (event) => {
+      if (event.target === $("#file-input")) return;
+      $("#file-input").click();
+    });
     $("#drop-zone").addEventListener("keydown", (event) => {
-      if (event.key === "Enter" || event.key === " ") $("#file-input").click();
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      $("#file-input").click();
     });
-    ["dragenter", "dragover"].forEach((name) => {
-      $("#drop-zone").addEventListener(name, (event) => {
-        event.preventDefault();
-        $("#drop-zone").classList.add("drag");
-      });
+    let dragDepth = 0;
+    const isFileDrag = (event) => {
+      const types = event.dataTransfer && event.dataTransfer.types;
+      return !!types && Array.from(types).includes("Files");
+    };
+    const clearFileDrag = () => {
+      dragDepth = 0;
+      document.body.classList.remove("dragging-files");
+      $("#drop-zone").classList.remove("drag");
+    };
+    window.addEventListener("dragenter", (event) => {
+      if (!isFileDrag(event)) return;
+      event.preventDefault();
+      dragDepth += 1;
+      document.body.classList.add("dragging-files");
+      $("#drop-zone").classList.add("drag");
     });
-    ["dragleave", "drop"].forEach((name) => {
-      $("#drop-zone").addEventListener(name, (event) => {
-        event.preventDefault();
-        $("#drop-zone").classList.remove("drag");
-      });
+    window.addEventListener("dragover", (event) => {
+      if (!isFileDrag(event)) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
     });
-    $("#drop-zone").addEventListener("drop", (event) => {
+    window.addEventListener("dragleave", (event) => {
+      if (!isFileDrag(event)) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) clearFileDrag();
+    });
+    window.addEventListener("drop", (event) => {
+      if (!isFileDrag(event)) return;
+      event.preventDefault();
+      clearFileDrag();
       const files = Array.from(event.dataTransfer.files || []);
       if (files.length) uploadFiles(files);
     });
 
     $("#use-path").addEventListener("click", () => {
       const path = val("pcap-path");
-      if (!path) { toast("请输入服务器本地路径", "warn"); return; }
+      if (!path) { toast(msg("请输入服务器本地路径", "Enter a server-local path"), "warn"); return; }
       setPcap(path);
-      toast("已使用本地路径", "good", 1600);
+      toast(msg("已使用本地路径", "Using local path"), "good", 1600);
     });
     $("#pcap-path").addEventListener("keydown", (event) => {
       if (event.key === "Enter") $("#use-path").click();
@@ -5100,7 +5720,9 @@
     document.addEventListener("keydown", (event) => {
       const tag = (event.target && event.target.tagName || "").toLowerCase();
       if (event.key === "/" && !event.ctrlKey && !event.metaKey
-          && !["input", "textarea", "select"].includes(tag)) {
+          && !event.altKey && !visibleModal()
+          && !["input", "textarea", "select"].includes(tag)
+          && !(event.target && event.target.isContentEditable)) {
         event.preventDefault();
         if (!globalSearch) return;
         globalSearch.focus();
@@ -5108,7 +5730,7 @@
       }
     });
     $("#history-refresh").addEventListener("click", () => {
-      loadHistory().then(() => toast("任务历史已刷新", "good", 1400))
+      loadHistory().then(() => toast(msg("任务历史已刷新", "History refreshed"), "good", 1400))
         .catch((error) => toast(error.message, "error", 7000));
     });
     $("#history").addEventListener("click", (event) => {
@@ -5137,7 +5759,7 @@
 
     $("#batch-refresh").addEventListener("click", () => {
       pollBatch();
-      toast("批量队列已刷新", "good", 1400);
+      toast(msg("批量队列已刷新", "Batch queue refreshed"), "good", 1400);
     });
     $("#batch-clear").addEventListener("click", clearBatch);
     $("#batch-pause").addEventListener("click", toggleBatchPause);
@@ -5183,8 +5805,7 @@
       const row = event.target.closest("tr[draggable=true]");
       if (!row || !state.batch.drag) return;
       event.preventDefault();
-      const order = (state.batch.summary && state.batch.summary.pending) || [];
-      const ids = [...order];
+      const ids = batchPendingIds();
       const from = ids.indexOf(state.batch.drag);
       const to = ids.indexOf(row.dataset.id);
       if (from >= 0 && to >= 0) {
@@ -5192,8 +5813,30 @@
         ids.splice(to, 0, state.batch.drag);
         reorderBatch(ids).catch((error) => toast(error.message, "error", 7000));
       } else {
-        toast("只能调整排队中的任务顺序", "warn");
+        toast(msg("只能调整排队中的任务顺序", "Only queued jobs can be reordered"), "warn");
       }
+    });
+    $("#batch").addEventListener("keydown", (event) => {
+      const grip = event.target.closest(".batch-grip");
+      if (!grip || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+      event.preventDefault();
+      const id = grip.dataset.batchGrip;
+      const ids = batchPendingIds();
+      const from = ids.indexOf(id);
+      if (from < 0) {
+        toast(msg("只能调整排队中的任务顺序", "Only queued jobs can be reordered"), "warn");
+        return;
+      }
+      const to = event.key === "ArrowUp" ? from - 1 : from + 1;
+      if (to < 0 || to >= ids.length) return;
+      [ids[from], ids[to]] = [ids[to], ids[from]];
+      reorderBatch(ids).then(() => {
+        requestAnimationFrame(() => {
+          const next = Array.from(document.querySelectorAll("#batch .batch-grip"))
+            .find((node) => node.dataset.batchGrip === id);
+          if (next) next.focus();
+        });
+      }).catch((error) => toast(error.message, "error", 7000));
     });
     $("#tls-key-input").addEventListener("change", (event) => {
       uploadTlsKey(event.target.files[0]);
@@ -5251,7 +5894,7 @@
     $("#download-log").addEventListener("click", () => {
       const text = state.logs.map((record) =>
         `${record.time || ""} ${record.tag || ""} ${record.text}`).join("\n");
-      downloadText(`fnet-log-${Date.now()}.txt`, text || "（无日志）");
+      downloadText(`fnet-log-${Date.now()}.txt`, text || msg("（无日志）", "(no logs)"));
     });
 
     const tabs = $$(".tab");
@@ -5293,17 +5936,23 @@
       renderFindings();
     });
     $("#findings-refresh").addEventListener("click", () => {
-      if (!state.jobId) { toast("还没有分析任务", "warn"); return; }
-      loadFindings(state.jobId)
-        .then(() => toast("分析结果已刷新", "good", 1400))
+      const job = packetJob();
+      if (!job) { toast(msg("还没有分析任务", "No analysis job yet"), "warn"); return; }
+      loadFindings(job)
+        .then(() => toast(msg("分析结果已刷新", "Findings refreshed"), "good", 1400))
         .catch((error) => toast(error.message, "error", 7000));
     });
     $("#findings-copy").addEventListener("click", () => copyFindings("page"));
     $("#findings-copy-selected").addEventListener("click",
       () => copyFindings("selected"));
-    $("#findings-columns-btn").addEventListener("click", () => {
-      $("#findings-columns").classList.toggle("hidden");
-    });
+    const columnsBtn = $("#findings-columns-btn");
+    if (columnsBtn) {
+      columnsBtn.addEventListener("click", () => {
+        const panel = $("#findings-columns");
+        const hidden = panel.classList.toggle("hidden");
+        columnsBtn.setAttribute("aria-expanded", String(!hidden));
+      });
+    }
     $("#findings-columns").addEventListener("change", (event) => {
       const box = event.target.closest("input[data-column]");
       if (!box) return;
@@ -5313,7 +5962,7 @@
     });
     $("#findings-jump").addEventListener("click", () => {
       const frame = Number(val("findings-frame-jump"));
-      if (!frame) { toast("请输入帧号", "warn"); return; }
+      if (!frame) { toast(msg("请输入帧号", "Enter a frame number"), "warn"); return; }
       openPacket(frame);
     });
     $("#findings-frame-jump").addEventListener("keydown", (event) => {
@@ -5346,21 +5995,36 @@
         openPacket(frame.dataset.frame);
         return;
       }
-      const select = event.target.closest(".finding-select");
-      if (select) {
-        const seq = String(select.dataset.seq);
-        if (select.checked) state.findingsSelected.add(seq);
-        else state.findingsSelected.delete(seq);
-        select.closest("tr").classList.toggle("selected", select.checked);
-        return;
-      }
       const selectPage = event.target.closest("#findings-select-page");
       if (selectPage) {
         pageSlice(state.findingsVisible).items.forEach((item) => {
           if (selectPage.checked) state.findingsSelected.add(String(item.seq));
           else state.findingsSelected.delete(String(item.seq));
         });
-        renderFindings();
+        applySelectionToRenderedRows();
+        updateSelectionIndicators();
+        return;
+      }
+      const select = event.target.closest(".finding-select");
+      if (select) {
+        const seq = String(select.dataset.seq);
+        if (select.checked) state.findingsSelected.add(seq);
+        else state.findingsSelected.delete(seq);
+        select.closest("tr").classList.toggle("selected", select.checked);
+        updateSelectionIndicators();
+        return;
+      }
+      const selectCell = event.target.closest("td.select-cell");
+      if (selectCell) {
+        const box = selectCell.querySelector(".finding-select");
+        if (box) {
+          box.checked = !box.checked;
+          const seq = String(box.dataset.seq);
+          if (box.checked) state.findingsSelected.add(seq);
+          else state.findingsSelected.delete(seq);
+          box.closest("tr").classList.toggle("selected", box.checked);
+          updateSelectionIndicators();
+        }
         return;
       }
       const header = event.target.closest("th[data-sort]");
@@ -5381,6 +6045,12 @@
     });
     $("#findings").addEventListener("keydown", (event) => {
       if (event.key !== "Enter" && event.key !== " ") return;
+      const header = event.target.closest("th[data-sort]");
+      if (header) {
+        event.preventDefault();
+        header.click();
+        return;
+      }
       if (event.target.closest(".frame-link, input, button, a")) return;
       const row = event.target.closest("tr[data-seq]");
       if (!row) return;
@@ -5406,11 +6076,15 @@
 
     $("#decode-btn").addEventListener("click", runDecode);
     $("#copy-decode").addEventListener("click", async () => {
+      if (!state.decodeText) {
+        toast(msg("请先解码", "Decode some text first"), "warn", 2000);
+        return;
+      }
       try {
-        await navigator.clipboard.writeText(state.decodeText || "");
-        toast("解码结果已复制", "good", 1600);
+        await navigator.clipboard.writeText(state.decodeText);
+        toast(msg("解码结果已复制", "Decoded result copied"), "good", 1600);
       } catch (error) {
-        toast("复制失败，请手动选择文本", "warn");
+        toast(msg("复制失败，请手动选择文本", "Copy failed; select the text manually"), "warn");
       }
     });
 
@@ -5427,9 +6101,25 @@
     });
 
     document.addEventListener("keydown", (event) => {
+      const activeModal = visibleModal();
+      if (event.key === "Escape") {
+        if (activeModal) {
+          if (activeModal.id === "modal") closeModal();
+          else if (activeModal.id === "packet-modal") closePacket();
+          else if (activeModal.id === "live-modal") closeLiveDialog();
+          return;
+        }
+        if ($(".menu.open")) { closeMenus(true); return; }
+        if (isMobileLayout() && $("#sidebar")?.classList.contains("open")) {
+          closeSidebarDrawer();
+        }
+        return;
+      }
+      if (activeModal) return;
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "enter") {
         event.preventDefault();
         $("#start-btn").click();
+        return;
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
@@ -5437,6 +6127,7 @@
           globalSearch.focus();
           globalSearch.select?.();
         }
+        return;
       }
       const tag = (event.target && event.target.tagName || "").toLowerCase();
       if (event.key === "?" && !event.ctrlKey && !event.metaKey && !event.altKey
@@ -5446,14 +6137,6 @@
           title: t("shortcuts_title"), text: t("shortcuts_body"),
           hideCancel: true, okText: t("close"),
         });
-      }
-      if (event.key === "Escape") {
-        closeModal();
-        closePacket();
-        closeMenus();
-        if (isMobileLayout()) closeSidebarDrawer();
-        const live = $("#live-modal");
-        if (live && !live.classList.contains("hidden")) closeLiveDialog();
       }
     });
 
@@ -5486,8 +6169,10 @@
   }
 
   function switchTab(name) {
+    let activeTab = null;
     $$(".tab").forEach((tab) => {
       const active = tab.dataset.tab === name;
+      if (active) activeTab = tab;
       tab.classList.toggle("active", active);
       tab.setAttribute("aria-selected", String(active));
       tab.tabIndex = active ? 0 : -1;
@@ -5497,6 +6182,16 @@
       panel.classList.toggle("active", active);
       panel.hidden = !active;
     });
+    const strip = activeTab && activeTab.parentElement;
+    if (strip && strip.scrollWidth > strip.clientWidth) {
+      const tabRect = activeTab.getBoundingClientRect();
+      const stripRect = strip.getBoundingClientRect();
+      if (tabRect.left < stripRect.left + 4) {
+        strip.scrollLeft -= stripRect.left + 4 - tabRect.left;
+      } else if (tabRect.right > stripRect.right - 4) {
+        strip.scrollLeft += tabRect.right - stripRect.right + 4;
+      }
+    }
   }
 
   function activateTab(tab) {
@@ -5507,7 +6202,13 @@
       loadHistory().catch((error) => toast(error.message, "error", 7000));
     }
     if (tab.dataset.tab === "findings") {
-      loadFindings(state.jobId, { quiet: true });
+      if (state.jobId && state.findingsJob !== state.jobId) {
+        loadFindings(state.jobId, { quiet: true });
+      } else if (state.findingsVirtual) {
+        requestAnimationFrame(() => {
+          if (state.findingsVirtual) renderVirtualRows(true);
+        });
+      }
     }
     if (tab.dataset.tab === "batch") {
       pollBatch();
@@ -5522,11 +6223,12 @@
     try {
       if (action === "pick-file") { $("#file-input").click(); return; }
       if (action === "shutdown") {
-        if (!confirm("确定要停止 Fnet WebUI 服务吗？")) return;
+        if (!confirm(msg("确定要停止 Fnet WebUI 服务吗？", "Stop the Fnet WebUI service?"))) return;
         await api("/api/shutdown", { method: "POST", body: {} });
         document.body.innerHTML =
           '<div style="padding:40px;font-family:system-ui;color:#ccc;background:#1e2228;min-height:100vh">' +
-          '<h2>Fnet 服务已停止</h2><p>可以关闭此页面，或在终端重新运行 <code>fnet</code>。</p></div>';
+          `<h2>${esc(msg("Fnet 服务已停止", "Fnet service stopped"))}</h2>` +
+          `<p>${esc(msg("可以关闭此页面，或在终端重新运行 fnet。", "You can close this page, or run fnet in a terminal again."))}</p></div>`;
         return;
       }
       if (action === "about") { switchTab("about"); return; }
@@ -5534,72 +6236,78 @@
       if (action === "github" || action === "open-url") {
         const url = dataset.url || "https://github.com/fyfhcgch/Fnet";
         await api("/api/action", { method: "POST", body: { action: "open_url", url } });
-        toast("已在浏览器中打开项目仓库", "good");
+        toast(msg("已在浏览器中打开项目仓库", "Opened the project repository in your browser"), "good");
         return;
       }
       if (action === "report-view") {
-        if (!state.jobId) { toast("还没有分析任务", "warn"); return; }
+        if (!state.jobId) { toast(msg("还没有分析任务", "No analysis job yet"), "warn"); return; }
         window.open(reportUrl(state.jobId, "html", true), "_blank", "noopener");
         return;
       }
       if (action === "report-export") {
-        if (!state.jobId) { toast("还没有分析任务", "warn"); return; }
+        if (!state.jobId) { toast(msg("还没有分析任务", "No analysis job yet"), "warn"); return; }
         const catalog = reportCatalog();
-        if (!catalog.length) { toast("当前版本没有可导出的报告章节", "warn"); return; }
+        if (!catalog.length) {
+          toast(msg("当前版本没有可导出的报告章节", "No report sections available in this build"), "warn");
+          return;
+        }
         const values = await openModal({
-          title: "导出分析报告",
+          title: msg("导出分析报告", "Export analysis report"),
           fields: [
             {
-              name: "format", label: "格式", type: "select", value: "html",
+              name: "format", label: msg("格式", "Format"), type: "select", value: "html",
               options: [
-                { value: "html", label: "HTML（可直接打印为 PDF）" },
+                { value: "html", label: msg("HTML（可直接打印为 PDF）", "HTML (printable to PDF)") },
                 { value: "markdown", label: "Markdown" },
               ],
             },
             {
-              name: "sections", label: "包含章节", type: "checkboxes",
+              name: "sections", label: msg("包含章节", "Sections"), type: "checkboxes",
               value: state.reportSections,
               options: catalog.map((item) => ({ value: item.key, label: item.title })),
             },
           ],
-          okText: "导出",
+          okText: msg("导出", "Export"),
         });
         if (!values) return;
         const sections = Array.isArray(values.sections) ? values.sections : [];
-        if (!sections.length) { toast("请至少选择一个报告章节", "warn"); return; }
+        if (!sections.length) {
+          toast(msg("请至少选择一个报告章节", "Select at least one report section"), "warn");
+          return;
+        }
         saveReportSections(sections);
         window.location.href = reportUrl(state.jobId, values.format || "html");
-        toast("报告已开始下载", "good", 2400);
+        toast(msg("报告已开始下载", "Report download started"), "good", 2400);
         return;
       }
       if (action === "download-report") {
-        if (!state.jobId) { toast("还没有分析任务", "warn"); return; }
+        if (!state.jobId) { toast(msg("还没有分析任务", "No analysis job yet"), "warn"); return; }
         const url = `/api/download?job=${encodeURIComponent(state.jobId)}&path=report.txt&token=${encodeURIComponent(TOKEN)}`;
         window.location.href = url;
         return;
       }
       if (action === "save_config") {
         const data = await api("/api/action", { method: "POST", body: { action } });
-        toast(data.text || "配置已保存", "good");
+        toast(data.text || msg("配置已保存", "Configuration saved"), "good");
         return;
       }
       if (action === "reload_config") {
         const data = await api("/api/action", { method: "POST", body: { action } });
-        toast(data.text || "配置已重载", "good");
+        toast(data.text || msg("配置已重载", "Configuration reloaded"), "good");
         state.meta.config = data.config || state.meta.config;
         return;
       }
       if (action === "open_log") {
         const data = await api("/api/action", { method: "POST", body: { action } });
-        toast(data.text || "已打开日志目录", "info");
+        toast(data.text || msg("已打开日志目录", "Opened log directory"), "info");
         return;
       }
       if (action === "plugin_add") {
         const values = await openModal({
-          title: "添加自定义工具",
+          title: msg("添加自定义工具", "Add custom tool"),
           fields: [
-            { name: "name", label: "工具名称", placeholder: "例如 mytool" },
-            { name: "command", label: "命令", placeholder: "例如 /usr/bin/mytool --arg" },
+            { name: "name", label: msg("工具名称", "Tool name"), placeholder: msg("例如 mytool", "e.g. mytool") },
+            { name: "command", label: msg("命令", "Command"), placeholder: msg("例如 /usr/bin/mytool --arg", "e.g. /usr/bin/mytool --arg") },
           ],
         });
         if (!values) return;
@@ -5607,68 +6315,73 @@
           method: "POST",
           body: { action: "plugin_add", ...values },
         });
-        toast(data.text || "已添加工具", "good");
+        toast(data.text || msg("已添加工具", "Tool added"), "good");
         await refreshMeta();
         return;
       }
       if (action === "plugin_manage") {
         const userTools = (state.plugins || []).filter((item) => item.source === "user");
-        if (!userTools.length) { toast("还没有自定义工具", "info"); return; }
+        if (!userTools.length) { toast(msg("还没有自定义工具", "No custom tools yet"), "info"); return; }
         const values = await openModal({
-          title: "管理自定义工具",
+          title: msg("管理自定义工具", "Manage custom tools"),
           fields: [{
-            name: "name", label: "选择要移除的工具", type: "select",
+            name: "name", label: msg("选择要移除的工具", "Tool to remove"), type: "select",
             options: userTools.map((item) => ({ value: item.key, label: `${item.name} — ${item.target}` })),
           }],
-          okText: "移除",
+          okText: msg("移除", "Remove"),
         });
         if (!values) return;
         const data = await api("/api/action", {
           method: "POST", body: { action: "plugin_remove", name: values.name },
         });
-        toast(data.ok ? "已移除" : "未找到工具", data.ok ? "good" : "warn");
+        toast(data.ok ? msg("已移除", "Removed") : msg("未找到工具", "Tool not found"), data.ok ? "good" : "warn");
         await refreshMeta();
         return;
       }
       if (action === "update_check") {
         const data = await api("/api/action", { method: "POST", body: { action } });
-        await openModal({ title: "检查更新", text: data.text, hideCancel: true });
+        await openModal({ title: msg("检查更新", "Check for updates"), text: data.text, hideCancel: true });
         return;
       }
       if (action === "run_webshell") {
-        await startJob(["webshell.decrypt"], collectParams(), "Webshell 解密");
+        await startJob(["webshell.decrypt"], collectParams(), msg("Webshell 解密", "Webshell decrypt"));
         return;
       }
       if (action === "http_login") {
-        if (!state.pcap) { toast("请先选择抓包文件", "warn"); return; }
+        if (!state.pcap) { toast(msg("请先选择抓包文件", "Choose a capture file first"), "warn"); return; }
         const data = await api("/api/action", {
           method: "POST", body: { action, pcap: state.pcap },
         });
-        attachJob(data.job, "HTTP 登录识别");
+        attachJob(data.job, msg("HTTP 登录识别", "HTTP login detection"));
         return;
       }
       if (action === "protocol_credentials" || action === "protocol_smb2") {
         const handler = action === "protocol_smb2"
           ? "protocols.smb2" : "protocols.credentials";
         const label = action === "protocol_smb2"
-          ? "SMB2 文件与 NTLM 认证" : "多协议凭据提取";
+          ? msg("SMB2 文件与 NTLM 认证", "SMB2 files and NTLM auth")
+          : msg("多协议凭据提取", "Multi-protocol credential extraction");
         await startJob([handler], collectParams(), label);
         return;
       }
       if (action === "protocol_detect") {
-        await startJob(["protocols.detect"], collectParams(), "协议自动识别");
+        await startJob(["protocols.detect"], collectParams(),
+          msg("协议自动识别", "Automatic protocol detection"));
         return;
       }
       if (action === "flag_deep") {
-        await startJob(["text_scan.deep"], collectParams(), "深度 flag 扫描");
+        await startJob(["text_scan.deep"], collectParams(),
+          msg("深度 flag 扫描", "Deep flag scan"));
         return;
       }
       if (action === "forensics_correlate") {
-        await startJob(["forensics.correlate"], collectParams(), "跨协议凭据关联");
+        await startJob(["forensics.correlate"], collectParams(),
+          msg("跨协议凭据关联", "Cross-protocol credential correlation"));
         return;
       }
       if (action === "forensics_timeline") {
-        await startJob(["forensics.timeline"], collectParams(), "认证时间线");
+        await startJob(["forensics.timeline"], collectParams(),
+          msg("认证时间线", "Authentication timeline"));
         return;
       }
       if (action === "upload-tls-keylog" || action === "upload-tls-key") {
@@ -5687,27 +6400,28 @@
         return;
       }
       if (["export_objects", "carve", "repair", "etl"].includes(action)) {
-        if (!state.pcap) { toast("请先选择抓包文件", "warn"); return; }
-        toast("正在执行，请稍候…", "info");
+        if (!state.pcap) { toast(msg("请先选择抓包文件", "Choose a capture file first"), "warn"); return; }
+        toast(msg("正在执行，请稍候…", "Running, please wait…"), "info");
         const body = { action, pcap: state.pcap };
         if (action === "etl") body.pcap = state.pcap;
         const data = await api("/api/action", { method: "POST", body });
-        appendSystem(data.text || "操作完成", data.ok ? "good" : "error");
+        appendSystem(data.text || msg("操作完成", "Operation completed"), data.ok ? "good" : "error");
         switchTab("log");
-        toast(data.ok ? "操作完成" : "操作失败", data.ok ? "good" : "error");
+        toast(data.ok ? msg("操作完成", "Operation completed")
+          : msg("操作失败", "Operation failed"), data.ok ? "good" : "error");
         return;
       }
       if (action === "stats") {
-        if (!state.pcap) { toast("请先选择抓包文件", "warn"); return; }
-        toast("正在统计…", "info");
+        if (!state.pcap) { toast(msg("请先选择抓包文件", "Choose a capture file first"), "warn"); return; }
+        toast(msg("正在统计…", "Computing statistics…"), "info");
         const data = await api("/api/action", {
           method: "POST", body: { action: "stats", sub: dataset.sub, pcap: state.pcap },
         });
-        appendSystem(data.text || "统计完成", data.ok ? "good" : "error");
+        appendSystem(data.text || msg("统计完成", "Statistics completed"), data.ok ? "good" : "error");
         switchTab("log");
         return;
       }
-      toast(`未知操作：${action}`, "warn");
+      toast(msg(`未知操作：${action}`, `Unknown action: ${action}`), "warn");
     } catch (error) {
       toast(error.message, "error", 8000);
     }
@@ -5724,17 +6438,17 @@
   async function runPlugin(key) {
     try {
       if (!state.pcap && !["cyberchef"].includes(key)) {
-        toast("请先选择抓包文件", "warn");
+        toast(msg("请先选择抓包文件", "Choose a capture file first"), "warn");
         return;
       }
-      toast(`正在运行 ${key}…`, "info");
+      toast(msg(`正在运行 ${key}…`, `Running ${key}…`), "info");
       const data = await api("/api/action", {
         method: "POST",
         body: { action: "plugin_run", key, target: state.pcap },
       });
-      appendSystem(data.text || "工具执行完成", "good");
+      appendSystem(data.text || msg("工具执行完成", "Tool finished"), "good");
       switchTab("log");
-      if (key === "cyberchef") toast("已在浏览器中打开 CyberChef", "good");
+      if (key === "cyberchef") toast(msg("已在浏览器中打开 CyberChef", "Opened CyberChef in your browser"), "good");
     } catch (error) {
       toast(error.message, "error", 7000);
     }
@@ -5742,13 +6456,13 @@
 
   /* ------------------------------------------------------------ settings */
   const SETTING_META = {
-    tls_keylog: { section: "paths", label: "TLS keylog 文件路径", placeholder: "/path/to/sslkeylog.log" },
-    cobaltstrike_keys: { section: "paths", label: "Cobalt Strike beacon keys / minidump 路径", placeholder: "/path/to/.cobaltstrike.beacon_keys" },
-    rdp_private_key: { section: "paths", label: "RDP 私钥或 Key log 路径", placeholder: "/path/to/rdp.key" },
-    antsword_rsa_public_key: { section: "paths", label: "AntSword RSA 公钥路径", placeholder: "/path/to/public.pem" },
-    passwddir: { section: "config", label: "暴力破解字典路径", placeholder: "/usr/share/wordlists/rockyou.txt" },
-    javapath: { section: "config", label: "Java 可执行文件路径", placeholder: "/usr/bin/java" },
-    tshark: { section: "config", label: "tshark 路径", placeholder: "/usr/bin/tshark" },
+    tls_keylog: { section: "paths", label: ["TLS keylog 文件路径", "TLS keylog file path"], placeholder: "/path/to/sslkeylog.log" },
+    cobaltstrike_keys: { section: "paths", label: ["Cobalt Strike beacon keys / minidump 路径", "Cobalt Strike beacon keys / minidump path"], placeholder: "/path/to/.cobaltstrike.beacon_keys" },
+    rdp_private_key: { section: "paths", label: ["RDP 私钥或 Key log 路径", "RDP private key or key log path"], placeholder: "/path/to/rdp.key" },
+    antsword_rsa_public_key: { section: "paths", label: ["AntSword RSA 公钥路径", "AntSword RSA public key path"], placeholder: "/path/to/public.pem" },
+    passwddir: { section: "config", label: ["暴力破解字典路径", "Brute-force wordlist path"], placeholder: "/usr/share/wordlists/rockyou.txt" },
+    javapath: { section: "config", label: ["Java 可执行文件路径", "Java executable path"], placeholder: "/usr/bin/java" },
+    tshark: { section: "config", label: ["tshark 路径", "tshark path"], placeholder: "/usr/bin/tshark" },
   };
 
   async function openSettingDialog(key) {
@@ -5756,15 +6470,16 @@
     if (!meta) return;
     const snapshot = state.meta.config || {};
     const current = (snapshot[meta.section] || {})[key] || "";
+    const label = msg(meta.label[0], meta.label[1]);
     const values = await openModal({
-      title: meta.label,
-      fields: [{ name: "value", label: meta.label, value: current, placeholder: meta.placeholder }],
+      title: label,
+      fields: [{ name: "value", label, value: current, placeholder: meta.placeholder }],
     });
     if (!values) return;
     await saveConfig(meta.section, { [key]: values.value });
     state.meta.config[meta.section] = state.meta.config[meta.section] || {};
     state.meta.config[meta.section][key] = values.value;
-    toast("设置已保存", "good");
+    toast(msg("设置已保存", "Setting saved"), "good");
     if (key === "tshark") await refreshMeta();
   }
 
@@ -5778,6 +6493,53 @@
   /* --------------------------------------------------------------- modal */
   let modalResolve = null;
   let modalReturnFocus = null;
+
+  function visibleModal() {
+    return ["#modal", "#packet-modal", "#live-modal"]
+      .map((selector) => $(selector))
+      .find((node) => node && !node.classList.contains("hidden")) || null;
+  }
+
+  function focusableIn(root) {
+    if (!root) return [];
+    return $$('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])', root)
+      .filter((node) => !node.disabled && !node.hidden
+        && node.getAttribute("aria-hidden") !== "true"
+        && getComputedStyle(node).visibility !== "hidden"
+        && node.getClientRects().length > 0);
+  }
+
+  function syncBackgroundInert() {
+    const app = $("#app");
+    if (!app) return;
+    const modal = visibleModal();
+    app.inert = !!modal;
+    if (modal) app.setAttribute("aria-hidden", "true");
+    else app.removeAttribute("aria-hidden");
+  }
+
+  function trapFocus(container, event) {
+    const focusables = focusableIn(container);
+    if (!focusables.length) {
+      event.preventDefault();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement;
+    if (!container.contains(active) || !focusables.includes(active)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+      return;
+    }
+    if (event.shiftKey && active === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
 
   function openModal({ title, fields = [], text = "", html = "",
                        okText = t("modal_ok"), hideCancel = false,
@@ -5832,11 +6594,18 @@
       }
       const label = document.createElement("label");
       label.textContent = field.label || field.name;
+      if (field.type === "checkboxes") {
+        label.id = `modal-field-label-${field.name}`;
+      } else {
+        label.htmlFor = `modal-field-${field.name}`;
+      }
       wrap.appendChild(label);
       if (field.type === "checkboxes") {
         const group = document.createElement("div");
         group.className = "check-list";
         group.id = `modal-field-${field.name}`;
+        group.setAttribute("role", "group");
+        group.setAttribute("aria-labelledby", label.id);
         const selected = new Set(Array.isArray(field.value) ? field.value : []);
         (field.options || []).forEach((option) => {
           const item = document.createElement("label");
@@ -5878,6 +6647,7 @@
       body.appendChild(wrap);
     });
     modal.classList.remove("hidden");
+    syncBackgroundInert();
     const cancel = $("#modal-cancel");
     if (cancel) {
       cancel.style.display = hideCancel ? "none" : "";
@@ -5886,16 +6656,19 @@
     const ok = $("#modal-ok");
     ok.textContent = okText || t("modal_ok");
     ok.dataset.customLabel = okText === t("modal_ok") ? "" : "1";
-    ok.focus();
+    const firstField = $("#modal-body input:not([type=hidden]):not([disabled]), " +
+      "#modal-body select:not([disabled]), #modal-body textarea:not([disabled])");
+    (firstField || ok).focus();
     return new Promise((resolve) => { modalResolve = resolve; });
   }
 
   function closeModal(result = null) {
+    const modal = $("#modal");
+    if (!modal || modal.classList.contains("hidden")) return;
     stopCrackPoll();
     stopNtlmCrackPoll();
-    const modal = $("#modal");
-    if (!modal) return;
     modal.classList.add("hidden");
+    syncBackgroundInert();
     const resolve = modalResolve;
     modalResolve = null;
     if (resolve) resolve(result);
@@ -5943,21 +6716,26 @@
       const button = event.target.closest("[data-decode-action]");
       if (button) handleDecodeAction(button);
     });
+    $("#modal-body").addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || event.shiftKey || event.ctrlKey
+          || event.metaKey || event.altKey) return;
+      const target = event.target;
+      if (!target || target.tagName !== "INPUT" || target.type === "checkbox"
+          || target.type === "radio") return;
+      event.preventDefault();
+      const ok = $("#modal-ok");
+      if (ok && !ok.disabled) ok.click();
+    });
     document.addEventListener("keydown", (event) => {
       if (event.key !== "Tab") return;
-      const modal = $("#modal");
-      if (!modal || modal.classList.contains("hidden")) return;
-      const focusables = $$('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])', modal)
-        .filter((node) => !node.disabled && !node.hidden && node.offsetParent !== null);
-      if (!focusables.length) return;
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
+      const modal = visibleModal();
+      if (modal) {
+        trapFocus(modal, event);
+        return;
+      }
+      if (isMobileLayout()) {
+        const sidebar = $("#sidebar");
+        if (sidebar && sidebar.classList.contains("open")) trapFocus(sidebar, event);
       }
     });
   }
@@ -5965,7 +6743,7 @@
   /* ---------------------------------------------------------- text tools */
   async function runDecode() {
     const text = $("#decode-input").value;
-    if (!text.trim()) { toast("请先粘贴文本", "warn"); return; }
+    if (!text.trim()) { toast(msg("请先粘贴文本", "Paste some text first"), "warn"); return; }
     try {
       const data = await api("/api/decode", { method: "POST", body: { text } });
       const box = $("#decode-output");
@@ -6004,7 +6782,7 @@
   const LOCAL_IDS = ["webshell_mode", "webshell_password", "webshell_filter",
     "shiro_mode", "shiro_remember", "shiro_key", "shiro_enctype", "winrm_auth",
     "winrm_ntlm", "winrm_password", "winrm_port", "sql_regex", "sql_success",
-    "sql_compare", "sql_time_threshold", "sql_char", "sql_reverse", "sql_log",
+    "sql_compare", "sql_time_threshold", "sql_char", "sql_reverse", "sql_post_only", "sql_log",
     "keywords", "auto_regex", "post_only", "decode_aux", "wordlist"];
 
   function saveLocalSettings() {
