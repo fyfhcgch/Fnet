@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use fnet_core::pcap::{decode_packet, extract_http_messages, parse_dns, read_packets};
+use fnet_core::pcap::{decode_packet, read_packets};
 use serde_json::json;
 
 fn median(values: &mut [f64]) -> f64 {
@@ -84,10 +84,10 @@ fn main() {
             if !decoded.protocol.is_empty() {
                 decoded_packets += 1;
             }
-            if parse_dns(&packet.data).is_some() {
+            if decoded.dns.is_some() {
                 dns += 1;
             }
-            http += extract_http_messages(&packet.data).len();
+            http += decoded.http_messages.len();
         }
         decode_ms.push(start.elapsed().as_secs_f64() * 1000.0);
         dns_messages = dns;
