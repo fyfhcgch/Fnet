@@ -73,7 +73,7 @@ fn compile_time_repo_root() -> PathBuf {
 /// Directory holding the shipped read-only assets (word lists, default config).
 ///
 /// ``FNET_ASSETS`` wins; otherwise we look next to the executable, then walk
-/// up looking for the repository's ``fnet/assets`` tree, then fall back to the
+/// up looking for ``assets`` / ``rust/assets``, then fall back to the
 /// compile-time checkout location.
 pub fn assets_dir() -> PathBuf {
     if let Some(explicit) = env_path("FNET_ASSETS") {
@@ -82,17 +82,17 @@ pub fn assets_dir() -> PathBuf {
     if let Ok(exe) = env::current_exe() {
         if let Some(dir) = exe.parent() {
             let direct = dir.join("assets");
-            if direct.is_dir() {
+            if direct.join("config.ini").is_file() {
                 return direct;
             }
             let mut cursor = Some(dir);
             for _ in 0..6 {
                 let Some(current) = cursor else { break };
-                let candidate = current.join("fnet").join("assets");
-                if candidate.is_dir() {
+                let candidate = current.join("assets");
+                if candidate.join("config.ini").is_file() {
                     return candidate;
                 }
-                let candidate2 = current.join("assets");
+                let candidate2 = current.join("rust").join("assets");
                 if candidate2.join("config.ini").is_file() {
                     return candidate2;
                 }
@@ -101,13 +101,13 @@ pub fn assets_dir() -> PathBuf {
         }
     }
     if let Ok(cwd) = env::current_dir() {
-        for candidate in [cwd.join("fnet").join("assets"), cwd.join("assets")] {
-            if candidate.is_dir() {
+        for candidate in [cwd.join("rust").join("assets"), cwd.join("assets")] {
+            if candidate.join("config.ini").is_file() {
                 return candidate;
             }
         }
     }
-    let repo_assets = compile_time_repo_root().join("fnet").join("assets");
+    let repo_assets = compile_time_repo_root().join("rust").join("assets");
     if repo_assets.is_dir() {
         return repo_assets;
     }
@@ -119,22 +119,21 @@ pub fn assets_dir() -> PathBuf {
     repo_assets
 }
 
-/// Repository / installation root (parent of the ``fnet`` package).
+/// Repository / installation root (parent of ``rust/assets`` or ``assets``).
 pub fn project_root() -> PathBuf {
     let assets = assets_dir();
-    if assets.file_name().map(|n| n == "assets").unwrap_or(false)
-        && assets
-            .parent()
-            .and_then(|p| p.file_name())
-            .map(|n| n == "fnet")
-            .unwrap_or(false)
-    {
-        if let Some(root) = assets.parent().and_then(|p| p.parent()) {
-            return root.to_path_buf();
+    if assets.file_name().map(|n| n == "assets").unwrap_or(false) {
+        if let Some(parent) = assets.parent() {
+            if parent.file_name().map(|n| n == "rust").unwrap_or(false) {
+                if let Some(root) = parent.parent() {
+                    return root.to_path_buf();
+                }
+            }
+            return parent.to_path_buf();
         }
     }
     let compile_root = compile_time_repo_root();
-    if compile_root.join("fnet").is_dir() {
+    if compile_root.join("rust").is_dir() {
         return compile_root;
     }
     assets.parent().map(Path::to_path_buf).unwrap_or(assets)

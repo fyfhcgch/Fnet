@@ -1,4 +1,4 @@
-//! Configuration handling (``fnet/assets/config.ini`` + user overrides).
+//! Configuration handling (``assets/config.ini`` + user overrides).
 //!
 //! Mirrors ``fnet/config.py``: same sections, same defaults, atomic save and
 //! Chinese error messages.
