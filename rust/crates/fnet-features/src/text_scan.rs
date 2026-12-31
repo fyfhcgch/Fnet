@@ -704,6 +704,7 @@ fn emit_frame_events(
                     .seen_hits
                     .insert((scan.frame.clone(), pattern.clone()))
                 {
+                    ctx.scan_hit_marks.push(state.hits);
                     ctx.add_finding(
                         "other",
                         &format!("命中 {pattern}"),
@@ -726,6 +727,7 @@ fn emit_frame_events(
                         &format!("[{}] 帧 {} 发现 flag: {}", scan.proto, scan.frame, flag),
                         "good",
                     );
+                    ctx.scan_hit_marks.push(state.hits);
                     ctx.add_finding(
                         "flag",
                         &flag,
@@ -749,9 +751,14 @@ fn native_pcap_scan(
     total_frames: u64,
     strict: bool,
 ) {
+    let shard_range = ctx.shard_range();
+    let effective_total = match shard_range {
+        Some((start, end)) => end.saturating_sub(start).saturating_add(1),
+        None => total_frames,
+    };
     let chunk = chunk_frames_of(ctx);
-    if total_frames > chunk {
-        let ranges = (total_frames + chunk - 1) / chunk;
+    if effective_total > chunk {
+        let ranges = (effective_total + chunk - 1) / chunk;
         ctx.report(
             &format!("分块扫描：{} 个区间，每区间 {} 帧", ranges, chunk),
             "debug",
@@ -786,16 +793,28 @@ fn native_pcap_scan(
                 break;
             }
         };
-        if frame_counter % 200 == 0 {
-            if total_frames > 0 {
-                let done = processed as f64 / total_frames as f64 * 90.0;
+        frame_counter += 1;
+        if let Some((start, end)) = shard_range {
+            let frame = frame_counter as u64;
+            if frame > end {
+                break;
+            }
+            if frame < start {
+                if frame_counter % 200 == 1 && ctx.check_cancel().is_err() {
+                    return;
+                }
+                continue;
+            }
+        }
+        if (frame_counter - 1) % 200 == 0 {
+            if effective_total > 0 {
+                let done = processed as f64 / effective_total as f64 * 90.0;
                 ctx.set_progress(done.min(90.0) as i32);
             }
             if ctx.check_cancel().is_err() {
                 return;
             }
         }
-        frame_counter += 1;
         let decoded = decode_packet(&packet);
         if post_only {
             let is_post = decoded
@@ -818,6 +837,7 @@ fn native_pcap_scan(
         processed += 1;
     }
     let _ = state.stopped;
+    ctx.scan_hit_total = state.hits;
     if processed == 0 && state.hits == 0 && state.flags.is_empty() {
         ctx.report("没有可分析的报文", "warn");
         return;
@@ -879,12 +899,29 @@ fn tshark_pcap_scan(
         .map(|tshark| tshark.path.clone())
         .unwrap_or_default();
     let total_frames = fnet_core::tshark::count_frames(&ctx.pcap, &tshark_path, 600);
+    let shard_range = ctx.shard_range();
+    let (range_start, range_end) = match shard_range {
+        Some((start, end)) => {
+            let bounded_end = if total_frames > 0 {
+                end.min(total_frames)
+            } else {
+                end
+            };
+            (start, bounded_end)
+        }
+        None => (1, total_frames),
+    };
+    let effective_total = if range_end >= range_start {
+        range_end - range_start + 1
+    } else {
+        0
+    };
     let chunk = chunk_frames_of(ctx);
     let mut ranges: Vec<Option<(u64, u64)>> = Vec::new();
-    if total_frames > chunk {
-        let mut start = 1u64;
-        while start <= total_frames {
-            ranges.push(Some((start, (start + chunk - 1).min(total_frames))));
+    if total_frames > 0 && effective_total > chunk {
+        let mut start = range_start;
+        while start <= range_end {
+            ranges.push(Some((start, (start + chunk - 1).min(range_end))));
             start += chunk;
         }
         ctx.report(
@@ -913,7 +950,7 @@ fn tshark_pcap_scan(
         let rows = match bounds {
             None => common::tshark_rows(ctx, &fields, display_filter, 200_000, None),
             Some((start, end)) => {
-                let bound = format!("frame >= {start} && frame <= {end}");
+                let bound = format!("frame.number >= {start} && frame.number <= {end}");
                 let combined = if display_filter.is_empty() {
                     bound
                 } else {
@@ -925,10 +962,11 @@ fn tshark_pcap_scan(
         if rows.is_empty() {
             continue;
         }
-        if !scan_tshark_rows(ctx, &rows, compiled, max_hits, total_frames, &mut state) {
+        if !scan_tshark_rows(ctx, &rows, compiled, max_hits, effective_total, &mut state) {
             break;
         }
     }
+    ctx.scan_hit_total = state.hits;
     if state.processed == 0 && state.hits == 0 && state.flags.is_empty() {
         ctx.report("没有可分析的报文", "warn");
         return;
@@ -1010,6 +1048,7 @@ fn scan_tshark_rows(
                         "good",
                     );
                     if state.seen_hits.insert((frame.clone(), pattern.clone())) {
+                        ctx.scan_hit_marks.push(state.hits);
                         ctx.add_finding(
                             "other",
                             &format!("命中 {pattern}"),
@@ -1033,6 +1072,7 @@ fn scan_tshark_rows(
                         &format!("[{proto}] 帧 {frame} 发现 flag: {flag}"),
                         "good",
                     );
+                    ctx.scan_hit_marks.push(state.hits);
                     ctx.add_finding(
                         "flag",
                         &flag,

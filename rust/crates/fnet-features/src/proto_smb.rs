@@ -329,6 +329,7 @@ fn parse_transform(payload: &[u8], offset: usize) -> Smb2Message {
     };
     Smb2Message {
         protocol: "SMB3-Transform".into(),
+        command: -1,
         command_name: "ENCRYPTED".into(),
         encrypted: true,
         original_size,
@@ -358,6 +359,7 @@ fn parse_compressed(payload: &[u8], offset: usize) -> Smb2Message {
     };
     Smb2Message {
         protocol: "SMB3-Compressed".into(),
+        command: -1,
         command_name: "COMPRESSED".into(),
         compressed: true,
         original_size: u32_le(payload, 4),
@@ -1577,6 +1579,34 @@ mod tests {
         let parsed = ntlm_type3(&blob).unwrap();
         assert_eq!(parsed.user, "alice");
         assert_eq!(parsed.domain, "CORP");
+    }
+
+    #[test]
+    fn transform_and_compressed_messages_use_unknown_command() {
+        let mut transform = SMB3_TRANSFORM.to_vec();
+        transform.extend_from_slice(&[0x11; 16]);
+        transform.extend_from_slice(&[0x22; 16]);
+        transform.extend_from_slice(&4096u32.to_le_bytes());
+        transform.extend_from_slice(&[0, 0]);
+        transform.extend_from_slice(&1u16.to_le_bytes());
+        transform.extend_from_slice(&7u64.to_le_bytes());
+        let parsed = parse_packet(&transform, 0);
+        assert_eq!(parsed[0].protocol, "SMB3-Transform");
+        assert_eq!(parsed[0].command, -1);
+        assert_eq!(parsed[0].original_size, 4096);
+        assert_eq!(parsed[0].session_id, 7);
+        assert_eq!(parsed[0].transform_flags, 1);
+
+        let mut compressed = SMB3_COMPRESSED.to_vec();
+        compressed.extend_from_slice(&2048u32.to_le_bytes());
+        compressed.extend_from_slice(&1u16.to_le_bytes());
+        compressed.extend_from_slice(&[0, 0]);
+        compressed.extend_from_slice(&[0u8; 8]);
+        let parsed = parse_packet(&compressed, 0);
+        assert_eq!(parsed[0].protocol, "SMB3-Compressed");
+        assert_eq!(parsed[0].command, -1);
+        assert_eq!(parsed[0].original_size, 2048);
+        assert_eq!(parsed[0].compression, "LZNT1");
     }
 }
 

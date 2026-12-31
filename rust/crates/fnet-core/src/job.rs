@@ -7,8 +7,9 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::SystemTime;
@@ -364,6 +365,287 @@ struct FindingsResponse<'a> {
     kinds: Map<String, Value>,
     derived: bool,
     truncated: bool,
+}
+
+/// Split ``1..total`` into ``shards`` contiguous 1-based frame ranges.
+pub fn split_ranges(total: u64, shards: u32) -> Vec<(u64, u64)> {
+    let shards = (shards.max(1) as u64).min(total.max(1));
+    if total == 0 {
+        return Vec::new();
+    }
+    let size = total / shards;
+    let extra = total % shards;
+    let mut ranges = Vec::with_capacity(shards as usize);
+    let mut start = 1u64;
+    for index in 0..shards {
+        let length = size + if index < extra { 1 } else { 0 };
+        if length == 0 {
+            continue;
+        }
+        ranges.push((start, start + length - 1));
+        start += length;
+    }
+    ranges
+}
+
+struct ShardResult {
+    index: usize,
+    outcome: HandlerOutcome,
+    findings: Vec<Finding>,
+    hit_marks: Vec<usize>,
+    hit_total: usize,
+}
+
+/// Lock-free average of per-shard progress values (0..100), used so a
+/// parallel feature reports a smooth, non-decreasing aggregate percentage.
+struct ProgressAggregator {
+    values: Vec<AtomicI32>,
+}
+
+impl ProgressAggregator {
+    fn new(count: usize) -> Self {
+        ProgressAggregator {
+            values: (0..count.max(1)).map(|_| AtomicI32::new(0)).collect(),
+        }
+    }
+
+    fn set(&self, shard: usize, value: i32) -> i32 {
+        let value = value.clamp(0, 100);
+        if let Some(cell) = self.values.get(shard) {
+            cell.fetch_max(value, Ordering::SeqCst);
+        }
+        let sum: i32 = self
+            .values
+            .iter()
+            .map(|cell| cell.load(Ordering::SeqCst))
+            .sum();
+        sum / self.values.len() as i32
+    }
+}
+
+fn single_progress(
+    job_arc: &Arc<Mutex<Job>>,
+    base: f64,
+    span: f64,
+) -> Arc<dyn Fn(i32) + Send + Sync> {
+    let job_ref = job_arc.clone();
+    Arc::new(move |value: i32| {
+        let computed = (base + span * (value.clamp(0, 100) as f64 / 100.0)) as i32;
+        let computed = computed.clamp(0, 100);
+        let mut job = job_ref.lock();
+        if computed > job.progress {
+            job.progress = computed;
+        }
+    })
+}
+
+fn shard_progress(
+    job_arc: &Arc<Mutex<Job>>,
+    base: f64,
+    span: f64,
+    aggregator: Arc<ProgressAggregator>,
+    shard_index: usize,
+) -> Arc<dyn Fn(i32) + Send + Sync> {
+    let job_ref = job_arc.clone();
+    Arc::new(move |value: i32| {
+        let average = aggregator.set(shard_index, value);
+        let computed = (base + span * (average as f64 / 100.0)) as i32;
+        let computed = computed.clamp(0, 100);
+        let mut job = job_ref.lock();
+        if computed > job.progress {
+            job.progress = computed;
+        }
+    })
+}
+
+/// Per-shard log buffer: parallel handlers write here and the runner replays
+/// the buffers in shard order so report logs stay deterministic.  Entries
+/// spill to a temporary file once the in-memory buffer grows, keeping memory
+/// bounded even for scans that emit huge numbers of log lines.
+struct BufferedLogState {
+    entries: Vec<(String, String)>,
+    spill: Option<(PathBuf, fs::File)>,
+}
+
+struct BufferedLogSink {
+    state: Mutex<BufferedLogState>,
+    spill_path: PathBuf,
+}
+
+const SHARD_LOG_MEMORY_LIMIT: usize = 2048;
+
+impl BufferedLogSink {
+    fn new(spill_path: PathBuf) -> Self {
+        BufferedLogSink {
+            state: Mutex::new(BufferedLogState {
+                entries: Vec::new(),
+                spill: None,
+            }),
+            spill_path,
+        }
+    }
+
+    fn replay(&self, log: &dyn LogSink) {
+        let (entries, spill) = {
+            let mut state = self.state.lock();
+            let spill = state.spill.take();
+            (std::mem::take(&mut state.entries), spill)
+        };
+        if let Some((path, mut file)) = spill {
+            let _ = file.flush();
+            drop(file);
+            if let Ok(file) = fs::File::open(&path) {
+                for line in BufReader::new(file).lines().map_while(Result::ok) {
+                    if let Ok((level, text)) =
+                        serde_json::from_str::<(String, String)>(&line)
+                    {
+                        log.log(&text, &level);
+                    }
+                }
+            }
+            let _ = fs::remove_file(&path);
+        }
+        for (text, level) in entries {
+            log.log(&text, &level);
+        }
+    }
+}
+
+impl LogSink for BufferedLogSink {
+    fn log(&self, text: &str, level: &str) {
+        let mut state = self.state.lock();
+        if let Some((_, file)) = state.spill.as_mut() {
+            if let Ok(line) = serde_json::to_string(&(level, text)) {
+                let _ = writeln!(file, "{line}");
+            }
+            return;
+        }
+        state.entries.push((text.to_string(), level.to_string()));
+        if state.entries.len() < SHARD_LOG_MEMORY_LIMIT {
+            return;
+        }
+        let open = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.spill_path);
+        if let Ok(mut file) = open {
+            let mut spilled = true;
+            for (entry_text, entry_level) in state.entries.drain(..) {
+                match serde_json::to_string(&(entry_level, entry_text)) {
+                    Ok(line) => {
+                        if writeln!(file, "{line}").is_err() {
+                            spilled = false;
+                            break;
+                        }
+                    }
+                    Err(_) => spilled = false,
+                }
+            }
+            if spilled {
+                state.spill = Some((self.spill_path.clone(), file));
+            }
+        }
+    }
+}
+
+static SHARD_LOG_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn keyword_scan_max_hits(params: &Map<String, Value>) -> usize {
+    let parsed = match params.get("max_hits") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(flag)) => Some(if *flag { 1i64 } else { 0 }),
+        Some(Value::Number(number)) => number
+            .as_i64()
+            .or_else(|| number.as_f64().map(|value| value as i64)),
+        Some(Value::String(text)) => {
+            if text.is_empty() {
+                Some(0)
+            } else {
+                text.trim().parse::<i64>().ok()
+            }
+        }
+        Some(Value::Array(items)) => Some(if items.is_empty() { 0 } else { 500 }),
+        Some(Value::Object(map)) => Some(if map.is_empty() { 0 } else { 500 }),
+    };
+    match parsed {
+        Some(value) if value > 0 => value as usize,
+        Some(0) | None => 500,
+        Some(_) => 1,
+    }
+}
+
+fn finding_identity(item: &Finding) -> String {
+    if item.kind == "flag" {
+        let raw = item
+            .extra
+            .as_ref()
+            .and_then(|map| map.get("raw_flag"))
+            .map(String::as_str)
+            .unwrap_or(item.summary.as_str());
+        return format!("flag\u{1f}{raw}");
+    }
+    let extra = item
+        .extra
+        .as_ref()
+        .map(|map| serde_json::to_string(map).unwrap_or_default())
+        .unwrap_or_default();
+    format!(
+        "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+        item.kind, item.level, item.frame, item.summary, item.detail, extra
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_handler(
+    handlers: &HandlerRegistry,
+    config: Arc<Config>,
+    logger: Arc<dyn LogSink>,
+    tshark: Option<TShark>,
+    pcap: String,
+    params: Map<String, Value>,
+    progress: Option<Arc<dyn Fn(i32) + Send + Sync>>,
+    cancel: CancelToken,
+    output_dir: PathBuf,
+    kind: String,
+    prior_findings: Vec<Finding>,
+    frame_offset: u64,
+    shard: String,
+    handler: &str,
+) -> (HandlerOutcome, Vec<Finding>, Vec<usize>, usize) {
+    let prior_len = prior_findings.len();
+    let mut ctx = FeatureContext::new(
+        config,
+        logger,
+        tshark,
+        pcap,
+        params,
+        progress,
+        cancel,
+        output_dir,
+        kind,
+    );
+    // Python hands every handler the job's shared findings list: later
+    // handlers read earlier results (forensics.correlate / log_import)
+    // and the log features share one findings budget.  ``existing_findings``
+    // keeps a prior-only snapshot for handlers that scan earlier results.
+    ctx.existing_findings = prior_findings.clone();
+    ctx.findings = prior_findings;
+    ctx.frame_offset = frame_offset;
+    ctx.shard = shard;
+    let outcome = handlers.dispatch(&mut ctx, handler);
+    let outcome = match outcome {
+        HandlerOutcome::Ok if ctx.cancelled() => HandlerOutcome::Cancelled,
+        other => other,
+    };
+    let scan_hit_marks = ctx.scan_hit_marks.clone();
+    let scan_hit_total = ctx.scan_hit_total;
+    let all = ctx.take_findings();
+    let findings = if all.len() > prior_len {
+        all[prior_len..].to_vec()
+    } else {
+        Vec::new()
+    };
+    (outcome, findings, scan_hit_marks, scan_hit_total)
 }
 
 impl JobManager {
@@ -1331,7 +1613,7 @@ impl JobManager {
         index: usize,
         total: usize,
     ) -> FeatureRun {
-        let (pcap, kind, output_dir, log, cancel) = {
+        let (pcap, kind, output_dir, log, cancel, shards) = {
             let job = job_arc.lock();
             (
                 job.pcap.clone(),
@@ -1339,6 +1621,7 @@ impl JobManager {
                 job.output_dir.clone(),
                 job.log.clone(),
                 job.cancel_event.clone(),
+                job.shards,
             )
         };
         if let Some((_handler, proto_name, names)) = FEATURE_PROTOCOL_GATES
@@ -1365,40 +1648,256 @@ impl JobManager {
         }
         let base = index as f64 / total as f64 * 100.0;
         let span = 100.0 / total as f64;
-        let job_ref = job_arc.clone();
-        let progress: Arc<dyn Fn(i32) + Send + Sync> = Arc::new(move |value: i32| {
-            let mut job = job_ref.lock();
-            job.progress = (base + span * (value as f64 / 100.0)) as i32;
-        });
         let prior_findings = job_arc.lock().findings.clone();
         let prior_len = prior_findings.len();
-        let mut ctx = FeatureContext::new(
-            self.inner.config.clone(),
-            log.clone() as Arc<dyn LogSink>,
-            tshark,
-            pcap,
-            params.clone(),
-            Some(progress),
-            cancel.clone(),
-            output_dir,
-            kind,
-        );
-        // Python hands every handler the job's shared findings list: later
-        // handlers read earlier results (forensics.correlate / log_import)
-        // and the log features share one findings budget.  ``existing_findings``
-        // keeps a prior-only snapshot for handlers that scan earlier results.
-        ctx.existing_findings = prior_findings.clone();
-        ctx.findings = prior_findings;
-        let outcome = self.inner.handlers.dispatch(&mut ctx, &feature.handler);
-        let outcome = match outcome {
-            HandlerOutcome::Ok if ctx.cancelled() => HandlerOutcome::Cancelled,
-            other => other,
-        };
-        let all = ctx.take_findings();
-        let findings = if all.len() > prior_len {
-            all[prior_len..].to_vec()
+        let handlers = self.inner.handlers.clone();
+        let config = self.inner.config.clone();
+        let logger: Arc<dyn LogSink> = log.clone();
+
+        // Shards scan the original capture with a frame.number display filter
+        // (applied by common::tshark_rows / text_scan), so tshark reassembly
+        // still sees the full capture and frame numbers remain global.
+        let mut ranges: Vec<(u64, u64)> = Vec::new();
+        if feature.shardable
+            && shards > 1
+            && kind == "pcap"
+            && handlers.contains(&feature.handler)
+        {
+            if let Some(tshark_ref) = tshark.as_ref() {
+                let count = crate::tshark::count_frames(&pcap, &tshark_ref.path, 600);
+                if count > 0 && count >= shards as u64 * 2 {
+                    ranges = split_ranges(count, shards);
+                    log.info(&format!(
+                        "{}: {} 帧，按 {} 片执行",
+                        feature.title,
+                        count,
+                        ranges.len()
+                    ));
+                }
+            }
+        }
+        if ranges.is_empty() {
+            let (outcome, findings, _, _) = execute_handler(
+                &handlers,
+                config,
+                logger,
+                tshark,
+                pcap,
+                params.clone(),
+                Some(single_progress(job_arc, base, span)),
+                cancel,
+                output_dir,
+                kind,
+                prior_findings,
+                0,
+                String::new(),
+                &feature.handler,
+            );
+            return FeatureRun { outcome, findings };
+        }
+        if cancel.is_set() {
+            return FeatureRun {
+                outcome: HandlerOutcome::Cancelled,
+                findings: Vec::new(),
+            };
+        }
+        for (shard_index, (start, end)) in ranges.iter().enumerate() {
+            log.info(&format!(
+                "[{}/{}] 帧 {}-{}",
+                shard_index + 1,
+                ranges.len(),
+                start,
+                end
+            ));
+        }
+        let aggregator = Arc::new(ProgressAggregator::new(ranges.len()));
+        let buffers: Vec<Arc<BufferedLogSink>> = (0..ranges.len())
+            .map(|shard_index| {
+                let seq = SHARD_LOG_SEQ.fetch_add(1, Ordering::Relaxed);
+                let path = std::env::temp_dir().join(format!(
+                    "fnet-shard-log-{}-{}-{}.jsonl",
+                    std::process::id(),
+                    seq,
+                    shard_index
+                ));
+                Arc::new(BufferedLogSink::new(path))
+            })
+            .collect();
+        let shard_count = ranges.len();
+        let results: Vec<ShardResult> = thread::scope(|scope| {
+            let handles: Vec<_> = ranges
+                .iter()
+                .enumerate()
+                .map(|(shard_index, &(start, end))| {
+                    let handler = feature.handler.clone();
+                    let handlers = handlers.clone();
+                    let config = config.clone();
+                    let logger: Arc<dyn LogSink> = buffers[shard_index].clone();
+                    let tshark = tshark.clone();
+                    let shard_pcap = pcap.clone();
+                    let mut shard_params = params.clone();
+                    shard_params.insert("shard_start".into(), json!(start));
+                    shard_params.insert("shard_end".into(), json!(end));
+                    shard_params.insert("shard_index".into(), json!(shard_index + 1));
+                    shard_params.insert("shard_count".into(), json!(shard_count));
+                    let cancel = cancel.clone();
+                    let output_dir = output_dir.clone();
+                    let kind = kind.clone();
+                    let prior = prior_findings.clone();
+                    let progress = shard_progress(
+                        job_arc,
+                        base,
+                        span,
+                        aggregator.clone(),
+                        shard_index,
+                    );
+                    scope.spawn(move || {
+                        let (outcome, findings, hit_marks, hit_total) = execute_handler(
+                            &handlers,
+                            config,
+                            logger,
+                            tshark,
+                            shard_pcap,
+                            shard_params,
+                            Some(progress.clone()),
+                            cancel,
+                            output_dir,
+                            kind,
+                            prior,
+                            0,
+                            format!("{}of{}", shard_index + 1, shard_count),
+                            &handler,
+                        );
+                        if !matches!(outcome, HandlerOutcome::Cancelled) {
+                            progress(100);
+                        }
+                        ShardResult {
+                            index: shard_index,
+                            outcome,
+                            findings,
+                            hit_marks,
+                            hit_total,
+                        }
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .enumerate()
+                .map(|(shard_index, handle)| {
+                    handle.join().unwrap_or_else(|_| ShardResult {
+                        index: shard_index,
+                        outcome: HandlerOutcome::Error("分片线程异常终止".to_string()),
+                        findings: Vec::new(),
+                        hit_marks: Vec::new(),
+                        hit_total: 0,
+                    })
+                })
+                .collect()
+        });
+        for buffer in &buffers {
+            buffer.replay(log.as_ref());
+        }
+        let hit_limit = if feature.handler == "text_scan.keyword_scan" {
+            Some(keyword_scan_max_hits(params))
         } else {
-            Vec::new()
+            None
+        };
+        let mut results = results;
+        results.sort_by_key(|result| result.index);
+        let mut findings: Vec<Finding> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut errors: Vec<String> = Vec::new();
+        let mut any_ok = false;
+        let mut any_unported = false;
+        let mut cancelled = false;
+        let mut cumulative_hits = 0usize;
+        let mut hit_limit_reached = false;
+        for result in results {
+            match result.outcome {
+                HandlerOutcome::Ok => any_ok = true,
+                HandlerOutcome::Unported => any_unported = true,
+                HandlerOutcome::Cancelled => cancelled = true,
+                HandlerOutcome::Error(message) => errors.push(message),
+            }
+            if hit_limit_reached {
+                continue;
+            }
+            let marks_aligned = hit_limit.is_some()
+                && result.hit_marks.len() == result.findings.len();
+            let mut fallback_hits = 0usize;
+            for (index, item) in result.findings.into_iter().enumerate() {
+                if hit_limit_reached {
+                    break;
+                }
+                if let Some(limit) = hit_limit {
+                    if marks_aligned {
+                        let ordinal = cumulative_hits + result.hit_marks[index];
+                        let is_hit = item.kind == "other";
+                        if is_hit {
+                            if ordinal > limit {
+                                hit_limit_reached = true;
+                                break;
+                            }
+                        } else if ordinal >= limit {
+                            hit_limit_reached = true;
+                            break;
+                        }
+                        if seen.insert(finding_identity(&item)) {
+                            findings.push(item);
+                        }
+                        if is_hit && ordinal >= limit {
+                            hit_limit_reached = true;
+                            break;
+                        }
+                        continue;
+                    }
+                    let is_hit = item.kind == "other";
+                    if is_hit {
+                        if fallback_hits >= limit {
+                            hit_limit_reached = true;
+                            break;
+                        }
+                        fallback_hits += 1;
+                    }
+                    if seen.insert(finding_identity(&item)) {
+                        findings.push(item);
+                    }
+                    if is_hit && fallback_hits >= limit {
+                        hit_limit_reached = true;
+                        break;
+                    }
+                    continue;
+                }
+                if seen.insert(finding_identity(&item)) {
+                    findings.push(item);
+                }
+            }
+            if hit_limit.is_some() && marks_aligned {
+                cumulative_hits += result.hit_total;
+                if cumulative_hits >= hit_limit.unwrap() {
+                    hit_limit_reached = true;
+                }
+            }
+        }
+        let budget = findings::MAX_FINDINGS.saturating_sub(prior_len);
+        if findings.len() > budget {
+            findings.truncate(budget);
+            log.warn(&format!(
+                "结构化结果达到上限 {} 条，后续发现不再记录",
+                findings::MAX_FINDINGS
+            ));
+        }
+        let outcome = if cancelled {
+            HandlerOutcome::Cancelled
+        } else if !errors.is_empty() {
+            HandlerOutcome::Error(errors.join("；"))
+        } else if any_ok {
+            HandlerOutcome::Ok
+        } else if any_unported {
+            HandlerOutcome::Unported
+        } else {
+            HandlerOutcome::Ok
         };
         FeatureRun { outcome, findings }
     }
@@ -2348,6 +2847,8 @@ mod tests {
     use super::*;
     use crate::handler::HandlerFn;
     use crate::registry::FEATURES;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::OnceLock;
 
     fn demo_handler(ctx: &mut FeatureContext) {
         ctx.info("hello from handler");
@@ -2593,6 +3094,352 @@ mod tests {
         assert!(bytes.starts_with(b"PK\x03\x04"));
         assert!(bytes.windows(12).any(|w| w == b"artifact.txt"));
         assert!(manager.delete_history(&id_a).unwrap());
+    }
+
+    #[test]
+    fn buffered_log_sink_spills_to_disk_and_replays_in_order() {
+        struct CollectLog(Mutex<Vec<(String, String)>>);
+        impl LogSink for CollectLog {
+            fn log(&self, text: &str, level: &str) {
+                self.0.lock().push((text.to_string(), level.to_string()));
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shard.jsonl");
+        let sink = BufferedLogSink::new(path.clone());
+        let total = SHARD_LOG_MEMORY_LIMIT + 123;
+        for index in 0..total {
+            sink.log(&format!("line {index}"), "info");
+        }
+        assert!(path.is_file(), "expected spill file to be created");
+        let target = CollectLog(Mutex::new(Vec::new()));
+        sink.replay(&target);
+        let rows = target.0.lock();
+        assert_eq!(rows.len(), total);
+        assert_eq!(rows[0], ("line 0".to_string(), "info".to_string()));
+        assert_eq!(
+            rows[total - 1],
+            (format!("line {}", total - 1), "info".to_string())
+        );
+        drop(rows);
+        assert!(!path.exists(), "spill file should be removed after replay");
+    }
+
+    #[test]
+    fn split_ranges_matches_python() {
+        assert!(split_ranges(0, 4).is_empty());
+        assert_eq!(
+            split_ranges(5, 4),
+            vec![(1, 2), (3, 3), (4, 4), (5, 5)]
+        );
+        assert_eq!(
+            split_ranges(36, 4),
+            vec![(1, 9), (10, 18), (19, 27), (28, 36)]
+        );
+        assert_eq!(split_ranges(3, 10), vec![(1, 1), (2, 2), (3, 3)]);
+        assert_eq!(split_ranges(1, 1), vec![(1, 1)]);
+    }
+
+    #[test]
+    fn progress_aggregator_is_monotonic_and_bounded() {
+        let aggregator = ProgressAggregator::new(2);
+        assert_eq!(aggregator.set(0, 80), 40);
+        assert_eq!(aggregator.set(1, 100), 90);
+        assert_eq!(aggregator.set(0, 20), 90);
+        assert_eq!(aggregator.set(0, 150), 100);
+    }
+
+    fn fixture(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("tests")
+            .join("data")
+            .join(name)
+    }
+
+    fn make_handler_manager(
+        dir: &Path,
+        handler_name: &'static str,
+        handler: HandlerFn,
+    ) -> JobManager {
+        let config = Arc::new(Config::new(Some(dir.join("config.ini"))));
+        let toolbox = ToolBox::new(config.clone());
+        let mut registry = HandlerRegistry::new();
+        registry.register(handler_name, handler);
+        JobManager::with_handlers(config, toolbox, Arc::new(registry))
+            .with_cache_dir(dir.join("cache"))
+    }
+
+    static SHARD_ACTIVE: AtomicUsize = AtomicUsize::new(0);
+    static SHARD_MAX_ACTIVE: AtomicUsize = AtomicUsize::new(0);
+    static SHARD_SEEN: OnceLock<Mutex<Vec<(String, u64, String, u64, u64)>>> = OnceLock::new();
+
+    fn shard_probe_handler(ctx: &mut FeatureContext) {
+        let active = SHARD_ACTIVE.fetch_add(1, Ordering::SeqCst) + 1;
+        SHARD_MAX_ACTIVE.fetch_max(active, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        SHARD_ACTIVE.fetch_sub(1, Ordering::SeqCst);
+        let shard = ctx.shard.clone();
+        let offset = ctx.frame_offset;
+        let start = ctx.param_i64("shard_start", 0) as u64;
+        let end = ctx.param_i64("shard_end", 0) as u64;
+        SHARD_SEEN
+            .get_or_init(|| Mutex::new(Vec::new()))
+            .lock()
+            .push((shard.clone(), offset, ctx.pcap.clone(), start, end));
+        ctx.info(&format!("probe shard {shard}"));
+        ctx.add_finding(
+            "other",
+            &format!("shard {shard}"),
+            &start.to_string(),
+            "detail",
+            "good",
+            None,
+        );
+        ctx.write_output_text("probe.txt", &shard).unwrap();
+    }
+
+    #[test]
+    fn sharded_handlers_run_in_parallel_and_scope_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_handler_manager(
+            dir.path(),
+            "text_scan.keyword_scan",
+            shard_probe_handler as HandlerFn,
+        );
+        if manager.toolbox().path("tshark").is_none() {
+            eprintln!("skipping shard test: tshark not available");
+            return;
+        }
+        SHARD_ACTIVE.store(0, Ordering::SeqCst);
+        SHARD_MAX_ACTIVE.store(0, Ordering::SeqCst);
+        if let Some(seen) = SHARD_SEEN.get() {
+            seen.lock().clear();
+        }
+        let capture = fixture("http_ntlm.pcap");
+        let job = manager
+            .create(
+                &capture.to_string_lossy(),
+                &["checkBox_10".into()],
+                Map::new(),
+                4,
+            )
+            .unwrap();
+        manager.run_job(job.clone());
+        let (status, progress, output_dir, findings) = {
+            let guard = job.lock();
+            (
+                guard.status.clone(),
+                guard.progress,
+                guard.output_dir.clone(),
+                guard.findings.clone(),
+            )
+        };
+        assert_eq!(status, "done");
+        assert_eq!(progress, 100);
+        let frames: Vec<&str> = findings.iter().map(|item| item.frame.as_str()).collect();
+        assert_eq!(frames, vec!["1", "10", "19", "28"]);
+        assert!(findings
+            .iter()
+            .all(|item| item.feature == "关键字检测" && item.checkbox == "checkBox_10"));
+        assert!(SHARD_MAX_ACTIVE.load(Ordering::SeqCst) >= 2);
+        let mut seen = SHARD_SEEN
+            .get_or_init(|| Mutex::new(Vec::new()))
+            .lock()
+            .clone();
+        seen.sort_by_key(|item| item.3);
+        assert_eq!(seen.len(), 4);
+        let expected_pcap = capture
+            .canonicalize()
+            .unwrap_or_else(|_| capture.clone())
+            .to_string_lossy()
+            .to_string();
+        for (index, item) in seen.iter().enumerate() {
+            let (start, end) = split_ranges(36, 4)[index];
+            assert_eq!(item.0, format!("{}of4", index + 1));
+            assert_eq!(item.1, 0);
+            assert_eq!(item.2, expected_pcap);
+            assert_eq!((item.3, item.4), (start, end));
+            let path = output_dir.join(format!("shard_{}_probe.txt", item.0));
+            assert!(path.is_file(), "missing shard output {}", path.display());
+            assert_eq!(fs::read_to_string(path).unwrap(), item.0);
+        }
+        let report = fs::read_to_string(output_dir.join("report.txt")).unwrap();
+        assert!(report.contains("关键字检测: 36 帧，按 4 片执行"));
+        assert!(report.contains("[1/4] 帧 1-9"));
+        assert!(report.contains("[4/4] 帧 28-36"));
+        assert!(report.contains("probe shard 1of4"));
+        assert!(report.contains("probe shard 4of4"));
+    }
+
+    fn whole_capture_handler(ctx: &mut FeatureContext) {
+        ctx.add_finding(
+            "other",
+            "whole",
+            "1",
+            &format!(
+                "shard={} offset={} pcap={}",
+                ctx.shard, ctx.frame_offset, ctx.pcap
+            ),
+            "info",
+            None,
+        );
+        ctx.write_output_text("whole.txt", "x").unwrap();
+    }
+
+    #[test]
+    fn non_shardable_and_single_shard_features_run_whole_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let capture = fixture("http_ntlm.pcap");
+        let expected_pcap = capture
+            .canonicalize()
+            .unwrap_or_else(|_| capture.clone())
+            .to_string_lossy()
+            .to_string();
+
+        let manager = make_handler_manager(
+            dir.path(),
+            "http.export_files",
+            whole_capture_handler as HandlerFn,
+        );
+        if manager.toolbox().path("tshark").is_some() {
+            let job = manager
+                .create(
+                    &capture.to_string_lossy(),
+                    &["checkBox_32".into()],
+                    Map::new(),
+                    4,
+                )
+                .unwrap();
+            manager.run_job(job.clone());
+            let guard = job.lock();
+            assert_eq!(guard.status, "done");
+            assert_eq!(guard.findings.len(), 1);
+            assert_eq!(
+                guard.findings[0].detail,
+                format!("shard= offset=0 pcap={expected_pcap}")
+            );
+            assert!(guard.output_dir.join("whole.txt").is_file());
+            let report = fs::read_to_string(guard.output_dir.join("report.txt")).unwrap();
+            assert!(!report.contains("按 4 片执行"));
+        }
+
+        let dir2 = tempfile::tempdir().unwrap();
+        let manager = make_handler_manager(
+            dir2.path(),
+            "text_scan.keyword_scan",
+            whole_capture_handler as HandlerFn,
+        );
+        let job = manager
+            .create(
+                &capture.to_string_lossy(),
+                &["checkBox_10".into()],
+                Map::new(),
+                1,
+            )
+            .unwrap();
+        manager.run_job(job.clone());
+        let guard = job.lock();
+        assert_eq!(guard.status, "done");
+        assert_eq!(guard.findings.len(), 1);
+        assert_eq!(
+            guard.findings[0].detail,
+            format!("shard= offset=0 pcap={expected_pcap}")
+        );
+        assert!(guard.output_dir.join("whole.txt").is_file());
+        let report = fs::read_to_string(guard.output_dir.join("report.txt")).unwrap();
+        assert!(!report.contains("按 1 片执行"));
+    }
+
+    fn duplicate_finding_handler(ctx: &mut FeatureContext) {
+        ctx.add_finding("other", "same", "1", "", "info", None);
+    }
+
+    #[test]
+    fn sharded_duplicate_findings_are_deduplicated() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_handler_manager(
+            dir.path(),
+            "text_scan.keyword_scan",
+            duplicate_finding_handler as HandlerFn,
+        );
+        if manager.toolbox().path("tshark").is_none() {
+            eprintln!("skipping shard test: tshark not available");
+            return;
+        }
+        let capture = fixture("http_ntlm.pcap");
+        let job = manager
+            .create(
+                &capture.to_string_lossy(),
+                &["checkBox_10".into()],
+                Map::new(),
+                4,
+            )
+            .unwrap();
+        manager.run_job(job.clone());
+        let guard = job.lock();
+        assert_eq!(guard.status, "done");
+        assert_eq!(guard.findings.len(), 1);
+    }
+
+    fn panic_probe_handler(_ctx: &mut FeatureContext) {
+        panic!("shard boom");
+    }
+
+    #[test]
+    fn sharded_handler_errors_are_isolated_and_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_handler_manager(
+            dir.path(),
+            "text_scan.keyword_scan",
+            panic_probe_handler as HandlerFn,
+        );
+        if manager.toolbox().path("tshark").is_none() {
+            eprintln!("skipping shard test: tshark not available");
+            return;
+        }
+        let capture = fixture("http_ntlm.pcap");
+        let job = manager
+            .create(
+                &capture.to_string_lossy(),
+                &["checkBox_10".into()],
+                Map::new(),
+                4,
+            )
+            .unwrap();
+        manager.run_job(job.clone());
+        let guard = job.lock();
+        assert_eq!(guard.status, "error");
+        assert_eq!(guard.failed, 1);
+        assert_eq!(guard.succeeded, 0);
+        let report = fs::read_to_string(guard.output_dir.join("report.txt")).unwrap();
+        assert!(report.contains("关键字检测 失败: shard boom"));
+    }
+
+    #[test]
+    fn sharded_resume_preserves_shard_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_manager(dir.path());
+        let capture = dir.path().join("cap.log");
+        fs::write(&capture, "hello log\n").unwrap();
+        let job = manager
+            .create(
+                &capture.to_string_lossy(),
+                &["demo.ok".into()],
+                Map::new(),
+                4,
+            )
+            .unwrap();
+        manager.run_job(job.clone());
+        let id = job.lock().id.clone();
+        let loaded = manager.load_from_history(&id).expect("history job loads");
+        assert_eq!(loaded.lock().shards, 4);
+        let job_json: Value =
+            serde_json::from_str(&fs::read_to_string(job.lock().output_dir.join("job.json")).unwrap())
+                .unwrap();
+        assert_eq!(job_json["shards"], 4);
     }
 
     #[test]

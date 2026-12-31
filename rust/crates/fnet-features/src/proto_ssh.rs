@@ -103,7 +103,7 @@ pub fn parse_banner(data: &[u8], offset: usize) -> Option<(BannerFields, usize)>
     };
     let (proto, software) = match head.split_once('-') {
         Some((proto, software)) => (proto, software),
-        None => ("", head),
+        None => (head, ""),
     };
     let protocol = if proto.is_empty() { head } else { proto }.to_string();
     let software = software.to_string();
@@ -832,6 +832,11 @@ mod tests {
         assert_eq!(fields.software, "OpenSSH_9.6");
         assert_eq!(fields.comment, "test comment");
         assert_eq!(end, banner.len());
+
+        let (fields, _) = parse_banner(b"SSH-2.0\r\n", 0).unwrap();
+        assert_eq!(fields.protocol, "2.0");
+        assert_eq!(fields.software, "");
+        assert_eq!(fields.comment, "");
 
         let mut payload = vec![0u8; 16];
         for name in ["curve25519-sha256", "ssh-ed25519", "aes128-ctr", "hmac-sha2-256", "none", ""] {
