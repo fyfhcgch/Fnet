@@ -6,11 +6,14 @@
 
 pub mod arp;
 pub mod audit;
+pub mod auth_kerberos;
+pub mod auth_ntlm;
 pub mod bluetooth;
 pub mod codec;
 pub mod codec_w1f;
 pub mod common;
 pub mod crypto;
+pub mod crypto_w1e;
 pub mod crypto_w1f;
 pub mod cs;
 pub mod entropy;
@@ -30,12 +33,24 @@ pub mod mysql;
 pub mod openssl_enc;
 pub mod openssl_file;
 pub mod payload_bin;
+pub mod proto_c2ext;
+pub mod proto_ldap;
+pub mod proto_meterpreter;
+pub mod proto_mongo;
+pub mod proto_pg;
+pub mod proto_redis;
+pub mod proto_smb;
+pub mod proto_snmp;
+pub mod proto_ssh;
+pub mod proto_winrm;
 pub mod pyutil;
 pub mod pyutil_w1g;
 pub mod quicinit;
 pub mod rdp;
+pub mod smb3;
 pub mod sql;
 pub mod stream;
+pub mod streams;
 pub mod text_decode;
 pub mod text_scan;
 pub mod tls;
@@ -73,10 +88,7 @@ pub const KNOWN_EXTRA_HANDLERS: &[&str] = &[
 /// Build the registry of handlers implemented in Rust so far.
 pub fn handler_registry() -> HandlerRegistry {
     let mut registry = HandlerRegistry::new();
-    registry.register(
-        "text_scan.keyword_scan",
-        text_scan::keyword_scan as HandlerFn,
-    );
+    registry.register("text_scan.keyword_scan", text_scan::keyword_scan as HandlerFn);
     registry.register("http.extract", http::extract as HandlerFn);
     registry.register("http.export_files", http_files::export_files as HandlerFn);
     registry.register("flows.http_login", http::http_login as HandlerFn);
@@ -124,10 +136,22 @@ pub fn handler_registry() -> HandlerRegistry {
     registry.register("wifi.crack", wifi::crack as HandlerFn);
     registry.register("cs.analyze", cs::analyze as HandlerFn);
     registry.register("rdp.handler", rdp::handler as HandlerFn);
-    registry.register(
-        "openssl_file.detect_encrypted_files",
-        openssl_file::detect_encrypted_files as HandlerFn,
-    );
+    registry.register("openssl_file.detect_encrypted_files", openssl_file::detect_encrypted_files as HandlerFn);
+    registry.register("ntlm.extract", auth_ntlm::extract as HandlerFn);
+    registry.register("ntlm_verify.verify", auth_ntlm::verify as HandlerFn);
+    registry.register("kerberos.parse", auth_kerberos::parse as HandlerFn);
+    registry.register("winrm.decrypt", proto_winrm::decrypt as HandlerFn);
+    registry.register("ldap.analyze", proto_ldap::analyze as HandlerFn);
+    registry.register("smb.analyze", proto_smb::analyze_smb as HandlerFn);
+    registry.register("smb_intel.analyze", proto_smb::analyze_smb_intel as HandlerFn);
+    registry.register("smb_password.analyze", proto_smb::analyze_smb_password as HandlerFn);
+    registry.register("mongodb.analyze", proto_mongo::analyze as HandlerFn);
+    registry.register("postgres.analyze", proto_pg::analyze as HandlerFn);
+    registry.register("redis.analyze", proto_redis::analyze as HandlerFn);
+    registry.register("ssh.analyze", proto_ssh::analyze as HandlerFn);
+    registry.register("snmp.analyze", proto_snmp::analyze as HandlerFn);
+    registry.register("meterpreter.analyze", proto_meterpreter::analyze as HandlerFn);
+    registry.register("c2ext.analyze", proto_c2ext::analyze as HandlerFn);
     registry
 }
 
