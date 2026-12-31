@@ -404,7 +404,7 @@ impl McpServer {
         let job_id = job.lock().id.clone();
         let found = self
             .jobs
-            .findings_for(&job_id, "", "", "", 50_000)
+            .findings_for(&job_id, "", "", "", 500)
             .unwrap_or_else(|| json!({}));
         let findings = found
             .get("findings")
@@ -416,7 +416,11 @@ impl McpServer {
             .get("total")
             .cloned()
             .unwrap_or_else(|| json!(job.lock().findings.len()));
-        let truncated = findings.len() > 500;
+        let truncated = found
+            .get("truncated")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || found.get("count").and_then(Value::as_u64).unwrap_or(0) > 500;
         let shown: Vec<Value> = findings.into_iter().take(500).collect();
         let guard = job.lock();
         let features: Vec<&str> = guard.features.iter().map(|f| f.checkbox.as_str()).collect();
@@ -830,35 +834,14 @@ impl McpServer {
         } else {
             let sections_text = sections.join(",");
             let Some(exported) =
-                webapi::export_report(&self.jobs, &job_id, &fmt, Some(&sections_text))
+                webapi::render_report(&self.jobs, &job_id, &fmt, Some(&sections_text))
             else {
                 return json!({"ok": false, "error": format!("任务不存在: {job_id}")});
             };
-            let content = exported
-                .get("content")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let filename = exported
-                .get("filename")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let content_type = exported
-                .get("content_type")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            sections_out = exported
-                .get("sections")
-                .and_then(Value::as_array)
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(|item| item.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default();
+            let content = exported.content.to_string();
+            let filename = exported.filename;
+            let content_type = exported.content_type;
+            sections_out = exported.sections;
             let output = self.jobs.output_dir_for(&job_id);
             let suffix = if fmt == "markdown" { "md" } else { "html" };
             let report_path = output

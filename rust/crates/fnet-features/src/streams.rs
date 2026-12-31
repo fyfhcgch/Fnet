@@ -5,13 +5,19 @@
 //! the Python protocol feature handlers.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
+use std::fs;
+use std::sync::{Arc, OnceLock};
+use std::time::UNIX_EPOCH;
 
 use fnet_core::context::FeatureContext;
 use fnet_core::pcap::hex_to_bytes;
+use parking_lot::Mutex;
 use regex::bytes::Regex;
 
-use crate::common::tshark_rows;
+use crate::query_cache;
+
+const MAX_STREAM_CACHE_ENTRIES: usize = 8;
+const MAX_STREAM_CACHE_BYTES: usize = 192 * 1024 * 1024;
 
 pub const MAX_STREAM_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_TOTAL_BYTES: usize = 32 * 1024 * 1024;
@@ -48,16 +54,12 @@ impl StreamData {
         if self.segments.is_empty() {
             return String::new();
         }
-        let starts: Vec<usize> = self.segments.iter().map(|item| item.0).collect();
         let position = offset;
-        let mut index = starts.partition_point(|start| *start <= position);
-        if index == 0 {
-            index = 0;
-        } else {
-            index -= 1;
-        }
-        let (start, end, frame) = &self.segments[index];
-        let _ = start;
+        let index = self
+            .segments
+            .partition_point(|item| item.0 <= position)
+            .saturating_sub(1);
+        let (_, end, frame) = &self.segments[index];
         if position >= *end && index + 1 < self.segments.len() {
             return self.segments[index + 1].2.clone();
         }
@@ -73,8 +75,8 @@ impl StreamData {
     }
 }
 
-struct Segment {
-    frame: String,
+struct Segment<'a> {
+    frame: &'a str,
     seq: Option<i64>,
     order: usize,
     data: Vec<u8>,
@@ -90,7 +92,7 @@ fn parse_seq(value: &str) -> Option<i64> {
 }
 
 fn assemble(
-    segments: &[Segment],
+    segments: &[Segment<'_>],
     limit: usize,
 ) -> (Vec<u8>, Vec<(usize, usize, String)>, usize, usize, bool) {
     if segments.is_empty() {
@@ -111,7 +113,7 @@ fn assemble(
             let payload = &segment.data[..segment.data.len().min(remaining)];
             let start = buffer.len();
             buffer.extend_from_slice(payload);
-            spans.push((start, buffer.len(), segment.frame.clone()));
+            spans.push((start, buffer.len(), segment.frame.to_string()));
         }
         return (buffer, spans, 0, 0, truncated);
     }
@@ -144,9 +146,10 @@ fn assemble(
             gaps += 1;
         }
         let skip = (expected - offset).max(0) as usize;
-        let mut payload = segment.data[skip.min(segment.data.len())..].to_vec();
+        let mut payload = &segment.data[skip.min(segment.data.len())..];
         if buffer.len() + payload.len() > limit {
-            payload.truncate(limit.saturating_sub(buffer.len()));
+            let room = limit.saturating_sub(buffer.len());
+            payload = &payload[..payload.len().min(room)];
             truncated = true;
         }
         if payload.is_empty() {
@@ -154,8 +157,8 @@ fn assemble(
             continue;
         }
         let start = buffer.len();
-        buffer.extend_from_slice(&payload);
-        spans.push((start, buffer.len(), segment.frame.clone()));
+        buffer.extend_from_slice(payload);
+        spans.push((start, buffer.len(), segment.frame.to_string()));
         expected = offset + seg_len;
         if truncated {
             break;
@@ -165,39 +168,48 @@ fn assemble(
 }
 
 pub fn reassemble_rows(rows: &[Vec<String>]) -> Vec<StreamData> {
-    let mut order_map: HashMap<(String, String, String, String, String), usize> = HashMap::new();
-    let mut groups: Vec<((String, String, String, String, String), Vec<Segment>)> = Vec::new();
+    let mut order_map: HashMap<(&str, &str, &str, &str, &str), usize> = HashMap::new();
+    let mut groups: Vec<((String, String, String, String, String), Vec<Segment<'_>>)> =
+        Vec::new();
     let mut order = 0usize;
     for row in rows {
-        let mut values: Vec<String> = row.iter().take(8).cloned().collect();
-        while values.len() < 8 {
-            values.push(String::new());
-        }
-        let frame = values[0].clone();
-        let stream = values[1].clone();
-        let src = values[2].clone();
-        let sport = values[3].clone();
-        let dst = values[4].clone();
-        let dport = values[5].clone();
-        let seq = values[6].clone();
-        let raw = values[7].clone();
-        let data = hex_to_bytes(&raw);
-        if stream.is_empty() || data.is_empty() {
+        let field = |index: usize| row.get(index).map(String::as_str).unwrap_or("");
+        let stream = field(1);
+        if stream.is_empty() {
             continue;
         }
+        let data = hex_to_bytes(field(7));
+        if data.is_empty() {
+            continue;
+        }
+        let frame = field(0);
+        let src = field(2);
+        let sport = field(3);
+        let dst = field(4);
+        let dport = field(5);
+        let seq = field(6);
         let key = (stream, src, sport, dst, dport);
         let index = match order_map.get(&key) {
             Some(index) => *index,
             None => {
                 let index = groups.len();
-                order_map.insert(key.clone(), index);
-                groups.push((key, Vec::new()));
+                order_map.insert(key, index);
+                groups.push((
+                    (
+                        stream.to_string(),
+                        src.to_string(),
+                        sport.to_string(),
+                        dst.to_string(),
+                        dport.to_string(),
+                    ),
+                    Vec::new(),
+                ));
                 index
             }
         };
         groups[index].1.push(Segment {
             frame,
-            seq: parse_seq(&seq),
+            seq: parse_seq(seq),
             order,
             data,
         });
@@ -575,40 +587,161 @@ pub fn default_ports(protocol: &str) -> &'static [u16] {
 // ---------------------------------------------------------------------------
 // tshark-backed helpers
 // ---------------------------------------------------------------------------
+struct StreamCacheEntry {
+    key: String,
+    streams: Arc<Vec<StreamData>>,
+    bytes: usize,
+    last_used: u64,
+}
+
+struct StreamCache {
+    entries: Vec<StreamCacheEntry>,
+    tick: u64,
+    bytes: usize,
+}
+
+fn stream_cache() -> &'static Mutex<StreamCache> {
+    static CACHE: OnceLock<Mutex<StreamCache>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        Mutex::new(StreamCache {
+            entries: Vec::new(),
+            tick: 0,
+            bytes: 0,
+        })
+    })
+}
+
+fn stream_cache_key(
+    ctx: &FeatureContext,
+    display_filter: &str,
+    limit: usize,
+    extra: Option<&[String]>,
+) -> String {
+    let meta = match fs::metadata(&ctx.pcap) {
+        Ok(meta) => {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            format!("{}\u{1f}{mtime}", meta.len())
+        }
+        Err(_) => "0\u{1f}0".to_string(),
+    };
+    let tshark = ctx
+        .tshark
+        .as_ref()
+        .map(|tshark| tshark.path.as_str())
+        .unwrap_or("");
+    let extra_text = extra
+        .filter(|items| !items.is_empty())
+        .map(|items| items.join("\u{1f}"))
+        .unwrap_or_default();
+    format!(
+        "{}\u{1e}{meta}\u{1e}{tshark}\u{1e}{}\u{1e}{limit}\u{1e}{extra_text}",
+        ctx.pcap,
+        ctx.scoped_display_filter(display_filter)
+    )
+}
+
+fn stream_estimated_bytes(streams: &[StreamData]) -> usize {
+    let mut total = 64usize;
+    for stream in streams {
+        total += 256 + stream.data.len();
+        for (_, _, frame) in &stream.segments {
+            total += 32 + frame.len();
+        }
+    }
+    total
+}
+
+fn cached_all_streams(
+    ctx: &FeatureContext,
+    display_filter: &str,
+    limit: usize,
+    extra: Option<&[String]>,
+) -> Arc<Vec<StreamData>> {
+    let key = stream_cache_key(ctx, display_filter, limit, extra);
+    {
+        let mut cache = stream_cache().lock();
+        cache.tick += 1;
+        let tick = cache.tick;
+        if let Some(entry) = cache.entries.iter_mut().find(|entry| entry.key == key) {
+            entry.last_used = tick;
+            return entry.streams.clone();
+        }
+    }
+    let fields: Vec<String> = STREAM_FIELDS.iter().map(|field| field.to_string()).collect();
+    let rows = query_cache::rows(ctx, &fields, display_filter, limit, extra);
+    let streams = Arc::new(reassemble_rows(&rows));
+    let bytes = stream_estimated_bytes(&streams);
+    if bytes <= MAX_STREAM_CACHE_BYTES {
+        let mut cache = stream_cache().lock();
+        cache.tick += 1;
+        let tick = cache.tick;
+        if let Some(pos) = cache.entries.iter().position(|entry| entry.key == key) {
+            let old = cache.entries.remove(pos);
+            cache.bytes = cache.bytes.saturating_sub(old.bytes);
+        }
+        cache.entries.push(StreamCacheEntry {
+            key,
+            streams: streams.clone(),
+            bytes,
+            last_used: tick,
+        });
+        cache.bytes += bytes;
+        while !cache.entries.is_empty()
+            && (cache.entries.len() > MAX_STREAM_CACHE_ENTRIES
+                || cache.bytes > MAX_STREAM_CACHE_BYTES)
+        {
+            let pos = cache
+                .entries
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(index, _)| index)
+                .unwrap_or(0);
+            let removed = cache.entries.remove(pos);
+            cache.bytes = cache.bytes.saturating_sub(removed.bytes);
+        }
+    }
+    streams
+}
+
 pub fn protocol_streams(
     ctx: &FeatureContext,
     protocol: &str,
     matcher: Option<&dyn Fn(&[u8]) -> bool>,
     limit: usize,
 ) -> Vec<StreamData> {
-    let fields: Vec<String> = STREAM_FIELDS.iter().map(|field| field.to_string()).collect();
-    let rows = tshark_rows(ctx, &fields, "tcp.len > 0", limit, None);
+    let streams = cached_all_streams(ctx, "tcp.len > 0", limit, None);
     let ports = if protocol.is_empty() {
         &[][..]
     } else {
         default_ports(protocol)
     };
     let mut matched = Vec::new();
-    for stream in reassemble_rows(&rows) {
+    for stream in streams.iter() {
         if ctx.check_cancel().is_err() {
             return matched;
         }
         let sport: i64 = stream.sport.trim().parse().unwrap_or(0);
         let dport: i64 = stream.dport.trim().parse().unwrap_or(0);
         if ports.iter().any(|port| *port as i64 == sport || *port as i64 == dport) {
-            matched.push(stream);
+            matched.push(stream.clone());
             continue;
         }
         if let Some(matcher) = matcher {
             if matcher(&stream.data) {
-                matched.push(stream);
+                matched.push(stream.clone());
                 continue;
             }
         }
         if !protocol.is_empty() && matcher.is_none() {
             let (detected, score) = detect_protocol_scored(&stream.data);
             if detected == protocol && score >= MIN_CONFIDENCE {
-                matched.push(stream);
+                matched.push(stream.clone());
             }
         }
     }
@@ -618,10 +751,15 @@ pub fn protocol_streams(
 /// Python's ``_matched_streams``: keep every direction of a TCP stream once
 /// one direction matches the protocol by default port or payload signature.
 pub fn matched_streams(ctx: &FeatureContext, protocol: &str) -> Vec<StreamData> {
-    let streams = protocol_streams(ctx, "", Some(&|_data| true), 60_000);
+    let streams = cached_all_streams(ctx, "tcp.len > 0", 60_000, None);
     let ports = default_ports(protocol);
     let mut keep: HashSet<String> = HashSet::new();
-    for stream in &streams {
+    let mut available = streams.len();
+    for (index, stream) in streams.iter().enumerate() {
+        if ctx.check_cancel().is_err() {
+            available = index;
+            break;
+        }
         if keep.contains(&stream.stream) {
             continue;
         }
@@ -637,8 +775,10 @@ pub fn matched_streams(ctx: &FeatureContext, protocol: &str) -> Vec<StreamData> 
         }
     }
     streams
-        .into_iter()
+        .iter()
+        .take(available)
         .filter(|stream| keep.contains(&stream.stream))
+        .cloned()
         .collect()
 }
 

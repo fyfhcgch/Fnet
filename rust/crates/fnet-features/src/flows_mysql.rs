@@ -4,8 +4,9 @@ use std::collections::BTreeSet;
 
 use fnet_core::context::FeatureContext;
 
-use crate::common::{clean_cell, payload_lines, table, tshark_rows};
+use crate::common::{clean_cell, table};
 use crate::mysql;
+use crate::query_cache;
 use crate::stream::stream_rows;
 use crate::util::py_mysql_err_str;
 
@@ -15,7 +16,7 @@ fn fields_vec(fields: &[&str]) -> Vec<String> {
 
 fn rows(ctx: &FeatureContext, fields: &[&str], filter: &str) -> Vec<Vec<String>> {
     let list = fields_vec(fields);
-    tshark_rows(ctx, &list, filter, 100_000, None)
+    query_cache::rows(ctx, &list, filter, 100_000, None)
 }
 
 fn path_name(value: &str) -> String {
@@ -69,7 +70,7 @@ pub fn mysql(ctx: &mut FeatureContext) {
         "mysql",
     );
     table(ctx, "MySQL 查询", &query_fields, &query_rows, 300, 160);
-    payload_lines(
+    query_cache::payload_lines(
         ctx,
         "MySQL 原始载荷",
         "mysql",

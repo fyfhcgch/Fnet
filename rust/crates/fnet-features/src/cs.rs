@@ -13,7 +13,8 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::codec_w1f as codec;
-use crate::common::{clean_cell, tshark_rows};
+use crate::common::clean_cell;
+use crate::query_cache;
 use crate::crypto_w1f as crypto;
 use crate::crypto_w1f::RsaKey;
 
@@ -333,10 +334,10 @@ pub fn analyze(ctx: &mut FeatureContext) {
     let http_fields: Vec<String> = HTTP_FIELDS.iter().map(|f| f.to_string()).collect();
     let resp_fields: Vec<String> = RESP_FIELDS.iter().map(|f| f.to_string()).collect();
     let tcp_fields: Vec<String> = TCP_FIELDS.iter().map(|f| f.to_string()).collect();
-    let reqs = tshark_rows(ctx, &http_fields, "http.request", 100_000, None);
+    let reqs = query_cache::rows(ctx, &http_fields, "http.request", 100_000, None);
     let mut resps: Vec<HashMap<String, String>> = Vec::new();
     let mut resp_index: HashMap<String, usize> = HashMap::new();
-    for raw in tshark_rows(ctx, &resp_fields, "http.response", 100_000, None) {
+    for raw in query_cache::rows(ctx, &resp_fields, "http.response", 100_000, None) {
         let item = padded_row(&raw, RESP_FIELDS);
         let frame = get(&item, "frame.number").to_string();
         if let Some(index) = resp_index.get(&frame) {
@@ -464,7 +465,7 @@ pub fn analyze(ctx: &mut FeatureContext) {
 
     if reqs.is_empty() {
         ctx.report("没有 HTTP 请求，尝试原始 TCP beacon 载荷", "info");
-        let rows = tshark_rows(ctx, &tcp_fields, "tcp", 50_000, None);
+        let rows = query_cache::rows(ctx, &tcp_fields, "tcp", 50_000, None);
         for raw in rows {
             let frame = raw.first().cloned().unwrap_or_default();
             let payload = raw.get(2).cloned().unwrap_or_default();

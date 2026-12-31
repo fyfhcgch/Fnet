@@ -7,14 +7,15 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread;
+use std::time::SystemTime;
 
 use chrono::Local;
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -309,17 +310,102 @@ pub struct JobManager {
     inner: Arc<JobManagerInner>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = fs::metadata(path).ok()?;
+    Some(FileStamp {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+    })
+}
+
+struct CachedJob {
+    stamp: FileStamp,
+    value: Arc<Value>,
+}
+
+struct CachedFindings {
+    findings_stamp: Option<FileStamp>,
+    needs_report: bool,
+    report_stamp: Option<FileStamp>,
+    items: Arc<Vec<Finding>>,
+    derived: bool,
+}
+
+type ZipFingerprint = Vec<(String, u64, Option<SystemTime>)>;
+
 struct JobManagerInner {
     config: Arc<Config>,
     toolbox: ToolBox,
     handlers: Arc<HandlerRegistry>,
     jobs: Mutex<HashMap<String, Arc<Mutex<Job>>>>,
     cache_root: PathBuf,
+    job_cache: Mutex<HashMap<String, CachedJob>>,
+    findings_cache: Mutex<HashMap<String, CachedFindings>>,
+    zip_cache: Mutex<HashMap<String, ZipFingerprint>>,
+    completion: (Mutex<u64>, Condvar),
 }
 
 struct FeatureRun {
     outcome: HandlerOutcome,
     findings: Vec<Finding>,
+    capped: bool,
+}
+
+/// Immutable per-job inputs shared by serial and parallel feature tasks.
+#[derive(Clone)]
+struct RunEnv {
+    pcap: String,
+    kind: String,
+    cancel: CancelToken,
+    shards: u32,
+    params: Map<String, Value>,
+}
+
+/// Handlers that read prior findings/artifacts or mutate shared global key
+/// files; they run as serial barriers in feature order.
+fn handler_needs_prior_state(handler: &str) -> bool {
+    matches!(
+        handler,
+        "forensics.correlate"
+            | "forensics.timeline"
+            | "forensics.log_import"
+            | "text_scan.deep"
+            | "logs.entities"
+            | "logs.anomalies"
+            | "logs.iocs"
+            | "audit.correlate"
+            | "openssl_file.detect_encrypted_files"
+            | "tls.quic"
+    )
+}
+
+fn feature_parallelism(config: &Config) -> usize {
+    let configured = config.get_int("feature_parallelism", "config", 0);
+    if configured > 0 {
+        return (configured as usize).clamp(1, 64);
+    }
+    thread::available_parallelism()
+        .map(|value| value.get())
+        .unwrap_or(1)
+        .clamp(1, 8)
+}
+
+#[derive(Serialize)]
+struct FindingsResponse<'a> {
+    ok: bool,
+    job: &'a str,
+    findings: Vec<findings::FindingView<'a>>,
+    total: usize,
+    count: usize,
+    kinds: Map<String, Value>,
+    derived: bool,
+    truncated: bool,
 }
 
 /// Split ``1..total`` into ``shards`` contiguous 1-based frame ranges.
@@ -349,6 +435,7 @@ struct ShardResult {
     findings: Vec<Finding>,
     hit_marks: Vec<usize>,
     hit_total: usize,
+    capped: bool,
 }
 
 /// Lock-free average of per-shard progress values (0..100), used so a
@@ -394,22 +481,35 @@ fn single_progress(
     })
 }
 
-fn shard_progress(
+fn batch_progress(
     job_arc: &Arc<Mutex<Job>>,
     base: f64,
     span: f64,
     aggregator: Arc<ProgressAggregator>,
-    shard_index: usize,
+    slot: usize,
 ) -> Arc<dyn Fn(i32) + Send + Sync> {
     let job_ref = job_arc.clone();
     Arc::new(move |value: i32| {
-        let average = aggregator.set(shard_index, value);
+        let average = aggregator.set(slot, value);
         let computed = (base + span * (average as f64 / 100.0)) as i32;
         let computed = computed.clamp(0, 100);
         let mut job = job_ref.lock();
         if computed > job.progress {
             job.progress = computed;
         }
+    })
+}
+
+fn shard_feature_progress(
+    feature_progress: Option<Arc<dyn Fn(i32) + Send + Sync>>,
+    aggregator: Arc<ProgressAggregator>,
+    shard_index: usize,
+) -> Option<Arc<dyn Fn(i32) + Send + Sync>> {
+    feature_progress.map(|feature_progress| {
+        Arc::new(move |value: i32| {
+            let average = aggregator.set(shard_index, value);
+            feature_progress(average);
+        }) as Arc<dyn Fn(i32) + Send + Sync>
     })
 }
 
@@ -440,11 +540,17 @@ impl BufferedLogSink {
         }
     }
 
-    fn replay(&self, log: &dyn LogSink) {
+    fn replay_with(&self, log: &dyn LogSink, normalize: Option<(&str, &str)>) {
         let (entries, spill) = {
             let mut state = self.state.lock();
             let spill = state.spill.take();
             (std::mem::take(&mut state.entries), spill)
+        };
+        let apply = |text: &str| -> String {
+            match normalize {
+                Some((from, to)) if !from.is_empty() => text.replace(from, to),
+                _ => text.to_string(),
+            }
         };
         if let Some((path, mut file)) = spill {
             let _ = file.flush();
@@ -454,6 +560,7 @@ impl BufferedLogSink {
                     if let Ok((level, text)) =
                         serde_json::from_str::<(String, String)>(&line)
                     {
+                        let text = apply(&text);
                         log.log(&text, &level);
                     }
                 }
@@ -461,7 +568,31 @@ impl BufferedLogSink {
             let _ = fs::remove_file(&path);
         }
         for (text, level) in entries {
+            let text = apply(&text);
             log.log(&text, &level);
+        }
+    }
+
+    fn replay(&self, log: &dyn LogSink) {
+        self.replay_with(log, None);
+    }
+
+    fn replay_normalized(&self, log: &dyn LogSink, from: Option<&str>, to: &str) {
+        match from {
+            Some(prefix) if !prefix.is_empty() => self.replay_with(log, Some((prefix, to))),
+            _ => self.replay_with(log, None),
+        }
+    }
+
+    fn discard(&self) {
+        let (entries, spill) = {
+            let mut state = self.state.lock();
+            let spill = state.spill.take();
+            (std::mem::take(&mut state.entries), spill)
+        };
+        drop(entries);
+        if let Some((path, _)) = spill {
+            let _ = fs::remove_file(path);
         }
     }
 }
@@ -562,11 +693,12 @@ fn execute_handler(
     cancel: CancelToken,
     output_dir: PathBuf,
     kind: String,
-    prior_findings: Vec<Finding>,
+    prior_findings: Arc<Vec<Finding>>,
+    include_prior: bool,
     frame_offset: u64,
     shard: String,
     handler: &str,
-) -> (HandlerOutcome, Vec<Finding>, Vec<usize>, usize) {
+) -> (HandlerOutcome, Vec<Finding>, Vec<usize>, usize, bool) {
     let prior_len = prior_findings.len();
     let mut ctx = FeatureContext::new(
         config,
@@ -582,9 +714,14 @@ fn execute_handler(
     // Python hands every handler the job's shared findings list: later
     // handlers read earlier results (forensics.correlate / log_import)
     // and the log features share one findings budget.  ``existing_findings``
-    // keeps a prior-only snapshot for handlers that scan earlier results.
+    // keeps a prior-only snapshot for handlers that scan earlier results;
+    // independent parallel handlers only need the prior count for the cap.
     ctx.existing_findings = prior_findings.clone();
-    ctx.findings = prior_findings;
+    if include_prior {
+        ctx.findings = (*prior_findings).clone();
+    } else {
+        ctx.set_findings_base(prior_len);
+    }
     ctx.frame_offset = frame_offset;
     ctx.shard = shard;
     let outcome = handlers.dispatch(&mut ctx, handler);
@@ -594,13 +731,153 @@ fn execute_handler(
     };
     let scan_hit_marks = ctx.scan_hit_marks.clone();
     let scan_hit_total = ctx.scan_hit_total;
+    let capped = ctx.findings_capped();
     let all = ctx.take_findings();
-    let findings = if all.len() > prior_len {
-        all[prior_len..].to_vec()
+    let findings = if include_prior {
+        if all.len() > prior_len {
+            all[prior_len..].to_vec()
+        } else {
+            Vec::new()
+        }
     } else {
-        Vec::new()
+        all
     };
-    (outcome, findings, scan_hit_marks, scan_hit_total)
+    (outcome, findings, scan_hit_marks, scan_hit_total, capped)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_feature(
+    job_arc: &Arc<Mutex<Job>>,
+    feature: &JobFeature,
+    mut attributed: Vec<Finding>,
+    outcome: HandlerOutcome,
+    log: &Arc<JobLog>,
+    index: usize,
+    total: usize,
+    succeeded: &mut i32,
+    failed: &mut i32,
+    already_capped: bool,
+) -> bool {
+    let (truncated, keep) = {
+        let job = job_arc.lock();
+        let remaining = findings::MAX_FINDINGS.saturating_sub(job.findings.len());
+        (attributed.len() > remaining, remaining)
+    };
+    if truncated {
+        attributed.truncate(keep);
+        if !already_capped {
+            log.warn(&format!(
+                "结构化结果达到上限 {} 条，后续发现不再记录",
+                findings::MAX_FINDINGS
+            ));
+        }
+    }
+    {
+        let mut job = job_arc.lock();
+        job.findings.extend(attributed);
+    }
+    let mut stop = false;
+    match outcome {
+        HandlerOutcome::Ok | HandlerOutcome::Unported => {
+            *succeeded += 1;
+            {
+                let mut job = job_arc.lock();
+                job.feature_status
+                    .insert(feature.checkbox.clone(), "done".into());
+                if !job.completed.contains(&feature.checkbox) {
+                    job.completed.push(feature.checkbox.clone());
+                }
+            }
+            log.good(&format!("{} 完成", feature.title));
+        }
+        HandlerOutcome::Cancelled => {
+            {
+                let mut job = job_arc.lock();
+                job.feature_status
+                    .insert(feature.checkbox.clone(), "cancelled".into());
+                job.status = "cancelled".into();
+            }
+            log.warn(&format!("{} 已取消", feature.title));
+            stop = true;
+        }
+        HandlerOutcome::Error(message) => {
+            *failed += 1;
+            {
+                let mut job = job_arc.lock();
+                job.feature_status
+                    .insert(feature.checkbox.clone(), "error".into());
+            }
+            log.error(&format!("{} 失败: {message}", feature.title));
+        }
+    }
+    {
+        let mut job = job_arc.lock();
+        job.succeeded = *succeeded;
+        job.failed = *failed;
+        let computed = ((index + 1) as f64 / total as f64 * 100.0) as i32;
+        if computed > job.progress {
+            job.progress = computed;
+        }
+    }
+    stop
+}
+
+fn merge_staging_dir(src: &Path, dest: &Path) -> std::io::Result<()> {
+    if !src.is_dir() {
+        return Ok(());
+    }
+    fs::create_dir_all(dest)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let path = entry.path();
+        let target = dest.join(entry.file_name());
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            merge_staging_dir(&path, &target)?;
+            let _ = fs::remove_dir(&path);
+        } else if file_type.is_file() {
+            if target.is_dir() {
+                let _ = fs::remove_dir_all(&target);
+            } else {
+                let _ = fs::remove_file(&target);
+            }
+            if fs::rename(&path, &target).is_err() {
+                fs::copy(&path, &target)?;
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+    let _ = fs::remove_dir(src);
+    Ok(())
+}
+
+fn normalize_findings_paths(items: &mut [Finding], staging: Option<&Path>, output_dir: &Path) {
+    let Some(staging) = staging else {
+        return;
+    };
+    let from = staging.to_string_lossy().to_string();
+    if from.is_empty() {
+        return;
+    }
+    let to = output_dir.to_string_lossy().to_string();
+    if from == to {
+        return;
+    }
+    for item in items.iter_mut() {
+        if item.summary.contains(&from) {
+            item.summary = item.summary.replace(&from, &to);
+        }
+        if item.detail.contains(&from) {
+            item.detail = item.detail.replace(&from, &to);
+        }
+        if let Some(extra) = item.extra.as_mut() {
+            for value in extra.values_mut() {
+                if value.contains(&from) {
+                    *value = value.replace(&from, &to);
+                }
+            }
+        }
+    }
 }
 
 impl JobManager {
@@ -620,6 +897,10 @@ impl JobManager {
                 handlers,
                 jobs: Mutex::new(HashMap::new()),
                 cache_root: paths::cache_dir(),
+                job_cache: Mutex::new(HashMap::new()),
+                findings_cache: Mutex::new(HashMap::new()),
+                zip_cache: Mutex::new(HashMap::new()),
+                completion: (Mutex::new(0), Condvar::new()),
             }),
         }
     }
@@ -634,6 +915,10 @@ impl JobManager {
                 handlers: old.handlers.clone(),
                 jobs: Mutex::new(old.jobs.lock().clone()),
                 cache_root: root,
+                job_cache: Mutex::new(HashMap::new()),
+                findings_cache: Mutex::new(HashMap::new()),
+                zip_cache: Mutex::new(HashMap::new()),
+                completion: (Mutex::new(0), Condvar::new()),
             }),
         }
     }
@@ -661,6 +946,8 @@ impl JobManager {
         let text = serde_json::to_string_pretty(&snapshot).unwrap_or_else(|_| "{}".into());
         if let Err(err) = report::atomic_write(&path, &text) {
             job.lock().log.warn(&format!("任务历史写入失败: {err}"));
+        } else if let Some(id) = snapshot.get("id").and_then(Value::as_str) {
+            self.inner.job_cache.lock().remove(id);
         }
     }
 
@@ -725,22 +1012,80 @@ impl JobManager {
         }
     }
 
+    /// Read (and cache by file stamp) the persisted ``job.json`` of one job.
+    pub fn job_entry(&self, job_id: &str) -> Option<Value> {
+        if let Some(job) = self.get(job_id) {
+            return Some(job.lock().snapshot());
+        }
+        let output = self.job_dir(job_id)?;
+        let path = output.join("job.json");
+        let stamp = file_stamp(&path)?;
+        if let Some(cached) = self.inner.job_cache.lock().get(job_id) {
+            if cached.stamp == stamp {
+                return Some((*cached.value).clone());
+            }
+        }
+        let text = fs::read_to_string(&path).ok()?;
+        let data: Value = serde_json::from_str(&text).ok()?;
+        if data.get("id").and_then(Value::as_str) != Some(job_id) {
+            return None;
+        }
+        self.inner.job_cache.lock().insert(
+            job_id.to_string(),
+            CachedJob {
+                stamp,
+                value: Arc::new(data.clone()),
+            },
+        );
+        Some(data)
+    }
+
     /// Return on-disk job history merged with the live in-memory jobs.
     pub fn history(&self, limit: usize) -> Vec<Value> {
         let active: HashSet<String> = self.inner.jobs.lock().keys().cloned().collect();
         let mut entries: BTreeMap<String, Value> = BTreeMap::new();
         let root = self.cache_dir().join("jobs");
+        let mut seen: HashSet<String> = HashSet::new();
         if let Ok(read_dir) = fs::read_dir(&root) {
             for entry in read_dir.flatten() {
-                let path = entry.path().join("job.json");
-                if !path.is_file() {
+                let path = entry.path();
+                let parent_name = entry
+                    .path()
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                if active.contains(&parent_name) {
                     continue;
                 }
-                let Ok(text) = fs::read_to_string(&path) else {
+                let job_path = path.join("job.json");
+                let Some(stamp) = file_stamp(&job_path) else {
                     continue;
                 };
-                let Ok(mut data) = serde_json::from_str::<Value>(&text) else {
-                    continue;
+                let cached = {
+                    let cache = self.inner.job_cache.lock();
+                    cache
+                        .get(&parent_name)
+                        .filter(|item| item.stamp == stamp)
+                        .map(|item| (*item.value).clone())
+                };
+                let mut data = match cached {
+                    Some(data) => data,
+                    None => {
+                        let Ok(text) = fs::read_to_string(&job_path) else {
+                            continue;
+                        };
+                        let Ok(data) = serde_json::from_str::<Value>(&text) else {
+                            continue;
+                        };
+                        self.inner.job_cache.lock().insert(
+                            parent_name.clone(),
+                            CachedJob {
+                                stamp,
+                                value: Arc::new(data.clone()),
+                            },
+                        );
+                        data
+                    }
                 };
                 let Some(object) = data.as_object_mut() else {
                     continue;
@@ -749,29 +1094,24 @@ impl JobManager {
                 else {
                     continue;
                 };
-                let parent_name = entry
-                    .path()
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
                 if parent_name != job_id {
                     continue;
                 }
-                if !active.contains(&job_id) {
-                    let status = object
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .unwrap_or("interrupted")
-                        .to_string();
-                    let normalised = if status == "queued" || status == "running" {
-                        "interrupted"
-                    } else {
-                        status.as_str()
-                    };
-                    object.insert("status".into(), Value::String(normalised.to_string()));
+                seen.insert(job_id.clone());
+                let status = object
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("interrupted")
+                    .to_string();
+                if status == "queued" || status == "running" {
+                    object.insert("status".into(), Value::String("interrupted".into()));
                 }
                 entries.insert(job_id, data);
             }
+        }
+        {
+            let mut cache = self.inner.job_cache.lock();
+            cache.retain(|id, _| seen.contains(id) || active.contains(id));
         }
         for job in self.inner.jobs.lock().values() {
             let snapshot = job.lock().snapshot();
@@ -791,24 +1131,9 @@ impl JobManager {
 
     pub fn history_detail(&self, job_id: &str) -> Option<Value> {
         let output = self.output_dir_for(job_id)?;
-        let entry = if let Some(live) = self.get(job_id) {
-            live.lock().snapshot()
-        } else {
-            let path = output.join("job.json");
-            let text = fs::read_to_string(&path).ok()?;
-            let data: Value = serde_json::from_str(&text).ok()?;
-            if data.get("id").and_then(Value::as_str) != Some(job_id) {
-                return None;
-            }
-            data
-        };
-        let report_text = fs::read_to_string(output.join("report.txt")).unwrap_or_default();
-        let report_truncated = report_text.chars().count() > 200_000;
-        let report_preview: String = if report_truncated {
-            report_text.chars().take(200_000).collect()
-        } else {
-            report_text
-        };
+        let entry = self.job_entry(job_id)?;
+        let (report_preview, report_truncated) =
+            read_report_preview(&output.join("report.txt"), 200_000);
         let artifacts: Vec<Value> = Self::artifacts_in(&output)
             .into_iter()
             .map(|item| json!({"name": item.name, "size": item.size}))
@@ -832,10 +1157,10 @@ impl JobManager {
         if let Some(job) = self.get(job_id) {
             return Some(job.lock().pcap.clone());
         }
-        let output = self.job_dir(job_id)?;
-        let text = fs::read_to_string(output.join("job.json")).ok()?;
-        let data: Value = serde_json::from_str(&text).ok()?;
-        data.get("pcap").and_then(Value::as_str).map(str::to_string)
+        self.job_entry(job_id)?
+            .get("pcap")
+            .and_then(Value::as_str)
+            .map(str::to_string)
     }
 
     pub fn delete_history(&self, job_id: &str) -> Result<bool, String> {
@@ -850,6 +1175,9 @@ impl JobManager {
         };
         fs::remove_dir_all(&target).map_err(|err| err.to_string())?;
         self.inner.jobs.lock().remove(job_id);
+        self.inner.job_cache.lock().remove(job_id);
+        self.inner.findings_cache.lock().remove(job_id);
+        self.inner.zip_cache.lock().remove(job_id);
         Ok(true)
     }
 
@@ -1038,6 +1366,7 @@ impl JobManager {
                 job.log.warn("任务在队列中取消");
             }
             self.write_history(&job);
+            self.notify_completion();
             return true;
         }
         let token = job.lock().cancel_event.clone();
@@ -1099,11 +1428,7 @@ impl JobManager {
 
     pub fn load_from_history(&self, job_id: &str) -> Option<Arc<Mutex<Job>>> {
         let output = self.job_dir(job_id)?;
-        let text = fs::read_to_string(output.join("job.json")).ok()?;
-        let data: Value = serde_json::from_str(&text).ok()?;
-        if data.get("id").and_then(Value::as_str) != Some(job_id) {
-            return None;
-        }
+        let data = self.job_entry(job_id)?;
         let get_str = |key: &str| data.get(key).and_then(Value::as_str).map(str::to_string);
         let pcap = get_str("pcap").unwrap_or_default();
         let kind = get_str("kind").unwrap_or_else(|| "pcap".into());
@@ -1205,16 +1530,34 @@ impl JobManager {
         let Ok(data) = serde_json::from_str::<Value>(&text) else {
             return Vec::new();
         };
-        let records = match &data {
-            Value::Array(items) => items.clone(),
-            Value::Object(map) => map
-                .get("findings")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default(),
-            _ => Vec::new(),
+        let records = match data {
+            Value::Array(items) => items,
+            Value::Object(mut map) => match map.remove("findings") {
+                Some(Value::Array(items)) => items,
+                _ => return Vec::new(),
+            },
+            _ => return Vec::new(),
         };
         findings::normalise_all(&records)
+    }
+
+    /// Monotonic completion generation used by queue watchers to wait for
+    /// job terminal transitions without polling.
+    pub fn completion_generation(&self) -> u64 {
+        *self.inner.completion.0.lock()
+    }
+
+    pub fn wait_for_completion(&self, generation: u64) {
+        let mut guard = self.inner.completion.0.lock();
+        while *guard == generation {
+            self.inner.completion.1.wait(&mut guard);
+        }
+    }
+
+    fn notify_completion(&self) {
+        let mut generation = self.inner.completion.0.lock();
+        *generation = generation.wrapping_add(1);
+        self.inner.completion.1.notify_all();
     }
 
     // -- worker ------------------------------------------------------------
@@ -1253,6 +1596,7 @@ impl JobManager {
                 job_arc.lock().tshark_cache = None;
             }
         }
+        self.notify_completion();
     }
 
     fn run_job_inner(&self, job_arc: &Arc<Mutex<Job>>) {
@@ -1382,10 +1726,27 @@ impl JobManager {
         }
         let features = job_arc.lock().features.clone();
         let total = features.len().max(1);
+        let job_id = job_arc.lock().id.clone();
         let mut succeeded = job_arc.lock().succeeded;
         let mut failed = job_arc.lock().failed;
+        let max_parallel = feature_parallelism(&self.inner.config);
+        let env = RunEnv {
+            pcap: pcap.clone(),
+            kind: kind.clone(),
+            cancel: cancel.clone(),
+            shards,
+            params: params.clone(),
+        };
+        let log_sink_job: Arc<dyn LogSink> = log.clone();
+        let staging_base = output_dir
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| output_dir.clone());
+        let output_dir_text = output_dir.to_string_lossy().to_string();
         let mut paused = false;
-        for (index, feature) in features.iter().enumerate() {
+        let mut index = 0usize;
+        let mut batch_seq: u64 = 0;
+        while index < features.len() {
             if cancel.is_set() {
                 job_arc.lock().status = "cancelled".into();
                 break;
@@ -1395,6 +1756,7 @@ impl JobManager {
                 log.warn(&format!("已在功能边界暂停（{index}/{total}）"));
                 break;
             }
+            let feature = &features[index];
             {
                 let job = job_arc.lock();
                 if job.completed.contains(&feature.checkbox) {
@@ -1403,72 +1765,286 @@ impl JobManager {
                         .lock()
                         .feature_status
                         .insert(feature.checkbox.clone(), "done".into());
+                    index += 1;
                     continue;
                 }
             }
-            {
-                let mut job = job_arc.lock();
-                job.current = feature.title.clone();
-                job.feature_status
-                    .insert(feature.checkbox.clone(), "running".into());
-            }
-            self.write_history(job_arc);
-            log.info(&format!(
-                "===== [{}/{}] {} =====",
-                index + 1,
-                total,
-                feature.title
-            ));
-            let run = self.run_feature(job_arc, feature, &params, tshark.clone(), index, total);
-            let mut attributed = run.findings;
-            for item in attributed.iter_mut() {
-                item.feature = feature.title.clone();
-                item.checkbox = feature.checkbox.clone();
-            }
-            {
-                let mut job = job_arc.lock();
-                job.findings.extend(attributed);
-            }
-            match run.outcome {
-                HandlerOutcome::Ok | HandlerOutcome::Unported => {
-                    succeeded += 1;
-                    {
-                        let mut job = job_arc.lock();
-                        job.feature_status
-                            .insert(feature.checkbox.clone(), "done".into());
-                        if !job.completed.contains(&feature.checkbox) {
-                            job.completed.push(feature.checkbox.clone());
-                        }
+            let mut batch: Vec<usize> = Vec::new();
+            if max_parallel > 1 && !handler_needs_prior_state(&feature.handler) {
+                let completed: HashSet<String> =
+                    job_arc.lock().completed.iter().cloned().collect();
+                let mut cursor = index;
+                while cursor < features.len() {
+                    let candidate = &features[cursor];
+                    if completed.contains(&candidate.checkbox) {
+                        break;
                     }
-                    log.good(&format!("{} 完成", feature.title));
+                    if handler_needs_prior_state(&candidate.handler) {
+                        break;
+                    }
+                    batch.push(cursor);
+                    cursor += 1;
                 }
-                HandlerOutcome::Cancelled => {
-                    {
-                        let mut job = job_arc.lock();
-                        job.feature_status
-                            .insert(feature.checkbox.clone(), "cancelled".into());
-                        job.status = "cancelled".into();
-                    }
-                    log.warn(&format!("{} 已取消", feature.title));
+            }
+            if batch.len() <= 1 {
+                let feature = &features[index];
+                {
+                    let mut job = job_arc.lock();
+                    job.current = feature.title.clone();
+                    job.feature_status
+                        .insert(feature.checkbox.clone(), "running".into());
+                }
+                self.write_history(job_arc);
+                log.info(&format!(
+                    "===== [{}/{}] {} =====",
+                    index + 1,
+                    total,
+                    feature.title
+                ));
+                let prior = Arc::new(job_arc.lock().findings.clone());
+                let base = index as f64 / total as f64 * 100.0;
+                let span = 100.0 / total as f64;
+                let progress = single_progress(job_arc, base, span);
+                let include_prior = handler_needs_prior_state(&feature.handler);
+                let run = self.run_feature(
+                    feature,
+                    &env,
+                    tshark.clone(),
+                    &log_sink_job,
+                    output_dir.clone(),
+                    Some(progress),
+                    prior,
+                    include_prior,
+                );
+                let mut attributed = run.findings;
+                for item in attributed.iter_mut() {
+                    item.feature = feature.title.clone();
+                    item.checkbox = feature.checkbox.clone();
+                }
+                let stop = finalize_feature(
+                    job_arc,
+                    feature,
+                    attributed,
+                    run.outcome,
+                    &log,
+                    index,
+                    total,
+                    &mut succeeded,
+                    &mut failed,
+                    run.capped,
+                );
+                self.write_history(job_arc);
+                index += 1;
+                if stop {
                     break;
                 }
-                HandlerOutcome::Error(message) => {
-                    failed += 1;
-                    {
-                        let mut job = job_arc.lock();
-                        job.feature_status
-                            .insert(feature.checkbox.clone(), "error".into());
-                    }
-                    log.error(&format!("{} 失败: {message}", feature.title));
-                }
+                continue;
             }
+            batch_seq += 1;
+            let batch_start = index;
+            let batch_len = batch.len();
+            let batch_end = batch[batch_len - 1] + 1;
+            let batch_base = batch_start as f64 / total as f64 * 100.0;
+            let batch_span = batch_len as f64 / total as f64 * 100.0;
+            let aggregator = Arc::new(ProgressAggregator::new(batch_len));
             {
                 let mut job = job_arc.lock();
-                job.succeeded = succeeded;
-                job.failed = failed;
-                job.progress = ((index + 1) as f64 / total as f64 * 100.0) as i32;
+                job.current = features[batch_start].title.clone();
+                for &feat_index in &batch {
+                    job.feature_status
+                        .insert(features[feat_index].checkbox.clone(), "running".into());
+                }
             }
             self.write_history(job_arc);
+            let prior_snapshot = Arc::new(job_arc.lock().findings.clone());
+            let staging_root = staging_base.join(format!(
+                ".{}.staging-{}-{}",
+                job_id,
+                std::process::id(),
+                batch_seq
+            ));
+            let _ = fs::remove_dir_all(&staging_root);
+            let _ = fs::create_dir_all(&staging_root);
+            let mut staging_dirs: Vec<PathBuf> = Vec::with_capacity(batch_len);
+            let mut logs: Vec<Arc<BufferedLogSink>> = Vec::with_capacity(batch_len);
+            for slot in 0..batch_len {
+                let staging = staging_root.join(format!("{slot}"));
+                let _ = fs::create_dir_all(&staging);
+                staging_dirs.push(staging);
+                let seq = SHARD_LOG_SEQ.fetch_add(1, Ordering::Relaxed);
+                let path = std::env::temp_dir().join(format!(
+                    "fnet-feature-log-{}-{}-{}.jsonl",
+                    std::process::id(),
+                    seq,
+                    slot
+                ));
+                logs.push(Arc::new(BufferedLogSink::new(path)));
+            }
+            let next_slot = AtomicUsize::new(0);
+            let results: Mutex<Vec<Option<FeatureRun>>> =
+                Mutex::new((0..batch_len).map(|_| None).collect());
+            let workers = batch_len.min(max_parallel);
+            let manager = self.clone();
+            thread::scope(|scope| {
+                for _ in 0..workers {
+                    let batch = &batch;
+                    let features = &features;
+                    let staging_dirs = &staging_dirs;
+                    let logs = &logs;
+                    let next_slot = &next_slot;
+                    let results = &results;
+                    let prior_snapshot = prior_snapshot.clone();
+                    let aggregator = aggregator.clone();
+                    let tshark = tshark.clone();
+                    let env = env.clone();
+                    let manager = manager.clone();
+                    let pause_worker = pause.clone();
+                    scope.spawn(move || loop {
+                        if pause_worker.is_set() {
+                            break;
+                        }
+                        let slot = next_slot.fetch_add(1, Ordering::SeqCst);
+                        if slot >= batch.len() {
+                            break;
+                        }
+                        let feature = &features[batch[slot]];
+                        let progress = batch_progress(
+                            job_arc,
+                            batch_base,
+                            batch_span,
+                            aggregator.clone(),
+                            slot,
+                        );
+                        let include_prior = handler_needs_prior_state(&feature.handler);
+                        let feature_log: Arc<dyn LogSink> = logs[slot].clone();
+                        let run = manager.run_feature(
+                            feature,
+                            &env,
+                            tshark.clone(),
+                            &feature_log,
+                            staging_dirs[slot].clone(),
+                            Some(progress.clone()),
+                            prior_snapshot.clone(),
+                            include_prior,
+                        );
+                        if !matches!(run.outcome, HandlerOutcome::Cancelled) {
+                            progress(100);
+                        }
+                        results.lock()[slot] = Some(run);
+                    });
+                }
+            });
+            let mut stop = false;
+            let mut retain_staging = false;
+            for (slot, &feat_index) in batch.iter().enumerate() {
+                let feature = &features[feat_index];
+                let Some(run) = results.lock()[slot].take() else {
+                    for rest in slot..batch_len {
+                        logs[rest].discard();
+                        let _ = fs::remove_dir_all(&staging_dirs[rest]);
+                        let rest_feature = &features[batch[rest]];
+                        let mut job = job_arc.lock();
+                        if job
+                            .feature_status
+                            .get(&rest_feature.checkbox)
+                            .map(String::as_str)
+                            == Some("running")
+                        {
+                            job.feature_status
+                                .insert(rest_feature.checkbox.clone(), "pending".into());
+                        }
+                    }
+                    if !paused {
+                        paused = true;
+                        log.warn(&format!(
+                            "已在功能边界暂停（{}/{}）",
+                            feat_index, total
+                        ));
+                    }
+                    stop = true;
+                    break;
+                };
+                let staging = staging_dirs[slot].as_path();
+                let merge_result = merge_staging_dir(staging, &output_dir);
+                let mut run_outcome = run.outcome;
+                if let Err(err) = &merge_result {
+                    log.error(&format!("{} 产物发布失败: {err}", feature.title));
+                    run_outcome = match run_outcome {
+                        HandlerOutcome::Error(message) => {
+                            HandlerOutcome::Error(format!("{message}；产物发布失败: {err}"))
+                        }
+                        _ => HandlerOutcome::Error(format!("产物发布失败: {err}")),
+                    };
+                    retain_staging = true;
+                }
+                let mut attributed = run.findings;
+                if merge_result.is_ok() {
+                    normalize_findings_paths(&mut attributed, Some(staging), &output_dir);
+                }
+                for item in attributed.iter_mut() {
+                    item.feature = feature.title.clone();
+                    item.checkbox = feature.checkbox.clone();
+                }
+                {
+                    let mut job = job_arc.lock();
+                    job.current = feature.title.clone();
+                    job.feature_status
+                        .insert(feature.checkbox.clone(), "running".into());
+                }
+                self.write_history(job_arc);
+                log.info(&format!(
+                    "===== [{}/{}] {} =====",
+                    feat_index + 1,
+                    total,
+                    feature.title
+                ));
+                let staging_text = staging.to_string_lossy().to_string();
+                if merge_result.is_ok() {
+                    logs[slot].replay_normalized(
+                        log.as_ref(),
+                        Some(staging_text.as_str()),
+                        &output_dir_text,
+                    );
+                } else {
+                    logs[slot].replay(log.as_ref());
+                }
+                let stop_here = finalize_feature(
+                    job_arc,
+                    feature,
+                    attributed,
+                    run_outcome,
+                    &log,
+                    feat_index,
+                    total,
+                    &mut succeeded,
+                    &mut failed,
+                    run.capped,
+                );
+                self.write_history(job_arc);
+                if stop_here {
+                    stop = true;
+                    for rest in (slot + 1)..batch_len {
+                        logs[rest].discard();
+                        let _ = fs::remove_dir_all(&staging_dirs[rest]);
+                        let rest_feature = &features[batch[rest]];
+                        let mut job = job_arc.lock();
+                        if job.feature_status.get(&rest_feature.checkbox).map(String::as_str)
+                            == Some("running")
+                        {
+                            job.feature_status
+                                .insert(rest_feature.checkbox.clone(), "pending".into());
+                        }
+                    }
+                    break;
+                }
+            }
+            if !retain_staging {
+                let _ = fs::remove_dir_all(&staging_root);
+            }
+            index = batch_end;
+            if stop {
+                break;
+            }
         }
         let rules_path = params
             .get("rules")
@@ -1515,26 +2091,23 @@ impl JobManager {
         self.write_history(job_arc);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_feature(
         &self,
-        job_arc: &Arc<Mutex<Job>>,
         feature: &JobFeature,
-        params: &Map<String, Value>,
+        env: &RunEnv,
         tshark: Option<TShark>,
-        index: usize,
-        total: usize,
+        log: &Arc<dyn LogSink>,
+        output_dir: PathBuf,
+        progress: Option<Arc<dyn Fn(i32) + Send + Sync>>,
+        prior_findings: Arc<Vec<Finding>>,
+        include_prior: bool,
     ) -> FeatureRun {
-        let (pcap, kind, output_dir, log, cancel, shards) = {
-            let job = job_arc.lock();
-            (
-                job.pcap.clone(),
-                job.kind.clone(),
-                job.output_dir.clone(),
-                job.log.clone(),
-                job.cancel_event.clone(),
-                job.shards,
-            )
-        };
+        let pcap = env.pcap.clone();
+        let kind = env.kind.clone();
+        let cancel = env.cancel.clone();
+        let shards = env.shards;
+        let params = env.params.clone();
         if let Some((_handler, proto_name, names)) = FEATURE_PROTOCOL_GATES
             .iter()
             .find(|(handler, _, _)| *handler == feature.handler.as_str())
@@ -1551,15 +2124,13 @@ impl JobManager {
                             return FeatureRun {
                                 outcome: HandlerOutcome::Ok,
                                 findings: Vec::new(),
+                                capped: false,
                             };
                         }
                     }
                 }
             }
         }
-        let base = index as f64 / total as f64 * 100.0;
-        let span = 100.0 / total as f64;
-        let prior_findings = job_arc.lock().findings.clone();
         let prior_len = prior_findings.len();
         let handlers = self.inner.handlers.clone();
         let config = self.inner.config.clone();
@@ -1588,28 +2159,34 @@ impl JobManager {
             }
         }
         if ranges.is_empty() {
-            let (outcome, findings, _, _) = execute_handler(
+            let (outcome, findings, _, _, capped) = execute_handler(
                 &handlers,
                 config,
                 logger,
                 tshark,
                 pcap,
                 params.clone(),
-                Some(single_progress(job_arc, base, span)),
+                progress,
                 cancel,
                 output_dir,
                 kind,
                 prior_findings,
+                include_prior,
                 0,
                 String::new(),
                 &feature.handler,
             );
-            return FeatureRun { outcome, findings };
+            return FeatureRun {
+                outcome,
+                findings,
+                capped,
+            };
         }
         if cancel.is_set() {
             return FeatureRun {
                 outcome: HandlerOutcome::Cancelled,
                 findings: Vec::new(),
+                capped: false,
             };
         }
         for (shard_index, (start, end)) in ranges.iter().enumerate() {
@@ -1655,32 +2232,34 @@ impl JobManager {
                     let output_dir = output_dir.clone();
                     let kind = kind.clone();
                     let prior = prior_findings.clone();
-                    let progress = shard_progress(
-                        job_arc,
-                        base,
-                        span,
+                    let shard_progress = shard_feature_progress(
+                        progress.clone(),
                         aggregator.clone(),
                         shard_index,
                     );
+                    let handler_progress = shard_progress.clone();
                     scope.spawn(move || {
-                        let (outcome, findings, hit_marks, hit_total) = execute_handler(
+                        let (outcome, findings, hit_marks, hit_total, capped) = execute_handler(
                             &handlers,
                             config,
                             logger,
                             tshark,
                             shard_pcap,
                             shard_params,
-                            Some(progress.clone()),
+                            handler_progress,
                             cancel,
                             output_dir,
                             kind,
                             prior,
+                            include_prior,
                             0,
                             format!("{}of{}", shard_index + 1, shard_count),
                             &handler,
                         );
                         if !matches!(outcome, HandlerOutcome::Cancelled) {
-                            progress(100);
+                            if let Some(callback) = shard_progress.as_ref() {
+                                callback(100);
+                            }
                         }
                         ShardResult {
                             index: shard_index,
@@ -1688,6 +2267,7 @@ impl JobManager {
                             findings,
                             hit_marks,
                             hit_total,
+                            capped,
                         }
                     })
                 })
@@ -1702,6 +2282,7 @@ impl JobManager {
                         findings: Vec::new(),
                         hit_marks: Vec::new(),
                         hit_total: 0,
+                        capped: false,
                     })
                 })
                 .collect()
@@ -1710,7 +2291,7 @@ impl JobManager {
             buffer.replay(log.as_ref());
         }
         let hit_limit = if feature.handler == "text_scan.keyword_scan" {
-            Some(keyword_scan_max_hits(params))
+            Some(keyword_scan_max_hits(&params))
         } else {
             None
         };
@@ -1722,9 +2303,13 @@ impl JobManager {
         let mut any_ok = false;
         let mut any_unported = false;
         let mut cancelled = false;
+        let mut any_capped = false;
         let mut cumulative_hits = 0usize;
         let mut hit_limit_reached = false;
         for result in results {
+            if result.capped {
+                any_capped = true;
+            }
             match result.outcome {
                 HandlerOutcome::Ok => any_ok = true,
                 HandlerOutcome::Unported => any_unported = true,
@@ -1794,6 +2379,7 @@ impl JobManager {
         let budget = findings::MAX_FINDINGS.saturating_sub(prior_len);
         if findings.len() > budget {
             findings.truncate(budget);
+            any_capped = true;
             log.warn(&format!(
                 "结构化结果达到上限 {} 条，后续发现不再记录",
                 findings::MAX_FINDINGS
@@ -1810,7 +2396,11 @@ impl JobManager {
         } else {
             HandlerOutcome::Ok
         };
-        FeatureRun { outcome, findings }
+        FeatureRun {
+            outcome,
+            findings,
+            capped: any_capped,
+        }
     }
 
     /// Run imported regex/YARA-subset rules and record matches as findings.
@@ -1935,8 +2525,17 @@ impl JobManager {
     // -- findings / reports ------------------------------------------------
 
     fn write_findings(&self, job_arc: &Arc<Mutex<Job>>) -> Result<(), String> {
-        let (output_dir, job_id, mut items, log) = {
-            let job = job_arc.lock();
+        let (output_dir, job_id, items, log) = {
+            let mut job = job_arc.lock();
+            for (index, item) in job.findings.iter_mut().enumerate() {
+                let seq = (index + 1) as i64;
+                if item.seq.is_none() {
+                    item.seq = Some(seq);
+                }
+                if item.id.is_none() {
+                    item.id = Some(format!("f{seq:05}"));
+                }
+            }
             (
                 job.output_dir.clone(),
                 job.id.clone(),
@@ -1944,19 +2543,6 @@ impl JobManager {
                 job.log.clone(),
             )
         };
-        for (index, item) in items.iter_mut().enumerate() {
-            let seq = (index + 1) as i64;
-            if item.seq.is_none() {
-                item.seq = Some(seq);
-            }
-            if item.id.is_none() {
-                item.id = Some(format!("f{seq:05}"));
-            }
-        }
-        {
-            let mut job = job_arc.lock();
-            job.findings = items.clone();
-        }
         let json_path = output_dir.join("findings.json");
         let csv_path = output_dir.join("findings.csv");
         let payload = json!({
@@ -2156,61 +2742,107 @@ impl JobManager {
             })
             .map(|(name, path, _)| (name, path))
             .collect();
+        let fingerprint: ZipFingerprint = selected
+            .iter()
+            .map(|(name, path)| {
+                let meta = fs::metadata(path).ok();
+                (
+                    name.clone(),
+                    meta.as_ref().map(|m| m.len()).unwrap_or(0),
+                    meta.and_then(|m| m.modified().ok()),
+                )
+            })
+            .collect();
+        let cache_key = output_dir.to_string_lossy().to_string();
+        if archive.is_file() {
+            let cached = self.inner.zip_cache.lock().get(&cache_key).cloned();
+            if cached.as_ref() == Some(&fingerprint) {
+                return Ok(archive);
+            }
+        }
         write_zip(&archive, &selected).map_err(|err| err.to_string())?;
+        self.inner.zip_cache.lock().insert(cache_key, fingerprint);
         Ok(archive)
     }
 
     // -- findings queries / compare ---------------------------------------
 
-    fn load_findings_for(&self, job_id: &str) -> Option<(Vec<Finding>, bool)> {
-        let live = self.get(job_id);
-        let output = if live.is_none() {
-            self.job_dir(job_id)
+    fn historical_findings(&self, job_id: &str, output: &Path) -> Option<(Arc<Vec<Finding>>, bool)> {
+        let findings_path = output.join("findings.json");
+        let report_path = output.join("report.txt");
+        let findings_stamp = file_stamp(&findings_path);
+        if let Some(cached) = self.inner.findings_cache.lock().get(job_id) {
+            if cached.findings_stamp == findings_stamp
+                && (!cached.needs_report || file_stamp(&report_path) == cached.report_stamp)
+            {
+                return Some((cached.items.clone(), cached.derived));
+            }
+        }
+        let mut items = Self::read_findings_file(&findings_path);
+        let used_report = items.is_empty();
+        let mut derived = false;
+        if used_report {
+            let report_text = fs::read_to_string(&report_path).unwrap_or_default();
+            let records = report::parse_report_text(&report_text);
+            let selected = report::select_findings(&records);
+            for record in selected {
+                if let Some(item) = findings::normalise(
+                    &json!({
+                        "kind": "log",
+                        "level": record.level,
+                        "time": record.time,
+                        "summary": record.text,
+                    }),
+                    "",
+                    "",
+                ) {
+                    items.push(item);
+                }
+            }
+            derived = !items.is_empty();
+        }
+        for (index, item) in items.iter_mut().enumerate() {
+            let seq = (index + 1) as i64;
+            item.seq = Some(seq);
+            item.id = Some(format!("f{seq:05}"));
+        }
+        let report_stamp = if used_report {
+            file_stamp(&report_path)
         } else {
             None
         };
-        if live.is_none() && output.is_none() {
-            return None;
-        }
-        let mut derived = false;
-        let mut items: Vec<Finding> = if let Some(live) = &live {
-            live.lock()
-                .findings
-                .iter()
-                .map(|item| {
-                    findings::normalise(&findings::to_json(item), "", "").unwrap_or_else(|| item.clone())
-                })
-                .collect()
-        } else {
-            let output = output.as_ref().unwrap();
-            let mut items = Self::read_findings_file(&output.join("findings.json"));
-            if items.is_empty() {
-                let report_text = fs::read_to_string(output.join("report.txt")).unwrap_or_default();
-                let records = report::parse_report_text(&report_text);
-                let selected = report::select_findings(&records);
-                for record in selected {
-                    if let Some(item) = findings::normalise(
-                        &json!({
-                            "kind": "log",
-                            "level": record.level,
-                            "time": record.time,
-                            "summary": record.text,
-                        }),
-                        "",
-                        "",
-                    ) {
-                        items.push(item);
-                    }
-                }
-                derived = !items.is_empty();
-            }
-            items
-        };
-        for (index, item) in items.iter_mut().enumerate() {
-            item.seq = Some((index + 1) as i64);
-            item.id = Some(format!("f{:05}", index + 1));
-        }
+        let items = Arc::new(items);
+        self.inner.findings_cache.lock().insert(
+            job_id.to_string(),
+            CachedFindings {
+                findings_stamp,
+                needs_report: used_report,
+                report_stamp,
+                items: items.clone(),
+                derived,
+            },
+        );
         Some((items, derived))
+    }
+
+    fn findings_view(&self, job_id: &str) -> Option<(Arc<Vec<Finding>>, bool)> {
+        if let Some(live) = self.get(job_id) {
+            let job = live.lock();
+            let mut items = job.findings.clone();
+            for (index, item) in items.iter_mut().enumerate() {
+                let seq = (index + 1) as i64;
+                item.seq = Some(seq);
+                item.id = Some(format!("f{seq:05}"));
+            }
+            return Some((Arc::new(items), false));
+        }
+        let output = self.job_dir(job_id)?;
+        self.historical_findings(job_id, &output)
+    }
+
+    /// All findings of one live or historical job with ``seq``/``id`` filled.
+    pub fn findings_snapshot(&self, job_id: &str) -> Option<Arc<Vec<Finding>>> {
+        self.findings_view(job_id).map(|(items, _)| items)
     }
 
     pub fn findings_for(
@@ -2221,44 +2853,132 @@ impl JobManager {
         level: &str,
         limit: usize,
     ) -> Option<Value> {
-        let (items, derived) = self.load_findings_for(job_id)?;
-        let kinds = findings::kind_counts_json(&items);
-        let selected = findings::filter_items(&items, query, kind, level);
         let limit = limit.max(1);
-        let filtered_count = selected.len();
-        let truncated = filtered_count > limit;
-        let selected: Vec<Value> = selected
-            .iter()
-            .take(limit)
-            .map(findings::to_json)
-            .collect();
-        let kinds_map = kinds;
-        Some(json!({
-            "findings": selected,
-            "total": items.len(),
-            "count": filtered_count,
-            "kinds": kinds_map,
-            "derived": derived,
-            "truncated": truncated,
-        }))
+        let query_lower = query.trim().to_lowercase();
+        let build = |items: &[Finding], derived: bool| -> Value {
+            let kinds = findings::kind_counts_json(items);
+            let mut selected: Vec<Value> = Vec::new();
+            let mut count = 0usize;
+            let mut haystack = String::new();
+            for (index, item) in items.iter().enumerate() {
+                if findings::matches_prepared(item, &query_lower, kind, level, &mut haystack) {
+                    count += 1;
+                    if selected.len() < limit {
+                        selected.push(findings::to_json_at(item, (index + 1) as i64));
+                    }
+                }
+            }
+            json!({
+                "findings": selected,
+                "total": items.len(),
+                "count": count,
+                "kinds": kinds,
+                "derived": derived,
+                "truncated": count > limit,
+            })
+        };
+        if let Some(live) = self.get(job_id) {
+            let job = live.lock();
+            return Some(build(&job.findings, false));
+        }
+        let output = self.job_dir(job_id)?;
+        let (items, derived) = self.historical_findings(job_id, &output)?;
+        Some(build(&items, derived))
+    }
+
+    /// Serialize the ``/api/findings`` response straight from borrowed
+    /// findings (no intermediate `Value` tree) with optional annotations.
+    pub fn findings_json_bytes(
+        &self,
+        job_id: &str,
+        query: &str,
+        kind: &str,
+        level: &str,
+        limit: usize,
+        annotations: Option<&Map<String, Value>>,
+    ) -> Option<Vec<u8>> {
+        let limit = limit.max(1);
+        let query_lower = query.trim().to_lowercase();
+        let annotation_map: HashMap<i64, &Value> = annotations
+            .map(|map| {
+                map.iter()
+                    .filter_map(|(key, value)| key.parse::<i64>().ok().map(|seq| (seq, value)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let serialize = |items: &[Finding], derived: bool| -> Vec<u8> {
+            let kinds = findings::kind_counts_json(items);
+            let mut indices: Vec<usize> = Vec::new();
+            let mut count = 0usize;
+            let mut haystack = String::new();
+            for (index, item) in items.iter().enumerate() {
+                if findings::matches_prepared(item, &query_lower, kind, level, &mut haystack) {
+                    count += 1;
+                    if indices.len() < limit {
+                        indices.push(index);
+                    }
+                }
+            }
+            let mut views = Vec::with_capacity(indices.len());
+            for index in indices {
+                let seq = (index + 1) as i64;
+                views.push(findings::FindingView::new(
+                    &items[index],
+                    seq,
+                    annotation_map.get(&seq).copied(),
+                ));
+            }
+            let body = FindingsResponse {
+                ok: true,
+                job: job_id,
+                findings: views,
+                total: items.len(),
+                count,
+                kinds,
+                derived,
+                truncated: count > limit,
+            };
+            serde_json::to_vec(&body).unwrap_or_else(|_| b"{}".to_vec())
+        };
+        if let Some(live) = self.get(job_id) {
+            let job = live.lock();
+            return Some(serialize(&job.findings, false));
+        }
+        let output = self.job_dir(job_id)?;
+        let (items, derived) = self.historical_findings(job_id, &output)?;
+        Some(serialize(&items, derived))
+    }
+
+    /// CSV export without wrapping the body in a JSON value.
+    pub fn findings_csv(&self, job_id: &str) -> Option<(String, String, usize)> {
+        let (items, _) = self.findings_view(job_id)?;
+        let content = findings::to_csv(&items);
+        Some((
+            format!(
+                "fnet-findings-{}.csv",
+                job_id.chars().take(8).collect::<String>()
+            ),
+            content,
+            items.len(),
+        ))
     }
 
     pub fn export_findings(&self, job_id: &str, format: &str) -> Option<Value> {
         if !format.eq_ignore_ascii_case("csv") {
             return None;
         }
-        let (items, _) = self.load_findings_for(job_id)?;
+        let (filename, content, count) = self.findings_csv(job_id)?;
         Some(json!({
-            "filename": format!("fnet-findings-{}.csv", job_id.chars().take(8).collect::<String>()),
-            "content": findings::to_csv(&items),
-            "count": items.len(),
+            "filename": filename,
+            "content": content,
+            "count": count,
         }))
     }
 
     /// Diff the structured findings of two jobs (target minus base).
     pub fn compare(&self, base_id: &str, target_id: &str, limit: usize) -> Option<Value> {
-        let (base_items, _) = self.load_findings_for(base_id)?;
-        let (target_items, _) = self.load_findings_for(target_id)?;
+        let base_items = self.findings_snapshot(base_id)?;
+        let target_items = self.findings_snapshot(target_id)?;
         type Key = (String, String, String, String, String);
         let key_of = |item: &Finding| -> Key {
             let (status, note) = match item.annotation.as_ref().and_then(Value::as_object) {
@@ -2282,60 +3002,62 @@ impl JobManager {
                 note,
             )
         };
-        let unique = |items: &[Finding]| -> Vec<(Key, Finding)> {
-            let mut seen: Vec<(Key, Finding)> = Vec::new();
-            for item in items {
-                let key = key_of(item);
-                if !seen.iter().any(|(existing, _)| *existing == key) {
-                    seen.push((key, item.clone()));
-                }
+        let mut base_seen: HashSet<Key> = HashSet::new();
+        let mut base_map: Vec<(Key, &Finding)> = Vec::new();
+        for item in base_items.iter() {
+            let key = key_of(item);
+            if base_seen.insert(key.clone()) {
+                base_map.push((key, item));
             }
-            seen
-        };
-        let base_map = unique(&base_items);
-        let target_map = unique(&target_items);
-        let added: Vec<Finding> = target_map
+        }
+        let mut target_seen: HashSet<Key> = HashSet::new();
+        let mut target_map: Vec<(Key, &Finding)> = Vec::new();
+        for item in target_items.iter() {
+            let key = key_of(item);
+            if target_seen.insert(key.clone()) {
+                target_map.push((key, item));
+            }
+        }
+        let added: Vec<&Finding> = target_map
             .iter()
-            .filter(|(key, _)| !base_map.iter().any(|(other, _)| other == key))
-            .map(|(_, item)| item.clone())
+            .filter(|(key, _)| !base_seen.contains(key))
+            .map(|(_, item)| *item)
             .collect();
-        let removed: Vec<Finding> = base_map
+        let removed: Vec<&Finding> = base_map
             .iter()
-            .filter(|(key, _)| !target_map.iter().any(|(other, _)| other == key))
-            .map(|(_, item)| item.clone())
+            .filter(|(key, _)| !target_seen.contains(key))
+            .map(|(_, item)| *item)
             .collect();
-        let common: Vec<Finding> = target_map
+        let common: Vec<&Finding> = target_map
             .iter()
-            .filter(|(key, _)| base_map.iter().any(|(other, _)| other == key))
-            .map(|(_, item)| item.clone())
+            .filter(|(key, _)| base_seen.contains(key))
+            .map(|(_, item)| *item)
             .collect();
         let kinds_of = |items: &[Finding]| -> Value {
             Value::Object(findings::kind_counts_json(items))
         };
         let limit = limit.max(1);
         let base_name = self
-            .history_detail(base_id)
-            .and_then(|detail| {
-                detail
-                    .get("job")
-                    .and_then(|job| job.get("pcap_name"))
+            .job_entry(base_id)
+            .and_then(|entry| {
+                entry
+                    .get("pcap_name")
                     .and_then(Value::as_str)
                     .map(str::to_string)
             })
             .unwrap_or_default();
         let target_name = self
-            .history_detail(target_id)
-            .and_then(|detail| {
-                detail
-                    .get("job")
-                    .and_then(|job| job.get("pcap_name"))
+            .job_entry(target_id)
+            .and_then(|entry| {
+                entry
+                    .get("pcap_name")
                     .and_then(Value::as_str)
                     .map(str::to_string)
             })
             .unwrap_or_default();
         let truncated = added.len() > limit || removed.len() > limit || common.len() > limit;
-        let to_json_list = |items: &[Finding]| -> Vec<Value> {
-            items.iter().take(limit).map(findings::to_json).collect()
+        let to_json_list = |items: &[&Finding]| -> Vec<Value> {
+            items.iter().take(limit).map(|item| findings::to_json(item)).collect()
         };
         Some(json!({
             "base": base_id,
@@ -2355,7 +3077,7 @@ impl JobManager {
             "kinds": {
                 "base": kinds_of(&base_items),
                 "target": kinds_of(&target_items),
-                "added": kinds_of(&added),
+                "added": Value::Object(findings::kind_counts_json_refs(added.iter().copied())),
             },
             "truncated": truncated,
         }))
@@ -2418,39 +3140,96 @@ impl Job {
 }
 
 fn normalise_for_report(items: &[Finding]) -> Vec<Finding> {
-    let mut out = Vec::new();
-    for (index, item) in items.iter().enumerate() {
-        let mut record = findings::normalise(&findings::to_json(item), "", "").unwrap_or_else(|| item.clone());
-        record.seq = item.seq.or(Some((index + 1) as i64));
-        record.id = item.id.clone().or_else(|| Some(format!("f{:05}", index + 1)));
-        record.annotation = item.annotation.clone();
-        out.push(record);
+    items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let mut record = item.clone();
+            record.seq = item.seq.or(Some((index + 1) as i64));
+            record.id = item
+                .id
+                .clone()
+                .or_else(|| Some(format!("f{:05}", index + 1)));
+            record.annotation = item.annotation.clone();
+            record
+        })
+        .collect()
+}
+
+/// Read at most ``max_chars`` characters from the start of a report file,
+/// reading at most ``max_chars * 4`` bytes so a 64 MiB log report does not get
+/// loaded into memory just for the history preview.
+pub(crate) fn read_report_preview(path: &Path, max_chars: usize) -> (String, bool) {
+    let Ok(mut file) = fs::File::open(path) else {
+        return (String::new(), false);
+    };
+    let file_len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+    let cap = (max_chars as u64)
+        .saturating_mul(4)
+        .saturating_add(4);
+    let mut bytes = Vec::new();
+    if Read::by_ref(&mut file).take(cap).read_to_end(&mut bytes).is_err() {
+        return (String::new(), false);
     }
-    out
+    let mut end = bytes.len();
+    if file_len > bytes.len() as u64 {
+        for _ in 0..4 {
+            if end == 0 {
+                break;
+            }
+            match std::str::from_utf8(&bytes[..end]) {
+                Ok(_) => break,
+                Err(err) => {
+                    if err.error_len().is_none() && err.valid_up_to() + 4 > end {
+                        end = err.valid_up_to();
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let text = String::from_utf8_lossy(&bytes[..end]).into_owned();
+    let total_chars = text.chars().count();
+    let truncated = file_len > end as u64 || total_chars > max_chars;
+    let preview = if truncated {
+        text.chars().take(max_chars).collect()
+    } else {
+        text
+    };
+    (preview, truncated)
 }
 
 // ---------------------------------------------------------------------------
 // Minimal stored ZIP writer (no external dependency)
 // ---------------------------------------------------------------------------
 
-fn crc32(data: &[u8]) -> u32 {
-    let mut table = [0u32; 256];
-    for i in 0..256u32 {
-        let mut crc = i;
-        for _ in 0..8 {
-            if crc & 1 != 0 {
-                crc = (crc >> 1) ^ 0xEDB88320;
-            } else {
-                crc >>= 1;
+fn crc32_table() -> &'static [u32; 256] {
+    static TABLE: OnceLock<[u32; 256]> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = [0u32; 256];
+        for i in 0..256u32 {
+            let mut crc = i;
+            for _ in 0..8 {
+                if crc & 1 != 0 {
+                    crc = (crc >> 1) ^ 0xEDB88320;
+                } else {
+                    crc >>= 1;
+                }
             }
+            table[i as usize] = crc;
         }
-        table[i as usize] = crc;
-    }
-    let mut crc = 0xFFFFFFFFu32;
+        table
+    })
+}
+
+fn crc32_update(crc: u32, data: &[u8]) -> u32 {
+    let table = crc32_table();
+    let mut crc = crc;
     for &byte in data {
         crc = table[((crc ^ byte as u32) & 0xFF) as usize] ^ (crc >> 8);
     }
-    crc ^ 0xFFFFFFFF
+    crc
 }
 
 fn dos_datetime() -> (u16, u16) {
@@ -2461,35 +3240,68 @@ fn dos_datetime() -> (u16, u16) {
 }
 
 fn write_zip(archive: &Path, files: &[(String, PathBuf)]) -> std::io::Result<()> {
+    let result = write_zip_inner(archive, files);
+    if result.is_err() {
+        let _ = fs::remove_file(archive);
+    }
+    result
+}
+
+fn write_zip_inner(archive: &Path, files: &[(String, PathBuf)]) -> std::io::Result<()> {
     let parent = archive.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
     let mut out = fs::File::create(archive)?;
     let (time, date) = dos_datetime();
     let mut central: Vec<u8> = Vec::new();
-    let mut offset: u32 = 0;
+    let mut offset: u64 = 0;
     let mut count: u16 = 0;
+    let mut buffer = vec![0u8; 64 * 1024];
     for (name, path) in files {
-        let mut data = Vec::new();
-        fs::File::open(path)?.read_to_end(&mut data)?;
-        let crc = crc32(&data);
-        let size = data.len() as u32;
+        let mut input = fs::File::open(path)?;
         let name_bytes = name.as_bytes();
+        let name_len = u16::try_from(name_bytes.len())
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "文件名过长"))?;
+        let local_offset = u32::try_from(offset)
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "ZIP 超过 4 GiB"))?;
         let flags = 0x0800u16; // UTF-8 names
-        let mut local = Vec::new();
+        let mut local = Vec::with_capacity(30 + name_bytes.len());
         local.extend_from_slice(&0x04034b50u32.to_le_bytes());
         local.extend_from_slice(&20u16.to_le_bytes());
         local.extend_from_slice(&flags.to_le_bytes());
         local.extend_from_slice(&0u16.to_le_bytes()); // stored
         local.extend_from_slice(&time.to_le_bytes());
         local.extend_from_slice(&date.to_le_bytes());
-        local.extend_from_slice(&crc.to_le_bytes());
-        local.extend_from_slice(&size.to_le_bytes());
-        local.extend_from_slice(&size.to_le_bytes());
-        local.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        local.extend_from_slice(&0u32.to_le_bytes()); // crc patched below
+        local.extend_from_slice(&0u32.to_le_bytes());
+        local.extend_from_slice(&0u32.to_le_bytes());
+        local.extend_from_slice(&name_len.to_le_bytes());
         local.extend_from_slice(&0u16.to_le_bytes());
         local.extend_from_slice(name_bytes);
         out.write_all(&local)?;
-        out.write_all(&data)?;
+        let mut crc = 0xFFFFFFFFu32;
+        let mut size: u64 = 0;
+        loop {
+            let read = input.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            crc = crc32_update(crc, &buffer[..read]);
+            size += read as u64;
+            if size > u32::MAX as u64 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "文件过大，无法写入 ZIP",
+                ));
+            }
+            out.write_all(&buffer[..read])?;
+        }
+        let crc = crc ^ 0xFFFFFFFF;
+        let size32 = size as u32;
+        out.seek(SeekFrom::Start(local_offset as u64 + 14))?;
+        out.write_all(&crc.to_le_bytes())?;
+        out.write_all(&size32.to_le_bytes())?;
+        out.write_all(&size32.to_le_bytes())?;
+        out.seek(SeekFrom::End(0))?;
         central.extend_from_slice(&0x02014b50u32.to_le_bytes());
         central.extend_from_slice(&20u16.to_le_bytes());
         central.extend_from_slice(&20u16.to_le_bytes());
@@ -2498,22 +3310,21 @@ fn write_zip(archive: &Path, files: &[(String, PathBuf)]) -> std::io::Result<()>
         central.extend_from_slice(&time.to_le_bytes());
         central.extend_from_slice(&date.to_le_bytes());
         central.extend_from_slice(&crc.to_le_bytes());
-        central.extend_from_slice(&size.to_le_bytes());
-        central.extend_from_slice(&size.to_le_bytes());
-        central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        central.extend_from_slice(&size32.to_le_bytes());
+        central.extend_from_slice(&size32.to_le_bytes());
+        central.extend_from_slice(&name_len.to_le_bytes());
         central.extend_from_slice(&0u16.to_le_bytes()); // extra
         central.extend_from_slice(&0u16.to_le_bytes()); // comment
         central.extend_from_slice(&0u16.to_le_bytes()); // disk
         central.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
         central.extend_from_slice(&0u32.to_le_bytes()); // external attrs
-        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(&local_offset.to_le_bytes());
         central.extend_from_slice(name_bytes);
-        offset = offset
-            .saturating_add(local.len() as u32)
-            .saturating_add(size);
+        offset = local_offset as u64 + 30 + name_bytes.len() as u64 + size;
         count = count.saturating_add(1);
     }
-    let central_offset = offset;
+    let central_offset = u32::try_from(offset)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "ZIP 超过 4 GiB"))?;
     out.write_all(&central)?;
     let mut eocd = Vec::new();
     eocd.extend_from_slice(&0x06054b50u32.to_le_bytes());
@@ -3158,5 +3969,622 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert_eq!(resumed.lock().status, "done");
+    }
+
+    fn make_parallel_manager(
+        dir: &Path,
+        entries: &[(&'static str, HandlerFn)],
+    ) -> JobManager {
+        fs::write(
+            dir.join("config.ini"),
+            "[config]\nfeature_parallelism = 4\n",
+        )
+        .unwrap();
+        let config = Arc::new(Config::new(Some(dir.join("config.ini"))));
+        let toolbox = ToolBox::new(config.clone());
+        let mut registry = HandlerRegistry::new();
+        for (name, handler) in entries {
+            registry.register(name, *handler);
+        }
+        JobManager::with_handlers(config, toolbox, Arc::new(registry))
+            .with_cache_dir(dir.join("cache"))
+    }
+
+    static PAR_ACTIVE: AtomicUsize = AtomicUsize::new(0);
+    static PAR_MAX_ACTIVE: AtomicUsize = AtomicUsize::new(0);
+
+    fn par_probe(ctx: &mut FeatureContext, tag: &str) {
+        let active = PAR_ACTIVE.fetch_add(1, Ordering::SeqCst) + 1;
+        PAR_MAX_ACTIVE.fetch_max(active, Ordering::SeqCst);
+        thread::sleep(std::time::Duration::from_millis(120));
+        PAR_ACTIVE.fetch_sub(1, Ordering::SeqCst);
+        ctx.info(&format!("log {tag}"));
+        let shared = ctx.output_dir.join("shared.txt");
+        let _ = ctx.write_output_text("shared.txt", &format!("{tag}\n"));
+        let mut extra = BTreeMap::new();
+        extra.insert("path".to_string(), shared.display().to_string());
+        ctx.add_finding(
+            "other",
+            &format!("summary {tag}"),
+            "1",
+            &format!("detail {}", ctx.output_dir.display()),
+            "info",
+            Some(extra),
+        );
+    }
+
+    fn par_a(ctx: &mut FeatureContext) {
+        par_probe(ctx, "a");
+    }
+
+    fn par_b(ctx: &mut FeatureContext) {
+        par_probe(ctx, "b");
+    }
+
+    fn par_c(ctx: &mut FeatureContext) {
+        par_probe(ctx, "c");
+    }
+
+    #[test]
+    fn independent_features_run_in_parallel_with_ordered_merge() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_parallel_manager(
+            dir.path(),
+            &[
+                ("demo.par_a", par_a as HandlerFn),
+                ("demo.par_b", par_b as HandlerFn),
+                ("demo.par_c", par_c as HandlerFn),
+            ],
+        );
+        PAR_ACTIVE.store(0, Ordering::SeqCst);
+        PAR_MAX_ACTIVE.store(0, Ordering::SeqCst);
+        let capture = dir.path().join("cap.log");
+        fs::write(&capture, "hello\n").unwrap();
+        let job = manager
+            .create(
+                &capture.to_string_lossy(),
+                &[
+                    "demo.par_a".into(),
+                    "demo.par_b".into(),
+                    "demo.par_c".into(),
+                ],
+                Map::new(),
+                1,
+            )
+            .unwrap();
+        manager.run_job(job.clone());
+        let guard = job.lock();
+        assert_eq!(guard.status, "done");
+        assert_eq!(guard.succeeded, 3);
+        assert_eq!(guard.failed, 0);
+        assert_eq!(
+            guard.completed,
+            vec!["demo.par_a", "demo.par_b", "demo.par_c"]
+        );
+        let summaries: Vec<&str> = guard
+            .findings
+            .iter()
+            .map(|item| item.summary.as_str())
+            .collect();
+        assert_eq!(summaries, vec!["summary a", "summary b", "summary c"]);
+        let output_text = guard.output_dir.to_string_lossy().to_string();
+        let expected_shared = guard.output_dir.join("shared.txt").display().to_string();
+        assert!(!output_text.contains(".staging"));
+        for item in &guard.findings {
+            assert!(item.detail.contains(&output_text));
+            assert!(!item.detail.contains(".staging"));
+            let path = item.extra.as_ref().unwrap().get("path").unwrap();
+            assert_eq!(path, &expected_shared);
+        }
+        assert_eq!(
+            fs::read_to_string(guard.output_dir.join("shared.txt")).unwrap(),
+            "c\n"
+        );
+        let report = fs::read_to_string(guard.output_dir.join("report.txt")).unwrap();
+        assert!(report.contains(&format!("结果已保存: {expected_shared}")));
+        assert!(!report.contains(".staging"));
+        let order = [
+            "===== [1/3] demo.par_a =====",
+            "log a",
+            "demo.par_a 完成",
+            "===== [2/3] demo.par_b =====",
+            "log b",
+            "demo.par_b 完成",
+            "===== [3/3] demo.par_c =====",
+            "log c",
+            "demo.par_c 完成",
+        ];
+        let mut last = 0usize;
+        for needle in order {
+            let pos = report[last..]
+                .find(needle)
+                .unwrap_or_else(|| panic!("missing {needle} in report"));
+            last += pos + needle.len();
+        }
+        assert!(PAR_MAX_ACTIVE.load(Ordering::SeqCst) >= 2);
+        drop(guard);
+        let jobs_dir = dir.path().join("cache").join("jobs");
+        for entry in fs::read_dir(&jobs_dir).unwrap().flatten() {
+            assert!(!entry.file_name().to_string_lossy().starts_with('.'));
+        }
+    }
+
+    static BARRIER_SEEN: OnceLock<Mutex<Vec<(Vec<String>, Vec<String>)>>> = OnceLock::new();
+
+    fn bar_emit(ctx: &mut FeatureContext, tag: &str) {
+        thread::sleep(std::time::Duration::from_millis(40));
+        ctx.info(&format!("log {tag}"));
+        ctx.add_finding("other", &format!("{tag} finding"), "1", "", "info", None);
+    }
+
+    fn bar_p1(ctx: &mut FeatureContext) {
+        bar_emit(ctx, "p1");
+    }
+
+    fn bar_p2(ctx: &mut FeatureContext) {
+        bar_emit(ctx, "p2");
+    }
+
+    fn bar_p3(ctx: &mut FeatureContext) {
+        bar_emit(ctx, "p3");
+    }
+
+    fn bar_p4(ctx: &mut FeatureContext) {
+        bar_emit(ctx, "p4");
+    }
+
+    fn bar_correlate(ctx: &mut FeatureContext) {
+        let summaries: Vec<String> = ctx
+            .findings
+            .iter()
+            .map(|item| item.summary.clone())
+            .collect();
+        let existing: Vec<String> = ctx
+            .existing_findings
+            .iter()
+            .map(|item| item.summary.clone())
+            .collect();
+        BARRIER_SEEN
+            .get_or_init(|| Mutex::new(Vec::new()))
+            .lock()
+            .push((summaries, existing));
+        ctx.info("correlate log");
+        ctx.add_finding(
+            "other",
+            &format!("correlate prior {}", ctx.findings.len()),
+            "1",
+            "",
+            "info",
+            None,
+        );
+    }
+
+    #[test]
+    fn barrier_handler_waits_for_prior_findings() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_parallel_manager(
+            dir.path(),
+            &[
+                ("demo.p1", bar_p1 as HandlerFn),
+                ("demo.p2", bar_p2 as HandlerFn),
+                ("forensics.correlate", bar_correlate as HandlerFn),
+                ("demo.p3", bar_p3 as HandlerFn),
+                ("demo.p4", bar_p4 as HandlerFn),
+            ],
+        );
+        if let Some(seen) = BARRIER_SEEN.get() {
+            seen.lock().clear();
+        }
+        let capture = dir.path().join("cap.log");
+        fs::write(&capture, "hello\n").unwrap();
+        let job = manager
+            .create(
+                &capture.to_string_lossy(),
+                &[
+                    "demo.p1".into(),
+                    "demo.p2".into(),
+                    "forensics.correlate".into(),
+                    "demo.p3".into(),
+                    "demo.p4".into(),
+                ],
+                Map::new(),
+                1,
+            )
+            .unwrap();
+        manager.run_job(job.clone());
+        let guard = job.lock();
+        assert_eq!(guard.status, "done");
+        let summaries: Vec<&str> = guard
+            .findings
+            .iter()
+            .map(|item| item.summary.as_str())
+            .collect();
+        assert_eq!(
+            summaries,
+            vec![
+                "p1 finding",
+                "p2 finding",
+                "correlate prior 2",
+                "p3 finding",
+                "p4 finding",
+            ]
+        );
+        let seen = BARRIER_SEEN
+            .get_or_init(|| Mutex::new(Vec::new()))
+            .lock()
+            .clone();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            seen[0].0,
+            vec!["p1 finding".to_string(), "p2 finding".to_string()]
+        );
+        assert_eq!(seen[0].0, seen[0].1);
+        let report = fs::read_to_string(guard.output_dir.join("report.txt")).unwrap();
+        let correlate_pos = report
+            .find("===== [3/5] forensics.correlate =====")
+            .unwrap();
+        assert!(report[..correlate_pos].contains("===== [1/5] demo.p1 ====="));
+        assert!(report[..correlate_pos].contains("===== [2/5] demo.p2 ====="));
+        assert!(report[..correlate_pos].contains("demo.p2 完成"));
+        assert!(report[correlate_pos..].contains("===== [4/5] demo.p3 ====="));
+        assert!(report[correlate_pos..].contains("===== [5/5] demo.p4 ====="));
+        for checkbox in ["demo.p1", "demo.p2", "forensics.correlate", "demo.p3", "demo.p4"] {
+            assert_eq!(
+                guard.feature_status.get(checkbox).map(String::as_str),
+                Some("done"),
+                "{checkbox}"
+            );
+        }
+    }
+
+    fn cap_emit(ctx: &mut FeatureContext, tag: &str) {
+        for index in 0..3000 {
+            ctx.add_finding(
+                "other",
+                &format!("{tag}-{index}"),
+                "1",
+                "",
+                "info",
+                None,
+            );
+        }
+    }
+
+    fn cap_a(ctx: &mut FeatureContext) {
+        cap_emit(ctx, "a");
+    }
+
+    fn cap_b(ctx: &mut FeatureContext) {
+        cap_emit(ctx, "b");
+    }
+
+    #[test]
+    fn parallel_findings_respect_global_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_parallel_manager(
+            dir.path(),
+            &[
+                ("demo.cap_a", cap_a as HandlerFn),
+                ("demo.cap_b", cap_b as HandlerFn),
+            ],
+        );
+        let capture = dir.path().join("cap.log");
+        fs::write(&capture, "hello\n").unwrap();
+        let job = manager
+            .create(
+                &capture.to_string_lossy(),
+                &["demo.cap_a".into(), "demo.cap_b".into()],
+                Map::new(),
+                1,
+            )
+            .unwrap();
+        manager.run_job(job.clone());
+        let guard = job.lock();
+        assert_eq!(guard.status, "done");
+        assert_eq!(guard.findings.len(), findings::MAX_FINDINGS);
+        assert_eq!(guard.findings[0].summary, "a-0");
+        assert_eq!(guard.findings[2999].summary, "a-2999");
+        assert_eq!(guard.findings[3000].summary, "b-0");
+        assert_eq!(
+            guard.findings[findings::MAX_FINDINGS - 1].summary,
+            "b-1999"
+        );
+        let report = fs::read_to_string(guard.output_dir.join("report.txt")).unwrap();
+        assert_eq!(
+            report
+                .matches("结构化结果达到上限 5000 条，后续发现不再记录")
+                .count(),
+            1
+        );
+    }
+
+    static PAUSE_STARTED: AtomicUsize = AtomicUsize::new(0);
+
+    fn pause_emit(ctx: &mut FeatureContext, tag: &str) {
+        PAUSE_STARTED.fetch_add(1, Ordering::SeqCst);
+        thread::sleep(std::time::Duration::from_millis(80));
+        ctx.info(&format!("log {tag}"));
+        ctx.add_finding("other", &format!("{tag} finding"), "1", "", "info", None);
+    }
+
+    fn pause_q1(ctx: &mut FeatureContext) {
+        pause_emit(ctx, "q1");
+    }
+
+    fn pause_q2(ctx: &mut FeatureContext) {
+        pause_emit(ctx, "q2");
+    }
+
+    fn pause_q3(ctx: &mut FeatureContext) {
+        ctx.info("log q3");
+        ctx.add_finding("other", "q3 finding", "1", "", "info", None);
+    }
+
+    fn pause_q4(ctx: &mut FeatureContext) {
+        ctx.info("log q4");
+        ctx.add_finding("other", "q4 finding", "1", "", "info", None);
+    }
+
+    fn pause_correlate(ctx: &mut FeatureContext) {
+        ctx.info("correlate log");
+        ctx.add_finding(
+            "other",
+            &format!("correlate prior {}", ctx.findings.len()),
+            "1",
+            "",
+            "info",
+            None,
+        );
+    }
+
+    #[test]
+    fn pause_during_parallel_batch_resumes_from_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_parallel_manager(
+            dir.path(),
+            &[
+                ("demo.q1", pause_q1 as HandlerFn),
+                ("demo.q2", pause_q2 as HandlerFn),
+                ("forensics.correlate", pause_correlate as HandlerFn),
+                ("demo.q3", pause_q3 as HandlerFn),
+            ],
+        );
+        PAUSE_STARTED.store(0, Ordering::SeqCst);
+        let capture = dir.path().join("cap.log");
+        fs::write(&capture, "hello\n").unwrap();
+        let job = manager
+            .create(
+                &capture.to_string_lossy(),
+                &[
+                    "demo.q1".into(),
+                    "demo.q2".into(),
+                    "forensics.correlate".into(),
+                    "demo.q3".into(),
+                ],
+                Map::new(),
+                1,
+            )
+            .unwrap();
+        let id = job.lock().id.clone();
+        manager.start(job.clone());
+        for _ in 0..400 {
+            if PAUSE_STARTED.load(Ordering::SeqCst) >= 1 {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(PAUSE_STARTED.load(Ordering::SeqCst) >= 1);
+        assert!(manager.pause(&id));
+        for _ in 0..400 {
+            if job.lock().status == "paused" {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        {
+            let guard = job.lock();
+            assert_eq!(guard.status, "paused");
+            assert_eq!(guard.completed, vec!["demo.q1", "demo.q2"]);
+            assert_eq!(
+                guard
+                    .feature_status
+                    .get("forensics.correlate")
+                    .map(String::as_str),
+                Some("pending")
+            );
+        }
+        let resumed = manager.resume(&id).expect("paused job resumes");
+        for _ in 0..600 {
+            if resumed.lock().status == "done" {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let guard = resumed.lock();
+        assert_eq!(guard.status, "done");
+        assert_eq!(
+            guard.completed,
+            vec![
+                "demo.q1",
+                "demo.q2",
+                "forensics.correlate",
+                "demo.q3"
+            ]
+        );
+        let summaries: Vec<&str> = guard
+            .findings
+            .iter()
+            .map(|item| item.summary.as_str())
+            .collect();
+        assert_eq!(
+            summaries,
+            vec!["q1 finding", "q2 finding", "correlate prior 2", "q3 finding"]
+        );
+        let report = fs::read_to_string(guard.output_dir.join("report.txt")).unwrap();
+        assert!(report.contains("已在功能边界暂停（2/4）"));
+        assert!(report.contains("继续任务：已完成 2/4 个功能"));
+    }
+
+    #[test]
+    fn pause_stops_claiming_parallel_batch_features() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("config.ini"),
+            "[config]\nfeature_parallelism = 2\n",
+        )
+        .unwrap();
+        let config = Arc::new(Config::new(Some(dir.path().join("config.ini"))));
+        let toolbox = ToolBox::new(config.clone());
+        let mut registry = HandlerRegistry::new();
+        registry.register("demo.q1", pause_q1 as HandlerFn);
+        registry.register("demo.q2", pause_q2 as HandlerFn);
+        registry.register("demo.q3", pause_q3 as HandlerFn);
+        registry.register("demo.q4", pause_q4 as HandlerFn);
+        let manager = JobManager::with_handlers(config, toolbox, Arc::new(registry))
+            .with_cache_dir(dir.path().join("cache"));
+        PAUSE_STARTED.store(0, Ordering::SeqCst);
+        let capture = dir.path().join("cap.log");
+        fs::write(&capture, "hello\n").unwrap();
+        let job = manager
+            .create(
+                &capture.to_string_lossy(),
+                &[
+                    "demo.q1".into(),
+                    "demo.q2".into(),
+                    "demo.q3".into(),
+                    "demo.q4".into(),
+                ],
+                Map::new(),
+                1,
+            )
+            .unwrap();
+        let id = job.lock().id.clone();
+        manager.start(job.clone());
+        for _ in 0..400 {
+            if PAUSE_STARTED.load(Ordering::SeqCst) >= 1 {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(manager.pause(&id));
+        for _ in 0..400 {
+            if job.lock().status == "paused" {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        {
+            let guard = job.lock();
+            assert_eq!(guard.status, "paused");
+            assert_eq!(guard.completed, vec!["demo.q1", "demo.q2"]);
+            assert_eq!(
+                guard.feature_status.get("demo.q3").map(String::as_str),
+                Some("pending")
+            );
+            assert_eq!(
+                guard.feature_status.get("demo.q4").map(String::as_str),
+                Some("pending")
+            );
+        }
+        let report = fs::read_to_string(job.lock().output_dir.join("report.txt")).unwrap();
+        assert!(report.contains("已在功能边界暂停（2/4）"), "{report}");
+        let resumed = manager.resume(&id).expect("paused job resumes");
+        for _ in 0..600 {
+            if resumed.lock().status == "done" {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let guard = resumed.lock();
+        assert_eq!(guard.status, "done");
+        assert_eq!(
+            guard.completed,
+            vec!["demo.q1", "demo.q2", "demo.q3", "demo.q4"]
+        );
+        let summaries: Vec<&str> = guard.findings.iter().map(|item| item.summary.as_str()).collect();
+        assert_eq!(
+            summaries,
+            vec!["q1 finding", "q2 finding", "q3 finding", "q4 finding"]
+        );
+    }
+
+    fn cancel_first(ctx: &mut FeatureContext) {
+        ctx.cancel.set();
+        ctx.info("cancel first log");
+        ctx.add_finding("other", "discarded first", "1", "", "info", None);
+    }
+
+    fn cancel_peer(ctx: &mut FeatureContext) {
+        thread::sleep(std::time::Duration::from_millis(40));
+        ctx.info("cancel peer log");
+        ctx.add_finding("other", "discarded peer", "1", "", "info", None);
+    }
+
+    fn cancel_after(ctx: &mut FeatureContext) {
+        ctx.info("cancel after log");
+        ctx.add_finding("other", "discarded after", "1", "", "info", None);
+    }
+
+    #[test]
+    fn parallel_cancellation_discards_later_features() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_parallel_manager(
+            dir.path(),
+            &[
+                ("demo.cancel_first", cancel_first as HandlerFn),
+                ("demo.cancel_peer", cancel_peer as HandlerFn),
+                ("demo.after", cancel_after as HandlerFn),
+            ],
+        );
+        let capture = dir.path().join("cap.log");
+        fs::write(&capture, "hello\n").unwrap();
+        let job = manager
+            .create(
+                &capture.to_string_lossy(),
+                &[
+                    "demo.cancel_first".into(),
+                    "demo.cancel_peer".into(),
+                    "demo.after".into(),
+                ],
+                Map::new(),
+                1,
+            )
+            .unwrap();
+        manager.run_job(job.clone());
+        let guard = job.lock();
+        assert_eq!(guard.status, "cancelled");
+        assert_eq!(guard.succeeded, 0);
+        assert_eq!(guard.failed, 0);
+        let summaries: Vec<&str> = guard
+            .findings
+            .iter()
+            .map(|item| item.summary.as_str())
+            .collect();
+        assert_eq!(summaries, vec!["discarded first"]);
+        assert!(guard.completed.is_empty());
+        assert_eq!(
+            guard.feature_status.get("demo.cancel_first").map(String::as_str),
+            Some("cancelled")
+        );
+        assert_eq!(
+            guard.feature_status.get("demo.cancel_peer").map(String::as_str),
+            Some("pending")
+        );
+        assert_eq!(
+            guard.feature_status.get("demo.after").map(String::as_str),
+            Some("pending")
+        );
+        let report = fs::read_to_string(guard.output_dir.join("report.txt")).unwrap();
+        assert!(report.contains("===== [1/3] demo.cancel_first ====="));
+        assert!(report.contains("cancel first log"));
+        assert!(report.contains("demo.cancel_first 已取消"));
+        assert!(!report.contains("===== [2/3]"));
+        assert!(!report.contains("cancel peer log"));
+        assert!(!report.contains("cancel after log"));
+        drop(guard);
+        let jobs_dir = dir.path().join("cache").join("jobs");
+        for entry in fs::read_dir(&jobs_dir).unwrap().flatten() {
+            assert!(!entry.file_name().to_string_lossy().starts_with('.'));
+        }
     }
 }

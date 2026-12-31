@@ -79,8 +79,8 @@ impl StreamData {
 }
 
 #[derive(Debug, Clone)]
-struct Segment {
-    frame: String,
+struct Segment<'a> {
+    frame: &'a str,
     seq: Option<i64>,
     order: usize,
     data: Vec<u8>,
@@ -94,7 +94,7 @@ fn parse_seq(value: &str) -> Option<i64> {
     text.parse::<i64>().ok().map(|n| n.rem_euclid(SEQ_MOD))
 }
 
-fn assemble(segments: &[Segment], limit: usize) -> (Vec<u8>, Vec<(usize, usize, String)>, usize, usize, bool) {
+fn assemble(segments: &[Segment<'_>], limit: usize) -> (Vec<u8>, Vec<(usize, usize, String)>, usize, usize, bool) {
     if segments.is_empty() {
         return (Vec::new(), Vec::new(), 0, 0, false);
     }
@@ -113,7 +113,7 @@ fn assemble(segments: &[Segment], limit: usize) -> (Vec<u8>, Vec<(usize, usize, 
             let payload = &segment.data[..segment.data.len().min(room)];
             let start = buffer.len();
             buffer.extend_from_slice(payload);
-            spans.push((start, buffer.len(), segment.frame.clone()));
+            spans.push((start, buffer.len(), segment.frame.to_string()));
         }
         return (buffer, spans, 0, 0, truncated);
     }
@@ -159,7 +159,7 @@ fn assemble(segments: &[Segment], limit: usize) -> (Vec<u8>, Vec<(usize, usize, 
         }
         let start = buffer.len();
         buffer.extend_from_slice(payload);
-        spans.push((start, buffer.len(), segment.frame.clone()));
+        spans.push((start, buffer.len(), segment.frame.to_string()));
         expected = offset + seg_len;
         if truncated {
             break;
@@ -181,36 +181,48 @@ pub fn reassemble_rows_limited(
     max_stream_bytes: usize,
     max_total_bytes: usize,
 ) -> Vec<StreamData> {
-    let mut groups: Vec<((String, String, String, String, String), Vec<Segment>)> = Vec::new();
-    let mut index_by_key: HashMap<(String, String, String, String, String), usize> = HashMap::new();
+    let mut groups: Vec<((String, String, String, String, String), Vec<Segment<'_>>)> =
+        Vec::new();
+    let mut index_by_key: HashMap<(&str, &str, &str, &str, &str), usize> = HashMap::new();
     let mut order = 0usize;
     for row in rows {
-        let get = |i: usize| row.get(i).cloned().unwrap_or_default();
-        let frame = get(0);
-        let stream = get(1);
-        let src = get(2);
-        let sport = get(3);
-        let dst = get(4);
-        let dport = get(5);
-        let seq = get(6);
-        let raw = get(7);
-        let data = hex_to_bytes(&raw);
-        if stream.is_empty() || data.is_empty() {
+        let field = |index: usize| row.get(index).map(String::as_str).unwrap_or("");
+        let stream = field(1);
+        if stream.is_empty() {
             continue;
         }
+        let data = hex_to_bytes(field(7));
+        if data.is_empty() {
+            continue;
+        }
+        let frame = field(0);
+        let src = field(2);
+        let sport = field(3);
+        let dst = field(4);
+        let dport = field(5);
+        let seq = field(6);
         let key = (stream, src, sport, dst, dport);
         let idx = match index_by_key.get(&key) {
             Some(idx) => *idx,
             None => {
                 let idx = groups.len();
-                index_by_key.insert(key.clone(), idx);
-                groups.push((key, Vec::new()));
+                index_by_key.insert(key, idx);
+                groups.push((
+                    (
+                        stream.to_string(),
+                        src.to_string(),
+                        sport.to_string(),
+                        dst.to_string(),
+                        dport.to_string(),
+                    ),
+                    Vec::new(),
+                ));
                 idx
             }
         };
         groups[idx].1.push(Segment {
             frame,
-            seq: parse_seq(&seq),
+            seq: parse_seq(seq),
             order,
             data,
         });

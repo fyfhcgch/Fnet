@@ -6,8 +6,9 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use serde_json::{Map, Value};
 
 use crate::paths::{default_config, ensure_dirs, user_config};
@@ -34,6 +35,7 @@ const DEFAULT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("font_size", "12"),
             ("theme", "dark"),
             ("thread_count", "50"),
+            ("feature_parallelism", "0"),
             ("tshark", ""),
             ("wireshark", ""),
             ("host", "127.0.0.1"),
@@ -46,6 +48,7 @@ const DEFAULT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("tshark_mem_cache", "1"),
             ("tshark_mem_cache_max_mb", "32"),
             ("tshark_protocol_prefilter", "1"),
+            ("tshark_max_concurrency", "0"),
             ("tshark_cache_max_mb", "512"),
             ("tshark_cache_ttl_days", "14"),
             ("tshark_retry", "1"),
@@ -96,9 +99,37 @@ const DEFAULT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
 #[derive(Debug, Clone)]
 pub struct Config {
     pub path: PathBuf,
-    sections: Vec<(String, Vec<(String, String)>)>,
+    /// Shared section store: clones (and every `Arc<Config>` held by the
+    /// ToolBox / JobManager / handlers) observe live updates from
+    /// ``POST /api/config`` and ``reload_config`` without restarting.
+    sections: Arc<RwLock<Vec<(String, Vec<(String, String)>)>>>,
     pub load_error: String,
     pub save_error: String,
+}
+
+fn sections_index(sections: &[(String, Vec<(String, String)>)], section: &str) -> Option<usize> {
+    sections.iter().position(|(name, _)| name == section)
+}
+
+fn sections_set(
+    sections: &mut Vec<(String, Vec<(String, String)>)>,
+    section: &str,
+    key: &str,
+    value: &str,
+) {
+    let index = match sections_index(sections, section) {
+        Some(index) => index,
+        None => {
+            sections.push((section.to_string(), Vec::new()));
+            sections.len() - 1
+        }
+    };
+    let entries = &mut sections[index].1;
+    if let Some((_, existing)) = entries.iter_mut().find(|(name, _)| name == key) {
+        *existing = value.to_string();
+    } else {
+        entries.push((key.to_string(), value.to_string()));
+    }
 }
 
 impl Default for Config {
@@ -112,16 +143,19 @@ impl Config {
         let path = path.map(|p| expand_config_path(&p)).unwrap_or_else(user_config);
         let mut config = Config {
             path,
-            sections: Vec::new(),
+            sections: Arc::new(RwLock::new(Vec::new())),
             load_error: String::new(),
             save_error: String::new(),
         };
-        for (section, values) in DEFAULT_SECTIONS {
-            let entries = values
-                .iter()
-                .map(|(key, value)| (key.to_string(), value.to_string()))
-                .collect();
-            config.sections.push((section.to_string(), entries));
+        {
+            let mut sections = config.sections.write();
+            for (section, values) in DEFAULT_SECTIONS {
+                let entries = values
+                    .iter()
+                    .map(|(key, value)| (key.to_string(), value.to_string()))
+                    .collect();
+                sections.push((section.to_string(), entries));
+            }
         }
         config.load();
         config
@@ -165,6 +199,7 @@ impl Config {
     }
 
     fn parse_ini(&mut self, text: &str) -> Result<(), String> {
+        let mut sections = self.sections.read().clone();
         let mut current: Option<String> = None;
         let mut last_key: Option<String> = None;
         for (lineno, raw) in text.lines().enumerate() {
@@ -172,8 +207,8 @@ impl Config {
                 let continuation = raw.trim();
                 if !continuation.is_empty() && !continuation.starts_with('#') {
                     if let (Some(section), Some(key)) = (current.as_ref(), last_key.as_ref()) {
-                        if let Some(index) = self.section_index(section) {
-                            if let Some((_, value)) = self.sections[index]
+                        if let Some(index) = sections_index(&sections, section) {
+                            if let Some((_, value)) = sections[index]
                                 .1
                                 .iter_mut()
                                 .find(|(name, _)| name == key)
@@ -201,8 +236,8 @@ impl Config {
                 if name.is_empty() {
                     return Err(format!("第 {} 行节名为空", lineno + 1));
                 }
-                if self.section_index(&name).is_none() {
-                    self.sections.push((name.clone(), Vec::new()));
+                if sections_index(&sections, &name).is_none() {
+                    sections.push((name.clone(), Vec::new()));
                 }
                 current = Some(name);
                 last_key = None;
@@ -222,14 +257,11 @@ impl Config {
                 return Err(format!("第 {} 行键名为空", lineno + 1));
             }
             let value = value.trim().to_string();
-            self.set(key, &value, &section);
+            sections_set(&mut sections, &section, key, &value);
             last_key = Some(key.to_string());
         }
+        *self.sections.write() = sections;
         Ok(())
-    }
-
-    fn section_index(&self, section: &str) -> Option<usize> {
-        self.sections.iter().position(|(name, _)| name == section)
     }
 
     /// Atomically write the config back (temp file in the same directory).
@@ -238,18 +270,21 @@ impl Config {
         let _ = ensure_dirs();
         let _guard = SAVE_LOCK.lock();
         let mut body = String::new();
-        for (index, (section, entries)) in self.sections.iter().enumerate() {
-            if index > 0 {
-                body.push('\n');
-            }
-            body.push('[');
-            body.push_str(section);
-            body.push_str("]\n");
-            for (key, value) in entries {
-                body.push_str(key);
-                body.push_str(" = ");
-                body.push_str(&value.replace('\n', "\n\t"));
-                body.push('\n');
+        {
+            let sections = self.sections.read();
+            for (index, (section, entries)) in sections.iter().enumerate() {
+                if index > 0 {
+                    body.push('\n');
+                }
+                body.push('[');
+                body.push_str(section);
+                body.push_str("]\n");
+                for (key, value) in entries {
+                    body.push_str(key);
+                    body.push_str(" = ");
+                    body.push_str(&value.replace('\n', "\n\t"));
+                    body.push('\n');
+                }
             }
         }
         let result = (|| -> std::io::Result<()> {
@@ -283,8 +318,9 @@ impl Config {
     }
 
     pub fn get(&self, key: &str, section: &str, fallback: &str) -> String {
-        if let Some(index) = self.section_index(section) {
-            if let Some((_, value)) = self.sections[index]
+        let sections = self.sections.read();
+        if let Some(index) = sections_index(&sections, section) {
+            if let Some((_, value)) = sections[index]
                 .1
                 .iter()
                 .find(|(name, _)| name == key)
@@ -316,19 +352,7 @@ impl Config {
     }
 
     pub fn set(&mut self, key: &str, value: &str, section: &str) {
-        let index = match self.section_index(section) {
-            Some(index) => index,
-            None => {
-                self.sections.push((section.to_string(), Vec::new()));
-                self.sections.len() - 1
-            }
-        };
-        let entries = &mut self.sections[index].1;
-        if let Some((_, existing)) = entries.iter_mut().find(|(name, _)| name == key) {
-            *existing = value.to_string();
-        } else {
-            entries.push((key.to_string(), value.to_string()));
-        }
+        sections_set(&mut self.sections.write(), section, key, value);
     }
 
     pub fn set_many(&mut self, values: &[(&str, &str)], section: &str) {
@@ -348,8 +372,9 @@ impl Config {
 
     pub fn as_dict(&self, section: &str) -> Map<String, Value> {
         let mut out = Map::new();
-        if let Some(index) = self.section_index(section) {
-            for (key, value) in &self.sections[index].1 {
+        let sections = self.sections.read();
+        if let Some(index) = sections_index(&sections, section) {
+            for (key, value) in &sections[index].1 {
                 out.insert(key.clone(), Value::String(value.clone()));
             }
         }
@@ -357,8 +382,9 @@ impl Config {
     }
 
     pub fn as_string_map(&self, section: &str) -> Vec<(String, String)> {
-        self.section_index(section)
-            .map(|index| self.sections[index].1.clone())
+        let sections = self.sections.read();
+        sections_index(&sections, section)
+            .map(|index| sections[index].1.clone())
             .unwrap_or_default()
     }
 
@@ -417,20 +443,23 @@ mod tests {
     fn temp_config() -> (tempfile::TempDir, Config) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.ini");
-        let mut config = Config {
+        let config = Config {
             path,
-            sections: Vec::new(),
+            sections: Arc::new(RwLock::new(Vec::new())),
             load_error: String::new(),
             save_error: String::new(),
         };
-        for (section, values) in DEFAULT_SECTIONS {
-            config.sections.push((
-                section.to_string(),
-                values
-                    .iter()
-                    .map(|(k, v)| (k.to_string(), v.to_string()))
-                    .collect(),
-            ));
+        {
+            let mut sections = config.sections.write();
+            for (section, values) in DEFAULT_SECTIONS {
+                sections.push((
+                    section.to_string(),
+                    values
+                        .iter()
+                        .map(|(k, v)| (k.to_string(), v.to_string()))
+                        .collect(),
+                ));
+            }
         }
         (dir, config)
     }
@@ -451,6 +480,13 @@ mod tests {
         assert_eq!(rules.len(), 95);
         assert_eq!(rules[0], r"(flag\{.+?\}|ctfshow\{.+?\}|hgame\{.+?\}|begin\{.+?\}|ctf\{.+?\})");
         assert_eq!(rules.last().unwrap(), "flag");
+    }
+
+    #[test]
+    fn parallelism_defaults_are_auto() {
+        let (_dir, config) = temp_config();
+        assert_eq!(config.get("feature_parallelism", "config", ""), "0");
+        assert_eq!(config.get("tshark_max_concurrency", "config", ""), "0");
     }
 
     #[test]
@@ -476,6 +512,26 @@ mod tests {
         fs::write(&path, "[config\nport = 1\n").unwrap();
         let config = Config::new(Some(path));
         assert!(config.load_error.starts_with("配置文件格式错误"));
+    }
+
+    #[test]
+    fn clones_share_live_updates_and_reload() {
+        let (dir, mut config) = temp_config();
+        let clone = config.clone();
+        let shared = Arc::new(config.clone());
+        config.set("tshark", "/tmp/custom-tshark", "config");
+        assert_eq!(clone.get("tshark", "config", ""), "/tmp/custom-tshark");
+        assert_eq!(shared.get("tshark", "config", ""), "/tmp/custom-tshark");
+        assert!(config.save());
+        fs::write(
+            dir.path().join("config.ini"),
+            "[config]\ntshark = /tmp/reloaded-tshark\n",
+        )
+        .unwrap();
+        assert_eq!(config.load(), "");
+        assert_eq!(clone.get("tshark", "config", ""), "/tmp/reloaded-tshark");
+        assert_eq!(shared.get("tshark", "config", ""), "/tmp/reloaded-tshark");
+        assert_eq!(clone.get("port", "config", ""), "8765");
     }
 
     #[test]

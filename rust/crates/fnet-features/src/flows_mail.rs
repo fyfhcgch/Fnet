@@ -2,8 +2,9 @@
 
 use fnet_core::context::FeatureContext;
 
-use crate::common::{clean_cell, payload_lines, table, tshark_rows};
+use crate::common::{clean_cell, table};
 use crate::mail;
+use crate::query_cache;
 use crate::stream::stream_rows;
 
 fn fields_vec(fields: &[&str]) -> Vec<String> {
@@ -48,9 +49,9 @@ pub fn smtp(ctx: &mut FeatureContext) {
         "smtp.response.code",
         "smtp.response.parameter",
     ]);
-    let data = tshark_rows(ctx, &fields, "smtp", 100_000, None);
+    let data = query_cache::rows(ctx, &fields, "smtp", 100_000, None);
     table(ctx, "SMTP 命令", &fields, &data, 300, 160);
-    payload_lines(
+    query_cache::payload_lines(
         ctx,
         "SMTP 正文",
         "smtp",
@@ -58,12 +59,14 @@ pub fn smtp(ctx: &mut FeatureContext) {
         800,
         0.55,
     );
-    let sender_rows = tshark_rows(
+    let sender_rows = query_cache::derived_rows(
         ctx,
-        &fields_vec(&["smtp.req.parameter"]),
+        "smtp",
         "smtp.req.command == \"MAIL\"",
+        &fields_vec(&["smtp.req.parameter"]),
         100_000,
         None,
+        |row| row.occurrence_contains("smtp.req.command", "MAIL"),
     );
     for row in &sender_rows {
         if let Some(value) = row.first().filter(|value| !value.is_empty()) {

@@ -448,78 +448,14 @@ fn subnet_label(ip_text: &str, prefix: u8) -> String {
     }
 }
 
-fn subnet_label_cached(
-    ip_text: &str,
-    prefix: u8,
-    cache: &mut HashMap<(String, u8), String>,
-) -> String {
-    let key = (ip_text.trim().to_string(), prefix);
-    if let Some(value) = cache.get(&key) {
-        return value.clone();
-    }
-    let value = subnet_label(&key.0, prefix);
-    cache.insert(key, value.clone());
-    value
-}
 
-fn record_values(
-    record: &LogRecord,
-    field: &str,
-    subnet_prefix: u8,
-    subnet_cache: &mut HashMap<(String, u8), String>,
-) -> Vec<String> {
-    match field {
-        "ip" => {
-            let value = record.value(&["ip", "client_ip", "src_ip", "remote_ip", "source_ip"]);
-            if !value.is_empty() {
-                vec![value]
-            } else {
-                record.ips.clone()
-            }
-        }
-        "网段" => {
-            let mut ip_text =
-                record.value(&["client_ip", "ip", "src_ip", "remote_ip", "source_ip"]);
-            if ip_text.is_empty() {
-                if let Some(first) = record.ips.first() {
-                    ip_text = first.clone();
-                }
-            }
-            if ip_text.is_empty() {
-                return Vec::new();
-            }
-            let label = subnet_label_cached(&ip_text, subnet_prefix, subnet_cache);
-            if label.is_empty() {
-                Vec::new()
-            } else {
-                vec![label]
-            }
-        }
-        "source" => {
-            let mut keys: Vec<&str> = vec!["source"];
-            keys.extend_from_slice(SOURCE_KEYS);
-            let value = record.value(&keys);
-            if !value.is_empty() {
-                vec![value]
-            } else if !record.source.is_empty() {
-                vec![record.source.clone()]
-            } else {
-                Vec::new()
-            }
-        }
-        _ => {
-            let value = record.value(&[field]);
-            if value.is_empty() {
-                Vec::new()
-            } else {
-                vec![value]
-            }
-        }
-    }
-}
+const RECORD_SOURCE_KEYS: &[&str] = &[
+    "source", "logger", "service", "component", "program", "facility", "module", "source",
+    "app", "application", "process",
+];
 
-fn entity_dimensions(log: &LogFile) -> Vec<String> {
-    let fields = log.fields();
+fn compute_entity_dimensions(log: &LogFile) -> Vec<String> {
+    let fields = log.fields_ref();
     let available: HashSet<&str> = fields.iter().map(|item| item.as_str()).collect();
     let has_ips = log.records.iter().any(|record| !record.ips.is_empty());
     let mut dimensions: Vec<String> = Vec::new();
@@ -529,24 +465,28 @@ fn entity_dimensions(log: &LogFile) -> Vec<String> {
         }
     }
     if dimensions.len() < 8 {
-        for name in &fields {
+        let mut distinct: HashMap<&str, HashSet<&str>> = HashMap::new();
+        for record in &log.records {
+            for (key, value) in record.fields.iter() {
+                let trimmed = value.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let entry = distinct.entry(key).or_default();
+                if entry.len() <= 30 {
+                    entry.insert(trimmed);
+                }
+            }
+        }
+        for name in fields {
             if dimensions.iter().any(|item| item == name) {
                 continue;
             }
             let key = logfile::norm_key(name);
-            let mut values: HashSet<String> = HashSet::new();
-            for record in &log.records {
-                if let Some(value) = record.value_for_key(&key) {
-                    if !value.is_empty() {
-                        values.insert(value.to_string());
-                        if values.len() > 30 {
-                            break;
-                        }
-                    }
+            if let Some(values) = distinct.get(key.as_str()) {
+                if values.len() >= 2 && values.len() <= 30 {
+                    dimensions.push(name.clone());
                 }
-            }
-            if values.len() >= 2 && values.len() <= 30 {
-                dimensions.push(name.clone());
             }
             if dimensions.len() >= 10 {
                 break;
@@ -555,6 +495,10 @@ fn entity_dimensions(log: &LogFile) -> Vec<String> {
     }
     dimensions.truncate(10);
     dimensions
+}
+
+fn entity_dimensions(log: &LogFile) -> Vec<String> {
+    log.cached_entity_dimensions(compute_entity_dimensions).to_vec()
 }
 
 #[derive(Debug, Clone)]
@@ -592,18 +536,64 @@ fn aggregate_with_flags(
 ) -> Vec<Entry> {
     let mut entries: Vec<Entry> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
-    let mut subnet_cache: HashMap<(String, u8), String> = HashMap::new();
+    let mut subnet_cache: HashMap<String, String> = HashMap::new();
     for (record_index, record) in log.records.iter().enumerate() {
         let is_failed = failed.get(record_index).copied().unwrap_or(false);
         let is_success = succeeded.get(record_index).copied().unwrap_or(false);
-        for value in record_values(record, dimension, subnet_prefix, &mut subnet_cache) {
-            let position = match index.get(&value) {
+        let values: Vec<&str> = match dimension {
+            "ip" => {
+                if let Some(value) =
+                    record.value_ref(&["ip", "client_ip", "src_ip", "remote_ip", "source_ip"])
+                {
+                    vec![value]
+                } else {
+                    record.ips.iter().map(String::as_str).collect()
+                }
+            }
+            "网段" => {
+                let ip_text = record
+                    .value_ref(&["client_ip", "ip", "src_ip", "remote_ip", "source_ip"])
+                    .or_else(|| record.ips.first().map(|item| item.as_str()));
+                match ip_text {
+                    Some(ip_text) if !ip_text.is_empty() => {
+                        let ip = ip_text.trim();
+                        if !subnet_cache.contains_key(ip) {
+                            subnet_cache.insert(ip.to_string(), subnet_label(ip, subnet_prefix));
+                        }
+                        let label = subnet_cache.get(ip).map(String::as_str).unwrap_or("");
+                        if label.is_empty() {
+                            Vec::new()
+                        } else {
+                            vec![label]
+                        }
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            "source" => record
+                .value_ref(RECORD_SOURCE_KEYS)
+                .map(|value| vec![value])
+                .or_else(|| {
+                    if record.source.is_empty() {
+                        None
+                    } else {
+                        Some(vec![record.source.as_str()])
+                    }
+                })
+                .unwrap_or_default(),
+            _ => record
+                .value_ref(&[dimension])
+                .map(|value| vec![value])
+                .unwrap_or_default(),
+        };
+        for value in values {
+            let position = match index.get(value) {
                 Some(position) => *position,
                 None => {
                     let position = entries.len();
-                    index.insert(value.clone(), position);
+                    index.insert(value.to_string(), position);
                     entries.push(Entry {
-                        value,
+                        value: value.to_string(),
                         count: 0,
                         fail: 0,
                         success: 0,
@@ -657,6 +647,14 @@ fn aggregate_with_flags(
     entries
 }
 
+fn default_failed_flags(log: &LogFile) -> Vec<bool> {
+    let pattern = default_fail_re();
+    log.records
+        .iter()
+        .map(|record| pattern.is_match(&record.raw))
+        .collect()
+}
+
 fn aggregate(
     log: &LogFile,
     dimension: &str,
@@ -700,20 +698,7 @@ fn round_digits(value: f64, digits: usize) -> f64 {
     format!("{:.*}", digits, value).parse::<f64>().unwrap_or(value)
 }
 
-pub fn entity_stats(
-    log: &LogFile,
-    dimension: &str,
-    fail_re: Option<&Regex>,
-    success_re: Option<&Regex>,
-    subnet_prefix: u8,
-    limit: Option<usize>,
-) -> Vec<ShapedEntry> {
-    let pattern: &Regex = match fail_re {
-        Some(regex) => regex,
-        None => default_fail_re(),
-    };
-    let total = log.records.len().max(1) as f64;
-    let entries = aggregate(log, dimension, pattern, success_re, subnet_prefix);
+fn shape_entries(entries: Vec<Entry>, total: f64, limit: Option<usize>) -> Vec<ShapedEntry> {
     let mut shaped: Vec<ShapedEntry> = Vec::with_capacity(entries.len());
     for entry in entries {
         let (raw, line) = entry.representative();
@@ -737,6 +722,46 @@ pub fn entity_stats(
         shaped.truncate(limit);
     }
     shaped
+}
+
+fn entity_stats_with_flags(
+    log: &LogFile,
+    dimension: &str,
+    failed: &[bool],
+    succeeded: &[bool],
+    subnet_prefix: u8,
+    limit: Option<usize>,
+) -> Vec<ShapedEntry> {
+    let total = log.records.len().max(1) as f64;
+    let entries = aggregate_with_flags(log, dimension, failed, succeeded, subnet_prefix);
+    shape_entries(entries, total, limit)
+}
+
+pub fn entity_stats(
+    log: &LogFile,
+    dimension: &str,
+    fail_re: Option<&Regex>,
+    success_re: Option<&Regex>,
+    subnet_prefix: u8,
+    limit: Option<usize>,
+) -> Vec<ShapedEntry> {
+    let total = log.records.len().max(1) as f64;
+    let entries = match fail_re {
+        None => {
+            let failed = log.cached_failed_flags(default_failed_flags);
+            let succeeded: Vec<bool> = match success_re {
+                Some(regex) => log
+                    .records
+                    .iter()
+                    .map(|record| regex.is_match(&record.raw))
+                    .collect(),
+                None => failed.iter().map(|value| !*value).collect(),
+            };
+            aggregate_with_flags(log, dimension, failed, &succeeded, subnet_prefix)
+        }
+        Some(pattern) => aggregate(log, dimension, pattern, success_re, subnet_prefix),
+    };
+    shape_entries(entries, total, limit)
 }
 
 fn buckets(log: &LogFile, max_buckets: usize) -> Vec<(f64, usize)> {
@@ -994,6 +1019,15 @@ pub fn summary(ctx: &mut FeatureContext) {
     );
 
     let sources = log.sources_ordered();
+    let mut first_source_time: HashMap<&str, &str> = HashMap::new();
+    for record in &log.records {
+        let name = if !record.source.is_empty() {
+            record.source.as_str()
+        } else {
+            record.value_ref(SOURCE_KEYS).unwrap_or("unknown")
+        };
+        first_source_time.entry(name).or_insert(record.time.as_str());
+    }
     let source_rows: Vec<Vec<String>> = {
         let mut sorted = sources.clone();
         sorted.sort_by(|a, b| b.1.cmp(&a.1));
@@ -1001,12 +1035,11 @@ pub fn summary(ctx: &mut FeatureContext) {
         sorted
             .iter()
             .map(|(name, count)| {
-                let first_time = log
-                    .records
-                    .iter()
-                    .find(|record| record.source_name() == *name)
-                    .map(|record| record.time.clone())
-                    .unwrap_or_else(|| "-".to_string());
+                let first_time = first_source_time
+                    .get(name.as_str())
+                    .copied()
+                    .unwrap_or("-")
+                    .to_string();
                 vec![
                     name.clone(),
                     count.to_string(),
@@ -1239,7 +1272,6 @@ pub fn summary(ctx: &mut FeatureContext) {
 
 pub fn entities(ctx: &mut FeatureContext) {
     let Some(log) = load(ctx) else { return };
-    let fail_re = default_fail_re();
     let success = success_re(ctx);
     let prefix = subnet_prefix(ctx);
     if success.is_some() {
@@ -1267,17 +1299,26 @@ pub fn entities(ctx: &mut FeatureContext) {
         "info",
     );
     let total = log.records.len();
+    let failed = log.cached_failed_flags(default_failed_flags);
+    let succeeded_storage: Vec<bool> = match success.as_ref() {
+        Some(regex) => log
+            .records
+            .iter()
+            .map(|record| regex.is_match(&record.raw))
+            .collect(),
+        None => failed.iter().map(|value| !*value).collect(),
+    };
     let mut aggregated: HashMap<String, Vec<ShapedEntry>> = HashMap::new();
     let mut artifact_rows: Vec<Vec<String>> = Vec::new();
     for dimension in &dimensions {
         if ctx.check_cancel().is_err() {
             return;
         }
-        let entries = entity_stats(
+        let entries = entity_stats_with_flags(
             &log,
             dimension,
-            Some(fail_re),
-            success.as_ref(),
+            failed,
+            &succeeded_storage,
             prefix,
             None,
         );
@@ -1444,17 +1485,23 @@ pub fn anomalies(ctx: &mut FeatureContext) {
             }
         }
     };
-    let fail_re: &Regex = custom_fail.as_ref().unwrap_or_else(|| default_fail_re());
     let fail_threshold = int_param(ctx.param("log_fail_threshold"), 3) as usize;
     let fail_ratio = float_param(ctx.param("log_fail_ratio"), 0.5);
     let min_events = int_param(ctx.param("log_min_events"), 5) as usize;
     let total = log.records.len();
 
-    let failed: Vec<bool> = log
-        .records
-        .iter()
-        .map(|record| fail_re.is_match(&record.raw))
-        .collect();
+    let custom_failed: Vec<bool>;
+    let failed: &[bool] = match custom_fail.as_ref() {
+        Some(regex) => {
+            custom_failed = log
+                .records
+                .iter()
+                .map(|record| regex.is_match(&record.raw))
+                .collect();
+            &custom_failed
+        }
+        None => log.cached_failed_flags(default_failed_flags),
+    };
     let failures: Vec<&LogRecord> = log
         .records
         .iter()
@@ -1526,7 +1573,7 @@ pub fn anomalies(ctx: &mut FeatureContext) {
         let mut entries = aggregate_with_flags(
             &log,
             &dimension,
-            &failed,
+            failed,
             &succeeded,
             DEFAULT_SUBNET_PREFIX,
         );
@@ -1729,25 +1776,25 @@ pub fn anomalies(ctx: &mut FeatureContext) {
             return;
         }
         let key = logfile::norm_key(name);
-        let mut values: Vec<String> = Vec::new();
+        let mut values: Vec<&str> = Vec::new();
         for record in &log.records {
             if let Some(value) = record.value_for_key(&key) {
                 if !value.is_empty() {
-                    values.push(value.to_string());
+                    values.push(value);
                 }
             }
         }
         if values.len() < 20 {
             continue;
         }
-        let mut counts: HashMap<String, usize> = HashMap::new();
-        let mut order: Vec<String> = Vec::new();
-        for value in &values {
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        let mut order: Vec<&str> = Vec::new();
+        for &value in &values {
             if let Some(count) = counts.get_mut(value) {
                 *count += 1;
             } else {
-                counts.insert(value.clone(), 1);
-                order.push(value.clone());
+                counts.insert(value, 1);
+                order.push(value);
             }
         }
         if counts.len() < 2 || counts.len() > 40 {
@@ -1755,9 +1802,9 @@ pub fn anomalies(ctx: &mut FeatureContext) {
         }
         let limit = ((values.len() as f64 * 0.005) as i64).max(1) as usize;
         for value in order {
-            let count = counts[&value];
+            let count = counts[value];
             if count <= limit {
-                rare_rows.push(vec![name.clone(), value, count.to_string()]);
+                rare_rows.push(vec![name.clone(), value.to_string(), count.to_string()]);
             }
         }
     }
@@ -2317,5 +2364,36 @@ mod tests {
         assert_eq!(subnet_label("10.1.1.5", 16), "10.1.0.0/16");
         assert_eq!(subnet_label("2001:db8::1", 24), "2001:db8::/64");
         assert_eq!(subnet_label("nope", 24), "");
+    }
+
+    #[test]
+    fn ip_entities_include_all_extracted_addresses() {
+        let log = fnet_core::logfile::parse_text(
+            "2026-01-02T03:04:05Z failed connection from 10.0.0.1 to 10.0.0.2\n",
+            "x.log",
+        );
+        let entries = aggregate_with_flags(&log, "ip", &[true], &[false], 24);
+        let mut values: Vec<&str> = entries.iter().map(|item| item.value.as_str()).collect();
+        values.sort_unstable();
+        assert_eq!(values, vec!["10.0.0.1", "10.0.0.2"]);
+        assert!(entries.iter().all(|item| item.fail == 1));
+    }
+
+    #[test]
+    fn cached_dimensions_and_failed_flags_are_reused() {
+        let log = fnet_core::logfile::parse_text(
+            "2026-01-02T03:04:05Z user=alice ip=10.0.0.1 failed\n2026-01-02T03:04:06Z user=bob ip=10.0.0.2 ok\n",
+            "x.log",
+        );
+        let dimensions = entity_dimensions(&log);
+        assert!(dimensions.contains(&"user".to_string()));
+        assert!(dimensions.contains(&"ip".to_string()));
+        assert!(dimensions.contains(&"网段".to_string()));
+        let cached = log.cached_entity_dimensions(|_| panic!("dimension cache should be reused"));
+        assert_eq!(cached, dimensions.as_slice());
+        let failed = log.cached_failed_flags(default_failed_flags);
+        assert_eq!(failed, &[true, false]);
+        let reused = log.cached_failed_flags(|_| panic!("failed flag cache should be reused"));
+        assert_eq!(reused, failed);
     }
 }
