@@ -11,13 +11,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 use std::thread;
-use std::time::Duration;
 
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 
 use crate::context::CancelToken;
-use crate::findings::{self, Finding};
+use crate::findings::Finding;
 use crate::job::{now_iso, Job, JobManager};
 use crate::logger::LogRecord;
 use crate::paths;
@@ -1034,15 +1033,15 @@ impl BatchManager {
             let job_id = next.clone();
             thread::spawn(move || {
                 loop {
-                    let status = batch
-                        .manager
-                        .get(&job_id)
-                        .map(|job| job.lock().status.clone())
-                        .unwrap_or_default();
+                    let generation = batch.manager.completion_generation();
+                    let Some(job) = batch.manager.get(&job_id) else {
+                        break;
+                    };
+                    let status = job.lock().status.clone();
                     if matches!(status.as_str(), "done" | "error" | "cancelled" | "paused") {
                         break;
                     }
-                    thread::sleep(Duration::from_millis(30));
+                    batch.manager.wait_for_completion(generation);
                 }
                 batch.state.lock().active.remove(&job_id);
                 batch.drain();

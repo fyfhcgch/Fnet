@@ -15,7 +15,7 @@ use std::thread;
 use std::time::SystemTime;
 
 use chrono::Local;
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -348,6 +348,7 @@ struct JobManagerInner {
     job_cache: Mutex<HashMap<String, CachedJob>>,
     findings_cache: Mutex<HashMap<String, CachedFindings>>,
     zip_cache: Mutex<HashMap<String, ZipFingerprint>>,
+    completion: (Mutex<u64>, Condvar),
 }
 
 struct FeatureRun {
@@ -668,6 +669,7 @@ impl JobManager {
                 job_cache: Mutex::new(HashMap::new()),
                 findings_cache: Mutex::new(HashMap::new()),
                 zip_cache: Mutex::new(HashMap::new()),
+                completion: (Mutex::new(0), Condvar::new()),
             }),
         }
     }
@@ -685,6 +687,7 @@ impl JobManager {
                 job_cache: Mutex::new(HashMap::new()),
                 findings_cache: Mutex::new(HashMap::new()),
                 zip_cache: Mutex::new(HashMap::new()),
+                completion: (Mutex::new(0), Condvar::new()),
             }),
         }
     }
@@ -1132,6 +1135,7 @@ impl JobManager {
                 job.log.warn("任务在队列中取消");
             }
             self.write_history(&job);
+            self.notify_completion();
             return true;
         }
         let token = job.lock().cancel_event.clone();
@@ -1306,6 +1310,25 @@ impl JobManager {
         findings::normalise_all(&records)
     }
 
+    /// Monotonic completion generation used by queue watchers to wait for
+    /// job terminal transitions without polling.
+    pub fn completion_generation(&self) -> u64 {
+        *self.inner.completion.0.lock()
+    }
+
+    pub fn wait_for_completion(&self, generation: u64) {
+        let mut guard = self.inner.completion.0.lock();
+        while *guard == generation {
+            self.inner.completion.1.wait(&mut guard);
+        }
+    }
+
+    fn notify_completion(&self) {
+        let mut generation = self.inner.completion.0.lock();
+        *generation = generation.wrapping_add(1);
+        self.inner.completion.1.notify_all();
+    }
+
     // -- worker ------------------------------------------------------------
 
     fn run_job(&self, job_arc: Arc<Mutex<Job>>) {
@@ -1342,6 +1365,7 @@ impl JobManager {
                 job_arc.lock().tshark_cache = None;
             }
         }
+        self.notify_completion();
     }
 
     fn run_job_inner(&self, job_arc: &Arc<Mutex<Job>>) {

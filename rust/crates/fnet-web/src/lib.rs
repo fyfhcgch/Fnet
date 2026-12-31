@@ -13,9 +13,9 @@ pub mod mcp;
 pub mod pcapoip;
 pub mod services;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -654,15 +654,28 @@ fn global_log(level: &str, text: &str) {
 }
 
 fn global_log_tail(limit: usize) -> Vec<Value> {
+    if limit == 0 {
+        return Vec::new();
+    }
     let path = paths::log_dir().join("fnet.log");
-    let Ok(text) = fs::read_to_string(&path) else {
+    let Ok(file) = fs::File::open(&path) else {
         return Vec::new();
     };
-    let lines: Vec<&str> = text.lines().collect();
-    let total = lines.len();
-    let start = total.saturating_sub(limit);
-    let mut records = Vec::new();
-    for (offset, line) in lines[start..].iter().enumerate() {
+    let mut tail: VecDeque<String> = VecDeque::with_capacity(limit.min(4096));
+    let mut total = 0usize;
+    for line in BufReader::new(file).lines() {
+        let Ok(line) = line else {
+            continue;
+        };
+        total += 1;
+        if tail.len() == limit {
+            tail.pop_front();
+        }
+        tail.push_back(line);
+    }
+    let start = total - tail.len();
+    let mut records = Vec::with_capacity(tail.len());
+    for (offset, line) in tail.iter().enumerate() {
         let mut parts = line.splitn(3, ' ');
         let time = parts.next().unwrap_or("").to_string();
         let tag = parts.next().unwrap_or("[*]").to_string();
@@ -1955,24 +1968,36 @@ fn job_payload(state: &AppState, job_id: &str, cursor: u64) -> Response {
     let Some(job) = state.jobs.get(job_id) else {
         return error_response(StatusCode::NOT_FOUND, "任务不存在");
     };
-    let guard = job.lock();
-    let records = guard.log.records_since(cursor, None);
-    let status = guard.status.clone();
-    let job_dict = guard.as_dict();
-    let last_seq = guard.log.last_seq();
-    drop(guard);
+    let (status, job_dict, last_seq, logs_bytes) = {
+        let guard = job.lock();
+        let logs_bytes = guard.log.with_records_since(cursor, None, |records| {
+            serde_json::to_vec(records).unwrap_or_else(|_| b"[]".to_vec())
+        });
+        (
+            guard.status.clone(),
+            guard.as_dict(),
+            guard.log.last_seq(),
+            logs_bytes,
+        )
+    };
     let artifacts = if matches!(status.as_str(), "done" | "error" | "cancelled") {
         state.jobs.artifacts_json(&job)
     } else {
         Vec::new()
     };
-    json_reply(json!({
-        "ok": true,
-        "job": job_dict,
-        "logs": records.iter().map(|record| record.as_dict()).collect::<Vec<_>>(),
-        "cursor": last_seq,
-        "artifacts": artifacts,
-    }))
+    let job_text = serde_json::to_string(&job_dict).unwrap_or_else(|_| "{}".to_string());
+    let artifacts_text = serde_json::to_string(&artifacts).unwrap_or_else(|_| "[]".to_string());
+    let mut body = Vec::with_capacity(logs_bytes.len() + job_text.len() + artifacts_text.len() + 64);
+    body.extend_from_slice(b"{\"ok\":true,\"job\":");
+    body.extend_from_slice(job_text.as_bytes());
+    body.extend_from_slice(b",\"logs\":");
+    body.extend_from_slice(&logs_bytes);
+    body.extend_from_slice(b",\"cursor\":");
+    body.extend_from_slice(last_seq.to_string().as_bytes());
+    body.extend_from_slice(b",\"artifacts\":");
+    body.extend_from_slice(artifacts_text.as_bytes());
+    body.push(b'}');
+    json_bytes_reply(body)
 }
 
 async fn job_detail(
@@ -3859,10 +3884,11 @@ async fn job_resume(
     if !is_hex_id(&job_id) {
         return error_response(StatusCode::NOT_FOUND, "未找到");
     }
-    match state.jobs.resume(&job_id) {
+    run_blocking(move || match state.jobs.resume(&job_id) {
         Some(job) => json_reply(json!({"ok": true, "job": job.lock().as_dict()})),
         None => error_response(StatusCode::BAD_REQUEST, "任务不可恢复"),
-    }
+    })
+    .await
 }
 
 async fn capture_start(
@@ -4382,7 +4408,8 @@ enum MpState {
 }
 
 struct MultipartParser {
-    boundary: Vec<u8>,
+    marker: Vec<u8>,
+    delimiter: Vec<u8>,
     buf: Vec<u8>,
     state: MpState,
     filename: Option<String>,
@@ -4390,13 +4417,18 @@ struct MultipartParser {
     upload_dir: PathBuf,
     limit: u64,
     total: u64,
-    file: Option<fs::File>,
+    file: Option<BufWriter<fs::File>>,
 }
 
 impl MultipartParser {
     fn new(boundary: Vec<u8>, upload_dir: PathBuf, limit: u64) -> Self {
+        let mut marker = b"\r\n--".to_vec();
+        marker.extend_from_slice(&boundary);
+        let mut delimiter = b"--".to_vec();
+        delimiter.extend_from_slice(&boundary);
         MultipartParser {
-            boundary,
+            marker,
+            delimiter,
             buf: Vec::new(),
             state: MpState::Preamble,
             filename: None,
@@ -4406,25 +4438,6 @@ impl MultipartParser {
             total: 0,
             file: None,
         }
-    }
-
-    fn marker(&self) -> Vec<u8> {
-        let mut marker = b"\r\n--".to_vec();
-        marker.extend_from_slice(&self.boundary);
-        marker
-    }
-
-    fn delimiter(&self) -> Vec<u8> {
-        let mut delimiter = b"--".to_vec();
-        delimiter.extend_from_slice(&self.boundary);
-        delimiter
-    }
-
-    fn write_bytes(&mut self, data: &[u8]) -> Result<(), String> {
-        if let Some(file) = self.file.as_mut() {
-            file.write_all(data).map_err(|err| err.to_string())?;
-        }
-        Ok(())
     }
 
     fn feed(&mut self, chunk: &[u8]) -> Result<(), String> {
@@ -4439,12 +4452,11 @@ impl MultipartParser {
         loop {
             match self.state {
                 MpState::Preamble => {
-                    let delimiter = self.delimiter();
-                    if let Some(pos) = find_bytes(&self.buf, &delimiter) {
-                        self.buf.drain(..pos + delimiter.len());
+                    if let Some(pos) = find_bytes(&self.buf, &self.delimiter) {
+                        self.buf.drain(..pos + self.delimiter.len());
                         self.state = MpState::AfterBoundary;
                     } else {
-                        let keep = delimiter.len().saturating_sub(1);
+                        let keep = self.delimiter.len().saturating_sub(1);
                         if self.buf.len() > keep {
                             let cut = self.buf.len() - keep;
                             self.buf.drain(..cut);
@@ -4496,7 +4508,7 @@ impl MultipartParser {
                                 .join(format!("upload-{}.part", random_hex(8)));
                             match fs::File::create(&temp) {
                                 Ok(file) => {
-                                    self.file = Some(file);
+                                    self.file = Some(BufWriter::with_capacity(64 * 1024, file));
                                     self.temp = Some(temp);
                                     self.state = MpState::Body;
                                 }
@@ -4510,25 +4522,25 @@ impl MultipartParser {
                     }
                 }
                 MpState::Body | MpState::Drain => {
-                    let marker = self.marker();
-                    if let Some(pos) = find_bytes(&self.buf, &marker) {
+                    if let Some(pos) = find_bytes(&self.buf, &self.marker) {
                         if matches!(self.state, MpState::Body) {
-                            let data = self.buf[..pos].to_vec();
-                            self.write_bytes(&data)?;
+                            if let Some(file) = self.file.as_mut() {
+                                file.write_all(&self.buf[..pos])
+                                    .map_err(|err| err.to_string())?;
+                            }
                         }
-                        self.buf.drain(..pos + marker.len());
-                        if matches!(self.state, MpState::Body) {
-                            self.state = MpState::AfterBoundary;
-                        } else {
-                            self.state = MpState::AfterBoundary;
-                        }
+                        let marker_len = self.marker.len();
+                        self.buf.drain(..pos + marker_len);
+                        self.state = MpState::AfterBoundary;
                     } else {
-                        let keep = marker.len().saturating_sub(1);
+                        let keep = self.marker.len().saturating_sub(1);
                         if self.buf.len() > keep {
                             let cut = self.buf.len() - keep;
                             if matches!(self.state, MpState::Body) {
-                                let data = self.buf[..cut].to_vec();
-                                self.write_bytes(&data)?;
+                                if let Some(file) = self.file.as_mut() {
+                                    file.write_all(&self.buf[..cut])
+                                        .map_err(|err| err.to_string())?;
+                                }
                             }
                             self.buf.drain(..cut);
                         }
@@ -4541,7 +4553,9 @@ impl MultipartParser {
     }
 
     fn finish(&mut self) -> Result<(String, PathBuf), String> {
-        self.file.take();
+        if let Some(mut file) = self.file.take() {
+            file.flush().map_err(|err| err.to_string())?;
+        }
         match &self.temp {
             Some(temp) if temp.is_file() => Ok((
                 self.filename
@@ -5269,7 +5283,7 @@ mod tests {
         let (dir, state) = test_state();
         let capture = dir.path().join("cap.log");
         fs::write(&capture, "hello\n").unwrap();
-        let router = build_router(state);
+        let router = build_router(state.clone());
         let payload = json!({
             "pcap": capture.to_string_lossy(),
             "features": ["checkBox_10"],
@@ -5331,6 +5345,38 @@ mod tests {
         let body = body_json(response).await;
         assert_eq!(body["ok"], true);
         assert!(body["total"].as_u64().unwrap() >= 1);
+        assert!(body.get("truncated").is_some());
+        assert!(body.get("kinds").is_some());
+
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/findings?job={job_id}&q=hello&limit=1"))
+                    .header("X-Fnet-Token", "test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let filtered = body_json(response).await;
+        assert!(filtered["count"].as_u64().unwrap() >= 1);
+        assert!(filtered["findings"].as_array().unwrap().len() <= 1);
+
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/findings?job={job_id}&q=no-such-finding"))
+                    .header("X-Fnet-Token", "test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let empty = body_json(response).await;
+        assert_eq!(empty["count"], 0);
+        assert_eq!(empty["findings"], json!([]));
 
         let response = router
             .clone()
@@ -5346,6 +5392,70 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let bytes = body_bytes(response).await;
         assert!(String::from_utf8_lossy(&bytes).contains("# Fnet 分析报告"));
+
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/annotations")
+                    .header("X-Fnet-Token", "test-token")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        json!({"job": job_id, "seq": 1, "status": "confirmed", "note": "report-cache-refresh"})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/report?job={job_id}&format=md"))
+                    .header("X-Fnet-Token", "test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = body_bytes(response).await;
+        assert!(String::from_utf8_lossy(&bytes).contains("report-cache-refresh"));
+
+        let output = state.jobs.get(&job_id).unwrap().lock().output_dir.clone();
+        fs::write(output.join("artifact.txt"), b"zip-first").unwrap();
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/download?job={job_id}"))
+                    .header("X-Fnet-Token", "test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let first_zip = body_bytes(response).await;
+        assert!(first_zip.starts_with(b"PK\x03\x04"));
+        assert!(first_zip.windows(b"zip-first".len()).any(|w| w == b"zip-first"));
+        fs::write(output.join("artifact.txt"), b"zip-second").unwrap();
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/download?job={job_id}"))
+                    .header("X-Fnet-Token", "test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let second_zip = body_bytes(response).await;
+        assert!(second_zip.windows(b"zip-second".len()).any(|w| w == b"zip-second"));
 
         let response = router
             .clone()
@@ -5399,7 +5509,7 @@ mod tests {
     #[tokio::test]
     async fn upload_raw_and_multipart_and_suffix_validation() {
         let (dir, state) = test_state();
-        let router = build_router(state);
+        let router = build_router(state.clone());
         let raw = b"hello\n";
         let response = router
             .clone()
@@ -5526,6 +5636,34 @@ mod tests {
             .unwrap();
         let body = body_json(response).await;
         assert_eq!(body["paths"]["tls_keylog"], keylog_path);
+
+        {
+            let mut config = state.config.lock();
+            config.set("max_upload_mb", "1", "config");
+        }
+        let oversized = vec![b'a'; 1024 * 1024 + 1];
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/upload")
+                    .header("X-Fnet-Token", "test-token")
+                    .header("X-Filename", "too-big.log")
+                    .body(Body::from(oversized))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = body_json(response).await;
+        assert!(body["error"].as_str().unwrap().contains("大小限制"), "{body}");
+        let leftovers: Vec<_> = fs::read_dir(paths::cache_dir().join("uploads"))
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".part"))
+            .collect();
+        assert!(leftovers.is_empty());
         let _ = dir;
     }
 
@@ -5636,6 +5774,200 @@ mod tests {
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         let body = body_json(response).await;
         assert_eq!(body["error"], "任务不存在");
+    }
+
+    #[tokio::test]
+    async fn config_hot_reload_and_uploaded_fancy_rules_apply_to_new_jobs() {
+        let (dir, state) = test_state();
+        let router = build_router(state.clone());
+        let rules_text = "look = password=(?=secret)secret\nback = (\\w+)=\\1\n";
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/upload")
+                    .header("X-Fnet-Token", "test-token")
+                    .header("X-Kind", "rules")
+                    .header("X-Filename", "fancy.txt")
+                    .body(Body::from(rules_text.as_bytes().to_vec()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["count"], 2);
+        let names: Vec<&str> = body["names"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(names.contains(&"look"), "{names:?}");
+        assert!(names.contains(&"back"), "{names:?}");
+        let uploaded = body["path"].as_str().unwrap().to_string();
+
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/rules")
+                    .header("X-Fnet-Token", "test-token")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(json!({"file": uploaded}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["count"], 2);
+        assert_eq!(body["file"], uploaded);
+
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/config")
+                    .header("X-Fnet-Token", "test-token")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        json!({"section": "paths", "values": {"rules_file": uploaded}}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["config"]["paths"]["rules_file"], uploaded);
+
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/config")
+                    .header("X-Fnet-Token", "test-token")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        json!({"section": "config", "values": {"winrm_port": "5986"}}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        // The ToolBox / JobManager created before the POST share the live config.
+        assert_eq!(state.toolbox.config.get("rules_file", "paths", ""), uploaded);
+        assert_eq!(state.toolbox.config.get("winrm_port", "config", ""), "5986");
+        let persisted = Config::new(Some(dir.path().join("config.ini")));
+        assert_eq!(persisted.get("rules_file", "paths", ""), uploaded);
+        assert_eq!(persisted.get("winrm_port", "config", ""), "5986");
+
+        let capture = dir.path().join("hot.log");
+        fs::write(&capture, "password=secret token=token\n").unwrap();
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/analyze")
+                    .header("X-Fnet-Token", "test-token")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        json!({"pcap": capture.to_string_lossy(), "features": ["checkBox_10"]})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let job_id = body_json(response).await["job"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let mut finished = false;
+        for _ in 0..300 {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/jobs/{job_id}?cursor=0"))
+                        .header("X-Fnet-Token", "test-token")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let body = body_json(response).await;
+            if body["job"]["status"] == "done" {
+                finished = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(finished, "hot-config job did not finish");
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/findings?job={job_id}&kind=rule"))
+                    .header("X-Fnet-Token", "test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = body_json(response).await;
+        assert_eq!(body["kinds"]["rule"], 2, "{body}");
+        let summaries: Vec<String> = body["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["summary"].as_str().unwrap_or("").to_string())
+            .collect();
+        assert!(summaries.iter().any(|text| text.contains("look")), "{summaries:?}");
+        assert!(summaries.iter().any(|text| text.contains("back")), "{summaries:?}");
+
+        // Changing config afterwards does not disturb an existing finished job.
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/config")
+                    .header("X-Fnet-Token", "test-token")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        json!({"section": "config", "values": {"winrm_port": "5985"}}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(state.toolbox.config.get("winrm_port", "config", ""), "5985");
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/jobs/{job_id}?cursor=0"))
+                    .header("X-Fnet-Token", "test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = body_json(response).await;
+        assert_eq!(body["job"]["status"], "done");
     }
 
     #[tokio::test]

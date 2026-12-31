@@ -5,16 +5,98 @@
 //! External work goes through ``tshark``/``ToolBox``; anything missing
 //! degrades to a Chinese ``{"ok": false, "text": ...}`` payload.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+use std::time::UNIX_EPOCH;
 
 use fnet_core::tshark::{self, TShark, ToolBox};
 use fnet_core::{flag, logfile, paths};
+use parking_lot::Mutex;
 use regex::Regex;
 use serde_json::{json, Map, Value};
+
+const FRAME_CACHE_MAX_ENTRIES: usize = 64;
+const FRAME_CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct FrameCacheKey {
+    pcap: String,
+    len: u64,
+    modified: u128,
+    frame: u64,
+    context: usize,
+}
+
+struct FrameCacheEntry {
+    value: Value,
+    bytes: usize,
+}
+
+#[derive(Default)]
+struct FrameCache {
+    entries: HashMap<FrameCacheKey, FrameCacheEntry>,
+    order: VecDeque<FrameCacheKey>,
+    bytes: usize,
+}
+
+impl FrameCache {
+    fn get(&self, key: &FrameCacheKey) -> Option<Value> {
+        self.entries.get(key).map(|entry| entry.value.clone())
+    }
+
+    fn insert(&mut self, key: FrameCacheKey, value: Value, bytes: usize) {
+        if bytes > FRAME_CACHE_MAX_BYTES {
+            return;
+        }
+        if let Some(old) = self.entries.remove(&key) {
+            self.bytes = self.bytes.saturating_sub(old.bytes);
+            self.order.retain(|item| item != &key);
+        }
+        while self.entries.len() >= FRAME_CACHE_MAX_ENTRIES
+            || self.bytes + bytes > FRAME_CACHE_MAX_BYTES
+        {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(removed.bytes);
+            }
+        }
+        self.order.push_back(key.clone());
+        self.bytes += bytes;
+        self.entries.insert(
+            key.clone(),
+            FrameCacheEntry { value, bytes },
+        );
+    }
+}
+
+fn frame_cache() -> &'static Mutex<FrameCache> {
+    static CACHE: OnceLock<Mutex<FrameCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(FrameCache::default()))
+}
+
+fn frame_cache_key(pcap: &str, frame: u64, context: usize) -> FrameCacheKey {
+    let meta = fs::metadata(pcap).ok();
+    let len = meta.as_ref().map(|item| item.len()).unwrap_or(0);
+    let modified = meta
+        .as_ref()
+        .and_then(|item| item.modified().ok())
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    FrameCacheKey {
+        pcap: pcap.to_string(),
+        len,
+        modified,
+        frame,
+        context,
+    }
+}
 
 fn result(ok: bool, text: impl Into<String>, extra: Map<String, Value>) -> Value {
     let mut map = Map::new();
@@ -460,6 +542,10 @@ pub fn frame_detail(
         return result(false, "帧号无效", Map::new());
     };
     let context = clamp_context_value(context, 2, 20);
+    let cache_key = frame_cache_key(pcap, number, context);
+    if let Some(hit) = frame_cache().lock().get(&cache_key) {
+        return hit;
+    }
     let tshark = match tshark_or_error(toolbox) {
         Ok(tshark) => tshark,
         Err(payload) => return payload,
@@ -503,6 +589,7 @@ pub fn frame_detail(
     let info = packet.get("info").and_then(Value::as_str).unwrap_or("");
     let mut extra = Map::new();
     extra.insert("packet".into(), packet.clone());
+    let neighbor_count = neighbors.len();
     extra.insert("neighbors".into(), Value::Array(neighbors));
     extra.insert("detail".into(), Value::String(detail));
     extra.insert("range".into(), json!([lo, hi]));
@@ -511,7 +598,16 @@ pub fn frame_detail(
         "tools".into(),
         json!({"wireshark": toolbox.path("wireshark").is_some()}),
     );
-    result(true, format!("帧 {number}: {protocol} {info}"), extra)
+    let payload = result(true, format!("帧 {number}: {protocol} {info}"), extra);
+    let bytes = payload
+        .get("detail")
+        .and_then(Value::as_str)
+        .map(str::len)
+        .unwrap_or(0)
+        + neighbor_count * 128
+        + 512;
+    frame_cache().lock().insert(cache_key, payload.clone(), bytes);
+    payload
 }
 
 pub fn extract_frames(
@@ -2911,6 +3007,68 @@ mod tests {
             .collect();
         assert!(!labels.contains(&"Gzip"));
         assert!(!labels.contains(&"Zlib"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn frame_detail_caches_and_invalidates_on_capture_change() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let pcap = dir.path().join("cap.pcap");
+        fs::write(&pcap, b"pcapdata").unwrap();
+        let counter = dir.path().join("detail-calls.txt");
+        let stub = dir.path().join("stub-tshark");
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = \"-G\" ]; then\n  printf 'F\\tx\\tframe.number\\nF\\tx\\tframe.time_relative\\nF\\tx\\tframe.len\\nF\\tx\\t_ws.col.protocol\\nF\\tx\\t_ws.col.info\\n'\n  exit 0\nfi\nif [ \"$1\" = \"--version\" ]; then\n  echo 'TShark stub'\n  exit 0\nfi\ncase \" $* \" in\n  *\" -T fields \"*) printf '1\\t0.0\\t60\\tHTTP\\tGET /\\n'; exit 0 ;;\nesac\necho call >> '{}'\nprintf 'Frame 1 detail\\n'\n",
+            counter.display()
+        );
+        fs::write(&stub, &script).unwrap();
+        let mut perms = fs::metadata(&stub).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&stub, perms).unwrap();
+        let mut config = fnet_core::config::Config::new(Some(dir.path().join("config.ini")));
+        config.set("tshark", &stub.to_string_lossy(), "paths");
+        config.set("tshark_protocol_prefilter", "false", "config");
+        config.set("tshark_cache", "false", "config");
+        let toolbox = ToolBox::new(Arc::new(config));
+
+        let first = frame_detail(
+            &pcap.to_string_lossy(),
+            Some(&json!(1)),
+            &toolbox,
+            Some(&json!(1)),
+        );
+        assert_eq!(first["ok"], true);
+        assert!(first["detail"].as_str().unwrap().contains("Frame 1 detail"));
+        assert_eq!(first["neighbors"].as_array().unwrap().len(), 1);
+        let second = frame_detail(
+            &pcap.to_string_lossy(),
+            Some(&json!(1)),
+            &toolbox,
+            Some(&json!(1)),
+        );
+        assert_eq!(first, second);
+        assert_eq!(
+            fs::read_to_string(&counter).unwrap().lines().count(),
+            1,
+            "second frame_detail call should hit the cache"
+        );
+
+        fs::write(&pcap, b"pcapdata-changed").unwrap();
+        let third = frame_detail(
+            &pcap.to_string_lossy(),
+            Some(&json!(1)),
+            &toolbox,
+            Some(&json!(1)),
+        );
+        assert_eq!(third["ok"], true);
+        assert_eq!(
+            fs::read_to_string(&counter).unwrap().lines().count(),
+            2,
+            "changed capture stamp should invalidate the cache"
+        );
     }
 
     #[test]

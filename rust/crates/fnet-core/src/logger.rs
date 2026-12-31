@@ -160,6 +160,25 @@ impl JobLog {
             .collect()
     }
 
+    /// Visit records after ``cursor`` as borrowed references while holding
+    /// the buffer lock, avoiding clones of every log line for JSON polling.
+    pub fn with_records_since<R>(
+        &self,
+        cursor: u64,
+        limit: Option<usize>,
+        f: impl FnOnce(&[&LogRecord]) -> R,
+    ) -> R {
+        let inner = self.inner.lock();
+        let target = cursor.saturating_add(1);
+        let start = match inner.records.binary_search_by(|record| record.seq.cmp(&target)) {
+            Ok(index) => index,
+            Err(index) => index,
+        };
+        let take = limit.unwrap_or(usize::MAX);
+        let refs: Vec<&LogRecord> = inner.records.iter().skip(start).take(take).collect();
+        f(&refs)
+    }
+
     pub fn records(&self) -> Vec<LogRecord> {
         self.inner.lock().records.iter().cloned().collect()
     }

@@ -24,7 +24,6 @@ use fnet_core::logger::LogSink;
 use fnet_core::tshark::ToolBox;
 use fnet_features::handler_registry;
 use fnet_web::{build_router, AppState};
-use http_body_util::BodyExt;
 use serde_json::{json, Map, Value};
 use tower::ServiceExt;
 
