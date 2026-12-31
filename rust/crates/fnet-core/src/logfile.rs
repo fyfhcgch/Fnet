@@ -4,13 +4,15 @@
 //! (capture vs. text log), format detection (Ceph, syslog, sshd, Apache,
 //! JSON Lines, CSV/TSV, key:value, plain) and a forgiving record model.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
+use std::io::Read;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDateTime, TimeZone, Utc};
+use parking_lot::Mutex;
 use regex::Regex;
 use serde_json::Value;
 
@@ -59,8 +61,14 @@ pub fn classify_input<P: AsRef<Path>>(path: P) -> Option<&'static str> {
     if LOG_SUFFIXES.contains(&suffix.as_str()) {
         return Some("log");
     }
-    let head = match fs::read(&expanded) {
-        Ok(bytes) => bytes.into_iter().take(32).collect::<Vec<u8>>(),
+    let head = match fs::File::open(&expanded) {
+        Ok(file) => {
+            let mut buf = [0u8; 32];
+            match file.take(32).read(&mut buf) {
+                Ok(read) => buf[..read].to_vec(),
+                Err(_) => return None,
+            }
+        }
         Err(_) => return None,
     };
     if head.is_empty() {
@@ -156,17 +164,41 @@ pub struct LogRecord {
 }
 
 impl LogRecord {
+    /// First non-empty trimmed value for an already-normalised field key.
+    pub fn value_for_key(&self, key: &str) -> Option<&str> {
+        for (field_name, value) in self.fields.iter() {
+            if field_name == key {
+                let trimmed = value.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed);
+                }
+            }
+        }
+        None
+    }
+
     /// First non-empty value among ``names`` (case/format tolerant).
     pub fn value(&self, names: &[&str]) -> String {
         for name in names {
             let key = norm_key(name);
-            for (field_name, value) in self.fields.iter() {
-                if field_name == key && !value.trim().is_empty() {
-                    return value.trim().to_string();
-                }
+            if let Some(value) = self.value_for_key(&key) {
+                return value.to_string();
             }
         }
         String::new()
+    }
+
+    /// Source/component name used by the report (``unknown`` fallback).
+    pub fn source_name(&self) -> String {
+        if !self.source.is_empty() {
+            return self.source.clone();
+        }
+        let value = self.value(SOURCE_KEYS);
+        if value.is_empty() {
+            "unknown".to_string()
+        } else {
+            value
+        }
     }
 }
 
@@ -188,9 +220,10 @@ impl LogFile {
 
     pub fn fields(&self) -> Vec<String> {
         let mut seen: Vec<String> = Vec::new();
+        let mut known: HashSet<String> = HashSet::new();
         for record in &self.records {
             for key in record.fields.keys() {
-                if !seen.contains(&key) {
+                if known.insert(key.clone()) {
                     seen.push(key);
                 }
             }
@@ -223,33 +256,45 @@ impl LogFile {
     }
 
     pub fn levels(&self) -> BTreeMap<String, usize> {
-        let mut counts = BTreeMap::new();
+        self.levels_ordered().into_iter().collect()
+    }
+
+    /// Level counts in first-seen order (matches Python's dict order).
+    pub fn levels_ordered(&self) -> Vec<(String, usize)> {
+        let mut counts: Vec<(String, usize)> = Vec::new();
+        let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for record in &self.records {
             let name = if record.level.is_empty() {
                 "info".to_string()
             } else {
                 record.level.clone()
             };
-            *counts.entry(name).or_insert(0) += 1;
+            if let Some(pos) = index.get(&name) {
+                counts[*pos].1 += 1;
+            } else {
+                index.insert(name.clone(), counts.len());
+                counts.push((name, 1));
+            }
         }
         counts
     }
 
     pub fn sources(&self) -> BTreeMap<String, usize> {
-        const SOURCE_KEYS: &[&str] = &[
-            "logger", "service", "component", "program", "facility", "module", "source", "app",
-            "application", "process",
-        ];
-        let mut counts = BTreeMap::new();
+        self.sources_ordered().into_iter().collect()
+    }
+
+    /// Source counts in first-seen order (matches Python's dict order).
+    pub fn sources_ordered(&self) -> Vec<(String, usize)> {
+        let mut counts: Vec<(String, usize)> = Vec::new();
+        let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for record in &self.records {
-            let mut name = record.source.clone();
-            if name.is_empty() {
-                name = record.value(SOURCE_KEYS);
+            let name = record.source_name();
+            if let Some(pos) = index.get(&name) {
+                counts[*pos].1 += 1;
+            } else {
+                index.insert(name.clone(), counts.len());
+                counts.push((name, 1));
             }
-            if name.is_empty() {
-                name = "unknown".to_string();
-            }
-            *counts.entry(name).or_insert(0) += 1;
         }
         counts
     }
@@ -355,6 +400,34 @@ fn eq_re() -> &'static Regex {
     )
 }
 
+fn apache_time_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    re(
+        &RE,
+        r"^(\d{2}/[A-Za-z]{3}/\d{4}:\d{2}:\d{2}:\d{2})(?:\s+([+-]\d{4}))?",
+    )
+}
+
+fn syslog_time_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    re(&RE, r"^([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{2}:\d{2}:\d{2})")
+}
+
+fn ceph_prefix_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    re(&RE, r"^ceph:\s*")
+}
+
+fn generic_source_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    re(&RE, r"^([A-Za-z][\w.-]{0,40})(?:\[\d+\])?:\s+")
+}
+
+fn ceph_detect_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    re(&RE, r"(?:^|\s)ceph:\s")
+}
+
 const URL_LABELS: &[&str] = &["http", "https", "ftp", "file", "s3", "hdfs"];
 
 const LEVEL_WORDS: &[(&str, &str)] = &[
@@ -432,26 +505,31 @@ fn boundary_ok(text: &str, start: usize, end: usize, is_bad: impl Fn(char) -> bo
 /// Ordered, de-duplicated IP addresses found in ``text``.
 pub fn extract_ips(text: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
-    for mat in ipv4_re().find_iter(text) {
-        let value = mat.as_str();
-        if !boundary_ok(text, mat.start(), mat.end(), |ch| ch.is_ascii_digit() || ch == '.') {
-            continue;
-        }
-        if value.parse::<Ipv4Addr>().is_ok() && !found.contains(&value.to_string()) {
-            found.push(value.to_string());
+    let mut seen: HashSet<String> = HashSet::new();
+    if text.contains('.') {
+        for mat in ipv4_re().find_iter(text) {
+            let value = mat.as_str();
+            if !boundary_ok(text, mat.start(), mat.end(), |ch| ch.is_ascii_digit() || ch == '.') {
+                continue;
+            }
+            if value.parse::<Ipv4Addr>().is_ok() && seen.insert(value.to_string()) {
+                found.push(value.to_string());
+            }
         }
     }
-    for mat in ipv6_re().find_iter(text) {
-        let value = mat.as_str();
-        if value.matches(':').count() < 2 {
-            continue;
-        }
-        let bad = |ch: char| ch == ':' || ch.is_ascii_hexdigit();
-        if !boundary_ok(text, mat.start(), mat.end(), bad) {
-            continue;
-        }
-        if value.parse::<Ipv6Addr>().is_ok() && !found.contains(&value.to_string()) {
-            found.push(value.to_string());
+    if text.contains(':') {
+        for mat in ipv6_re().find_iter(text) {
+            let value = mat.as_str();
+            if value.matches(':').count() < 2 {
+                continue;
+            }
+            let bad = |ch: char| ch == ':' || ch.is_ascii_hexdigit();
+            if !boundary_ok(text, mat.start(), mat.end(), bad) {
+                continue;
+            }
+            if value.parse::<Ipv6Addr>().is_ok() && seen.insert(value.to_string()) {
+                found.push(value.to_string());
+            }
         }
     }
     found
@@ -562,9 +640,7 @@ pub fn parse_time(value: &str) -> (String, Option<f64>) {
             _ => return (String::new(), None),
         }
     }
-    if let Some(caps) = Regex::new(r"^(\d{2}/[A-Za-z]{3}/\d{4}:\d{2}:\d{2}:\d{2})(?:\s+([+-]\d{4}))?")
-        .unwrap()
-        .captures(text)
+    if let Some(caps) = apache_time_re().captures(text)
     {
         let base = caps.get(1).unwrap().as_str();
         let zone = caps.get(2).map(|m| m.as_str());
@@ -583,9 +659,7 @@ pub fn parse_time(value: &str) -> (String, Option<f64>) {
         }
         return (String::new(), None);
     }
-    if let Some(caps) = Regex::new(r"^([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{2}:\d{2}:\d{2})")
-        .unwrap()
-        .captures(text)
+    if let Some(caps) = syslog_time_re().captures(text)
     {
         let mon = caps.get(1).unwrap().as_str();
         let day = caps.get(2).unwrap().as_str();
@@ -628,82 +702,142 @@ fn strip_time(text: &str, match_end: Option<usize>) -> String {
     }
 }
 
+fn is_label_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_' | b'.' | b'/' | b'-')
+}
+
+fn is_ws_byte(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
+}
+
+fn char_len_at(text: &str, pos: usize) -> usize {
+    text[pos..].chars().next().map(|ch| ch.len_utf8()).unwrap_or(1)
+}
+
+fn is_ws_at(text: &str, pos: usize) -> bool {
+    let b = text.as_bytes()[pos];
+    if b < 0x80 {
+        is_ws_byte(b)
+    } else {
+        text[pos..]
+            .chars()
+            .next()
+            .map(|ch| ch.is_whitespace())
+            .unwrap_or(false)
+    }
+}
+
+fn skip_ws(text: &str, pos: usize) -> usize {
+    let len = text.len();
+    let mut i = pos;
+    while i < len && is_ws_at(text, i) {
+        i += char_len_at(text, i);
+    }
+    i
+}
+
+/// Match ``label\s*:`` at ``start`` (which must be an ASCII letter).
+/// Returns ``(colon_index, label_end)``; trailing whitespace before the colon
+/// belongs to ``\s*``, matching Python's lazy label group.
+fn label_colon_at(text: &str, start: usize) -> Option<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut i = start;
+    let mut trimmed_end = start + 1;
+    while i < len {
+        let b = bytes[i];
+        if b == b':' {
+            if trimmed_end > start && trimmed_end - start <= 33 {
+                return Some((i, trimmed_end));
+            }
+            return None;
+        }
+        if is_label_byte(b) {
+            if b != b' ' {
+                if (i + 1) - start > 33 {
+                    return None;
+                }
+                trimmed_end = i + 1;
+            }
+            i += 1;
+            continue;
+        }
+        if is_ws_at(text, i) {
+            let mut w = i;
+            while w < len && is_ws_at(text, w) {
+                w += char_len_at(text, w);
+            }
+            if w < len && bytes[w] == b':' && trimmed_end > start {
+                return Some((w, trimmed_end));
+            }
+            return None;
+        }
+        return None;
+    }
+    None
+}
+
+fn match_kv_at(text: &str, start: usize) -> Option<(usize, String, String)> {
+    let (colon, label_end) = label_colon_at(text, start)?;
+    let len = text.len();
+    let bytes = text.as_bytes();
+    let value_start = skip_ws(text, colon + 1);
+    if value_start >= len {
+        return None;
+    }
+    if matches!(bytes[value_start], b',' | b';' | b'|') {
+        return None;
+    }
+    let mut t = value_start;
+    while t < len && !matches!(bytes[t], b',' | b';' | b'|') {
+        t += 1;
+    }
+    if t < len {
+        if bytes[t] != b',' {
+            return None;
+        }
+        let next = skip_ws(text, t + 1);
+        if next >= len
+            || !bytes[next].is_ascii_alphabetic()
+            || label_colon_at(text, next).is_none()
+        {
+            return None;
+        }
+    }
+    let trimmed = text[value_start..t].trim_end();
+    let value_end = value_start + trimmed.len();
+    Some((
+        value_end,
+        text[start..label_end].to_string(),
+        trimmed.to_string(),
+    ))
+}
+
 fn find_kv_pairs(text: &str) -> Vec<(usize, usize, String, String)> {
     let bytes = text.as_bytes();
+    let len = bytes.len();
     let mut pairs = Vec::new();
-    let mut index = 0usize;
-    while index < bytes.len() {
-        if bytes[index] != b':' {
-            index += 1;
-            continue;
-        }
-        // Walk backwards over the allowed label characters.
-        let mut start = index;
-        while start > 0 {
-            let ch = bytes[start - 1];
-            if ch.is_ascii_alphanumeric() || matches!(ch, b' ' | b'_' | b'.' | b'/' | b'-') {
-                start -= 1;
-            } else {
+    let mut pos = 0usize;
+    while pos < len {
+        let mut found_start = None;
+        let mut i = pos;
+        while i < len {
+            let b = bytes[i];
+            if b.is_ascii_alphabetic() && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) {
+                found_start = Some(i);
                 break;
             }
+            i += 1;
         }
-        // Move to the first position in the run that looks like a label
-        // start: a letter not preceded by an alphanumeric byte (mirrors the
-        // Python regex lookbehind + ``[A-Za-z]`` first char).
-        let mut label_start = None;
-        let mut cursor = start;
-        while cursor < index {
-            let ch = bytes[cursor];
-            if ch.is_ascii_alphabetic()
-                && (cursor == 0 || !bytes[cursor - 1].is_ascii_alphanumeric())
-            {
-                label_start = Some(cursor);
-                break;
-            }
-            cursor += 1;
+        let Some(start) = found_start else { break };
+        if let Some((value_end, label, value)) = match_kv_at(text, start) {
+            pairs.push((start, value_end, label, value));
+            pos = if value_end > start { value_end } else { start + 1 };
+        } else {
+            pos = start + 1;
         }
-        let Some(start) = label_start else {
-            index += 1;
-            continue;
-        };
-        let label = &text[start..index];
-        let label_ok = !label.is_empty() && label.len() <= 33;
-        if !label_ok {
-            index += 1;
-            continue;
-        }
-        let mut value_start = index + 1;
-        while value_start < bytes.len() && (bytes[value_start] as char).is_whitespace() {
-            value_start += 1;
-        }
-        let mut value_end = value_start;
-        while value_end < bytes.len() {
-            let ch = bytes[value_end];
-            if matches!(ch, b',' | b';' | b'|') {
-                break;
-            }
-            value_end += 1;
-        }
-        let value = text[value_start..value_end].trim();
-        if value.is_empty() || URL_LABELS.contains(&label.to_lowercase().as_str()) {
-            index += 1;
-            continue;
-        }
-        pairs.push((start, value_end, label.trim().to_string(), value.to_string()));
-        index = index + 1;
     }
-    // Merge overlapping pairs (keep the earliest/longest label per span).
-    pairs.sort_by_key(|(start, _, _, _)| *start);
-    let mut merged: Vec<(usize, usize, String, String)> = Vec::new();
-    for pair in pairs {
-        if let Some(last) = merged.last() {
-            if pair.0 < last.1 {
-                continue;
-            }
-        }
-        merged.push(pair);
-    }
-    merged
+    pairs
 }
 
 /// Extract ``key: value`` / ``key=value`` pairs and the bare message.
@@ -711,6 +845,9 @@ pub fn kv_fields(text: &str) -> (FieldMap, String) {
     let mut fields = FieldMap::new();
     let mut spans: Vec<(usize, usize)> = Vec::new();
     for (start, end, label, value) in find_kv_pairs(text) {
+        if value.is_empty() || URL_LABELS.contains(&label.to_lowercase().as_str()) {
+            continue;
+        }
         let key = norm_key(&label);
         if key.is_empty() || key.chars().all(|ch| ch.is_ascii_digit()) {
             continue;
@@ -743,8 +880,15 @@ pub fn kv_fields(text: &str) -> (FieldMap, String) {
     spans.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
     let mut bare = text.to_string();
     for (start, end) in &spans {
-        if *start <= bare.len() && *end <= bare.len() && *start <= *end {
-            bare.replace_range(*start..*end, " ");
+        let len = bare.len();
+        let s = (*start).min(len);
+        let e = (*end).min(len);
+        if s <= e {
+            let mut next = String::with_capacity(len - (e - s) + 1);
+            next.push_str(&bare[..s]);
+            next.push(' ');
+            next.push_str(&bare[e..]);
+            bare = next;
         }
     }
     let parts: Vec<String> = bare
@@ -756,7 +900,7 @@ pub fn kv_fields(text: &str) -> (FieldMap, String) {
 }
 
 fn finish(mut record: LogRecord, message: &str) -> LogRecord {
-    if record.raw.chars().count() > MAX_LINE {
+    if record.raw.len() > MAX_LINE && record.raw.chars().count() > MAX_LINE {
         record.raw = record.raw.chars().take(MAX_LINE).collect();
     }
     if record.message.is_empty() {
@@ -795,8 +939,7 @@ fn parse_ceph(line: &str, lineno: usize) -> LogRecord {
         .map(|m| parse_time(m.as_str()))
         .unwrap_or_else(|| (String::new(), None));
     let body = strip_time(line, matched.map(|m| m.end()));
-    let body = Regex::new(r"^ceph:\s*")
-        .unwrap()
+    let body = ceph_prefix_re()
         .replace(&body, "")
         .to_string();
     let (mut fields, bare) = kv_fields(&body);
@@ -836,8 +979,7 @@ fn parse_generic(line: &str, lineno: usize) -> LogRecord {
         .unwrap_or_else(|| (String::new(), None));
     let mut body = strip_time(line, matched.map(|m| m.end()));
     let mut source = String::new();
-    if let Some(caps) = Regex::new(r"^([A-Za-z][\w.-]{0,40})(?:\[\d+\])?:\s+")
-        .unwrap()
+    if let Some(caps) = generic_source_re()
         .captures(&body)
     {
         source = caps.get(1).unwrap().as_str().to_string();
@@ -1050,15 +1192,15 @@ fn flatten_json(value: &Value, prefix: &str, out: &mut FieldMap, depth: usize) {
 }
 
 fn pick_field(fields: &FieldMap, keys: &[&str]) -> String {
-    let lowered: Vec<(String, String)> = fields
-        .iter()
-        .map(|(k, v)| (k.to_lowercase(), v.to_string()))
-        .collect();
+    let mut lowered: HashMap<String, String> = HashMap::new();
+    for (key, value) in fields.iter() {
+        lowered.insert(key.to_lowercase(), value.to_string());
+    }
     for name in keys {
-        let wanted = name.to_lowercase();
-        if let Some((_, value)) = lowered.iter().find(|(key, _)| *key == wanted) {
-            if !value.trim().is_empty() {
-                return value.trim().to_string();
+        if let Some(value) = lowered.get(&name.to_lowercase()) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
             }
         }
     }
@@ -1115,7 +1257,12 @@ fn parse_csv_row(fields: FieldMap, raw: &str, lineno: usize) -> LogRecord {
         fields,
         ips: Vec::new(),
     };
-    if record.fields.get("ip").is_none() {
+    if record
+        .fields
+        .get("ip")
+        .map(|value| value.is_empty())
+        .unwrap_or(true)
+    {
         let lowered: Vec<(String, String)> = record
             .fields
             .iter()
@@ -1169,7 +1316,7 @@ pub fn detect_format(lines: &[String], name: &str) -> String {
     if suffix == ".csv" || suffix == ".tsv" {
         return "csv".into();
     }
-    if ceph_re().is_match(first) || Regex::new(r"(?:^|\s)ceph:\s").unwrap().is_match(first) {
+    if ceph_re().is_match(first) || ceph_detect_re().is_match(first) {
         return "ceph".into();
     }
     if apache_re().is_match(first) {
@@ -1222,9 +1369,6 @@ fn csv_split_line(line: &str, delimiter: char) -> Option<Vec<String>> {
         } else {
             current.push(ch);
         }
-    }
-    if in_quotes {
-        return None;
     }
     cells.push(current);
     Some(cells)
@@ -1349,56 +1493,142 @@ pub fn parse_text(text: &str, name: &str) -> LogFile {
     parse_lines(&lines, name, &fmt, text.len() as u64, MAX_RECORDS, false)
 }
 
-/// Parse a log file from disk (capped at ``limit`` records).
-pub fn parse_path<P: AsRef<Path>>(path: P, limit: usize) -> LogFile {
-    let target = crate::paths::expanduser(&path.as_ref().to_string_lossy());
-    let meta = match fs::metadata(&target) {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CacheKey {
+    path: String,
+    mtime_ns: i128,
+    size: u64,
+    ctime_ns: i128,
+    limit: usize,
+}
+
+struct CacheEntry {
+    key: CacheKey,
+    log: Arc<LogFile>,
+}
+
+fn parse_cache() -> &'static Mutex<Vec<CacheEntry>> {
+    static CACHE: OnceLock<Mutex<Vec<CacheEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn file_meta_key(meta: &fs::Metadata) -> (i128, u64, i128) {
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos() as i128)
+        .unwrap_or(0);
+    #[cfg(unix)]
+    let ctime_ns = {
+        use std::os::unix::fs::MetadataExt;
+        meta.ctime() as i128 * 1_000_000_000 + meta.ctime_nsec() as i128
+    };
+    #[cfg(not(unix))]
+    let ctime_ns = meta
+        .created()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos() as i128)
+        .unwrap_or(0);
+    (mtime_ns, meta.len(), ctime_ns)
+}
+
+/// Parse a log file from disk, sharing the parsed result through a
+/// process-level LRU cache (keyed by path + mtime + size + ctime + limit).
+///
+/// The cached ``LogFile`` is immutable and handed out as an ``Arc`` so the
+/// five log handlers of one job never re-parse a large file.
+pub fn parse_path_shared<P: AsRef<Path>>(path: P, limit: usize) -> Arc<LogFile> {
+    let expanded_path = crate::paths::expanduser(&path.as_ref().to_string_lossy());
+    let expanded = expanded_path.to_string_lossy().to_string();
+    let meta = match fs::metadata(&expanded_path) {
         Ok(meta) => meta,
         Err(_) => {
-            return LogFile {
-                path: target.to_string_lossy().to_string(),
+            return Arc::new(LogFile {
+                path: expanded,
                 format: "plain".into(),
                 ..Default::default()
-            }
+            })
         }
     };
-    let bytes = match fs::read(&target) {
+    let limit = limit.max(1);
+    let (mtime_ns, size, ctime_ns) = file_meta_key(&meta);
+    let key = CacheKey {
+        path: expanded.clone(),
+        mtime_ns,
+        size,
+        ctime_ns,
+        limit,
+    };
+    {
+        let cache = parse_cache().lock();
+        if let Some(entry) = cache.iter().find(|entry| entry.key == key) {
+            return entry.log.clone();
+        }
+    }
+    let bytes = match fs::read(&expanded_path) {
         Ok(bytes) => bytes,
         Err(_) => {
-            return LogFile {
-                path: target.to_string_lossy().to_string(),
+            return Arc::new(LogFile {
+                path: expanded,
                 format: "plain".into(),
                 size: meta.len(),
                 ..Default::default()
-            }
+            })
         }
     };
     let text = String::from_utf8_lossy(&bytes);
-    let limit = limit.max(1);
     let mut lines: Vec<String> = Vec::new();
+    let mut head: Vec<String> = Vec::new();
     let mut truncated = false;
     for (index, line) in text.lines().enumerate() {
-        if index >= limit {
-            truncated = true;
-            break;
+        let cleaned = line.trim_end_matches('\r');
+        if head.len() < 200 && !cleaned.trim().is_empty() {
+            head.push(cleaned.to_string());
         }
-        lines.push(line.trim_end_matches('\r').to_string());
+        if index < limit {
+            lines.push(cleaned.to_string());
+        } else {
+            truncated = true;
+            if head.len() >= 200 {
+                break;
+            }
+        }
     }
-    let head: Vec<String> = lines
-        .iter()
-        .filter(|line| !line.trim().is_empty())
-        .take(200)
-        .cloned()
-        .collect();
-    let fmt = detect_format(&head, &target.to_string_lossy());
-    parse_lines(
+    let fmt = detect_format(&head, &expanded);
+    let log = Arc::new(parse_lines(
         &lines,
-        &target.to_string_lossy(),
+        &expanded,
         &fmt,
         meta.len(),
         limit,
         truncated,
-    )
+    ));
+    {
+        let mut cache = parse_cache().lock();
+        if let Some(entry) = cache.iter_mut().find(|entry| entry.key == key) {
+            entry.log = log.clone();
+        } else {
+            cache.insert(
+                0,
+                CacheEntry {
+                    key,
+                    log: log.clone(),
+                },
+            );
+            cache.truncate(8);
+        }
+    }
+    log
+}
+
+/// Parse a log file from disk (capped at ``limit`` records).
+///
+/// Returns an owned, independent ``LogFile`` (mutating it never leaks into
+/// the shared parse cache), matching Python's ``parse_path`` isolation.
+pub fn parse_path<P: AsRef<Path>>(path: P, limit: usize) -> LogFile {
+    (*parse_path_shared(path, limit)).clone()
 }
 
 #[cfg(test)]

@@ -4,11 +4,15 @@
 //! [`handler_registry`]; unported handlers are handled by the registry itself
 //! (warn + continue).
 
+pub mod audit;
 pub mod common;
 pub mod crypto;
+pub mod evidence;
 pub mod flag_deep;
+pub mod forensics;
 pub mod http;
 pub mod http_files;
+pub mod logs;
 pub mod pyutil;
 pub mod sql;
 pub mod text_decode;
@@ -55,6 +59,14 @@ pub fn handler_registry() -> HandlerRegistry {
     registry.register("sql.binary", sql::binary as HandlerFn);
     registry.register("sql.log_analysis", sql::log_analysis as HandlerFn);
     registry.register("text_scan.deep", flag_deep::deep_scan as HandlerFn);
+    registry.register("logs.summary", logs::summary as HandlerFn);
+    registry.register("logs.entities", logs::entities as HandlerFn);
+    registry.register("logs.anomalies", logs::anomalies as HandlerFn);
+    registry.register("logs.iocs", logs::iocs as HandlerFn);
+    registry.register("audit.correlate", audit::correlate as HandlerFn);
+    registry.register("forensics.log_import", evidence::log_import as HandlerFn);
+    registry.register("forensics.correlate", forensics::correlate as HandlerFn);
+    registry.register("forensics.timeline", forensics::timeline as HandlerFn);
     registry
 }
 

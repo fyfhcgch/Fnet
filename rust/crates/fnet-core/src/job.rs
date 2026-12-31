@@ -1281,6 +1281,8 @@ impl JobManager {
             let mut job = job_ref.lock();
             job.progress = (base + span * (value as f64 / 100.0)) as i32;
         });
+        let prior_findings = job_arc.lock().findings.clone();
+        let prior_len = prior_findings.len();
         let mut ctx = FeatureContext::new(
             self.inner.config.clone(),
             log.clone() as Arc<dyn LogSink>,
@@ -1292,13 +1294,23 @@ impl JobManager {
             output_dir,
             kind,
         );
-        ctx.existing_findings = job_arc.lock().findings.clone();
+        // Python hands every handler the job's shared findings list: later
+        // handlers read earlier results (forensics.correlate / log_import)
+        // and the log features share one findings budget.  ``existing_findings``
+        // keeps a prior-only snapshot for handlers that scan earlier results.
+        ctx.existing_findings = prior_findings.clone();
+        ctx.findings = prior_findings;
         let outcome = self.inner.handlers.dispatch(&mut ctx, &feature.handler);
         let outcome = match outcome {
             HandlerOutcome::Ok if ctx.cancelled() => HandlerOutcome::Cancelled,
             other => other,
         };
-        let findings = ctx.take_findings();
+        let all = ctx.take_findings();
+        let findings = if all.len() > prior_len {
+            all[prior_len..].to_vec()
+        } else {
+            Vec::new()
+        };
         FeatureRun { outcome, findings }
     }
 
