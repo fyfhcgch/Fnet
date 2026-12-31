@@ -12,9 +12,8 @@ Fnet 有 **57 个复选框功能**，按 **14 个分类**组织；另有若干�
 
 想按赛题类型挑选功能，可以直接看文末的[选择建议](#选择建议)。
 
-> **主实现为 Rust 版 `fnet-rs`**：本页 57 个复选框功能、9 个 `protocols.*` 处理器与
-> 7 个额外处理器在 Rust 版本中均有实现，CLI 参数与功能行为与 Python 版对齐；Python
-> 版保留为差分 oracle。构建与已知差异（如 `POST /api/smb/decrypt` 尚未实现 SMB3
+> **Rust 实现 `fnet-rs`**：本页 57 个复选框功能、9 个 `protocols.*` 处理器与 7 个
+> 额外处理器均已实现。构建与已知差异（如 `POST /api/smb/decrypt` 尚未实现 SMB3
 > 解密、规则正则不支持前后向断言）见
 > [Rust 加速版]({{ '/manual/rust/' | relative_url }})。
 

@@ -7,7 +7,7 @@ HOST="${FNET_HOST:-0.0.0.0}"
 PORT="${FNET_PORT:-8765}"
 
 if [ "$#" -gt 0 ]; then
-    exec python -m fnet "$@"
+    exec /app/fnet-rs "$@"
 fi
 
-exec python -m fnet --host "$HOST" --port "$PORT" --no-browser
+exec /app/fnet-rs --host "$HOST" --port "$PORT" --no-browser

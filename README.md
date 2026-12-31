@@ -2,26 +2,20 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-stable-orange.svg)](rust/Cargo.toml)
-[![Python 3.10+ (oracle)](https://img.shields.io/badge/python-3.10%2B%20oracle-3776AB.svg)](pyproject.toml)
 [![tshark](https://img.shields.io/badge/parsing-tshark-1f9cdb.svg)](https://www.wireshark.org/)
-[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey.svg)](pyproject.toml)
+[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey.svg)](rust/Cargo.toml)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/fyfhcgch/Fnet/pulls)
 
-Fnet 是一个面向 CTF 与流量取证的开源网络流量分析工具箱，主实现为 **Rust 重写版
-`fnet-rs`**（`rust/` Cargo workspace）：把常见赛题里的“找 flag、找凭据、解协议、
-还原文件”等操作集中到一个本地 WebUI 与命令行中。除了 pcap / pcapng 抓包，也可以
-直接分析 `.log` / `.txt` / `.jsonl` / `.csv` 文本日志。
+Fnet 是一个面向 CTF 与流量取证的开源网络流量分析工具箱，使用 **Rust** 实现
+（`rust/` Cargo workspace，二进制 `fnet-rs`）。它把常见赛题里的“找 flag、找凭据、
+解协议、还原文件”等操作集中到一个本地 WebUI 与命令行中。除了 pcap / pcapng 抓包，
+也可以直接分析 `.log` / `.txt` / `.jsonl` / `.csv` 文本日志。
 
-原有 Python 实现（`fnet/`）保留为差分测试 oracle 与兼容参考，CLI 契约、WebUI 页面
-与输出目录与 Rust 版一致；日常使用推荐 Rust 版（57 个功能全覆盖，10 MB 抓包约
-5.9x、64 MB 日志 4 项功能约 58x）。
-
-**English** — Fnet is a Rust-rewritten CTF and network forensics toolkit (`fnet-rs`
-in `rust/`): point it at a pcap/pcapng or a plain-text log, tick the checks you need,
-and read flags, credentials, reassembled files and decrypted traffic in a local
-WebUI or from the CLI. Capture parsing is delegated to `tshark`, while logs are
-handled by a built-in parser. The original Python implementation stays in `fnet/`
-as the parity-testing oracle.
+**English** — Fnet is a Rust CTF and network forensics toolkit (`fnet-rs` in `rust/`):
+point it at a pcap/pcapng or a plain-text log, tick the checks you need, and read
+flags, credentials, reassembled files and decrypted traffic in a local WebUI or
+from the CLI. Capture parsing is delegated to `tshark`, while logs are handled by
+a built-in parser.
 
 在线教程与功能介绍：<https://fyfhcgch.github.io/Fnet/>
 
@@ -31,9 +25,8 @@ as the parity-testing oracle.
 
 - **Rust stable** 工具链（edition 2021，用于构建 `fnet-rs`）
 - **`tshark`**（Wireshark 命令行工具，抓包功能必需；纯文本日志分析不需要）
-- Python 3.10+ 仅在运行 Python 版或差分测试脚本时需要，运行 `fnet-rs` 本身不需要
 
-### 2. 构建并运行 Rust 版（推荐）
+### 2. 构建并运行
 
 ```bash
 git clone https://github.com/fyfhcgch/Fnet
@@ -42,8 +35,8 @@ cd rust && cargo build --release && cd ..   # 产物：rust/target/release/fnet-
 ./rust/target/release/fnet-rs
 ```
 
-请从仓库根目录运行（或设置 `FNET_ASSETS=$PWD/fnet/assets`），以便找到 WebUI 静态
-页面、字典与默认配置。浏览器会自动打开 <http://127.0.0.1:8765>。下文示例把
+请从仓库根目录运行（或设置 `FNET_ASSETS=$PWD/rust/assets`），以便找到 WebUI
+静态页面、字典与默认配置。浏览器会自动打开 <http://127.0.0.1:8765>。下文示例把
 `./rust/target/release/fnet-rs` 简写为 `fnet-rs`；也可以
 `cargo install --path rust/crates/fnet-cli` 装进 `PATH`，或
 `alias fnet-rs=$PWD/rust/target/release/fnet-rs`。常用参数：
@@ -121,22 +114,7 @@ fnet-rs --pcap-over-ip 18000 --features checkBox_10
 结束，不再把失败伪装成“分析成功”。
 
 无界面分析、PCAP-over-IP 与 MCP server 三种命令行模式的详细说明见
-[`docs/CLI.md`](docs/CLI.md)，Rust 版的构建、覆盖范围、差分测试与已知差异见
-[`docs/RUST.md`](docs/RUST.md)。
-
-### 4. Python 版本（保留，差分 oracle）
-
-`fnet/` 保留为 Python 3.10+ 标准库实现，与 `fnet-rs` 共用同一套参数与输出契约，
-用于差分测试与兼容参考：
-
-```bash
-python3 -m fnet
-# 或安装成命令（PyPI 发行名为 fnet-ctf，安装后是 fnet 命令）
-pipx install fnet-ctf
-```
-
-Python 版与 `fnet-rs` 的等价写法是把 `fnet-rs` 换成 `python3 -m fnet`；两者的
-findings、报告日志行与产出文件由 `scripts/rust_parity.py` 持续对齐（当前 21/21 PASS）。
+[`docs/CLI.md`](docs/CLI.md)，架构、功能覆盖、已知差异见 [`docs/RUST.md`](docs/RUST.md)。
 
 报告与导出文件写入 `~/.cache/fnet/jobs/<job-id>/`，终端会列出
 `report.txt`、`report.md`、`report.html` 与结构化结果
@@ -154,8 +132,6 @@ fnet-rs --clean-cache
 ## WebUI 界面
 
 ![Fnet WebUI：左侧 57 个功能的勾选面板，右侧分析结果表格与统计图表](docs/images/webui.webp)
-
-`fnet-rs` 与 Python 版共用同一套 WebUI 静态页面与 `/api/*` 契约：
 
 | 区域       | 说明                                                                                                             |
 | ---------- | ---------------------------------------------------------------------------------------------------------------- |
@@ -200,41 +176,31 @@ Wireshark 时直接打开对应帧。
 YARA 子集（`strings`/`condition`、`any/all/N of them`、`$a and $b`）。命中
 结果会写入 findings 的“自定义规则”类别（包含规则名、帧号、协议与片段），
 并参与报告、CSV 导出与任务对比。规则文件路径保存在 `paths.rules_file`，
-也可用 `--rules` 为单次任务临时覆盖。
+也可用 `--rules` 为单次任务临时覆盖。依赖前后向断言或反向引用的正则会因 Rust
+`regex` 引擎限制被跳过。
 
 ### 任务对比与断点续跑
 
 `GET /api/compare?base=<id>&target=<id>` 会对比两个任务的 findings，返回
 `added`/`removed`/`common` 与按类别统计；WebUI 的“对比两个任务”与
 `--compare` 使用同一实现。任务在功能边界保存 `completed` 与
-`feature_status`，因此暂停后可以“继续”或 `--resume` 从断点恢复；无状态
-功能还能用 `--shards N` 按帧区间并行分析（Rust 版当前记录分片日志但尚未
-真正按帧切分，findings 与单分片一致）。
+`feature_status`，因此暂停后可以“继续”或 `--resume` 从断点恢复；`--shards N`
+目前记录分片日志但尚未真正按帧切分，findings 与单分片一致。
 
 ### 性能基准
 
-Rust 版基准由 `scripts/bench_rust.py` 生成并写入
-[`docs/RUST_PERFORMANCE.md`](docs/RUST_PERFORMANCE.md)：
+Rust 版基准见 [`docs/RUST_PERFORMANCE.md`](docs/RUST_PERFORMANCE.md)（Linux
+x86_64，24 线程，tshark 5.0.1）：
 
-| 输入 | 功能 | Python | Rust | 加速比 | 峰值 RSS（Py → Rust） |
-| --- | --- | ---: | ---: | ---: | --- |
-| 10 MB 抓包 | `checkBox_10,checkBox_30` | 2.73 s | 462 ms | **5.92x** | 406 MB → 161 MB |
-| 100 MB 抓包 | `checkBox_10,checkBox_30` | 5.87 s | 1.56 s | **3.75x** | 311 MB → 318 MB |
-| 64 MB 日志 | `checkBox_61..64` | 1.6 min | 1.70 s | **58.1x** | 243 MB → 308 MB |
+| 输入 | 功能 | Rust 耗时 | Rust 峰值 RSS | findings |
+| --- | --- | ---: | ---: | ---: |
+| 10 MB 抓包 | `checkBox_10,checkBox_30` | 462 ms | 161.2 MB | 210 |
+| 100 MB 抓包 | `checkBox_10,checkBox_30` | 1.56 s | 317.6 MB | 210 |
+| 64 MB 日志 | `checkBox_61..64` | 1.70 s | 308.1 MB | 32 |
 
-10 MB 与 64 MB 日志的 findings 与 Python 版完全一致；100 MB 抓包上 Python
-`checkBox_10` 受 tshark 5.0.1 大文件分块问题影响返回 0 findings，Rust 原生流式
-扫描返回 210 findings。重新生成与差分验证：
-
-```bash
-python3 scripts/rust_parity.py --compare-report          # 21/21 PASS
-python3 scripts/bench_rust.py --sizes 10,100 --log-size-mb 64 \
-    --out docs/RUST_PERFORMANCE.md
-```
-
-Python 版的历史基准见 [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)（由
-`scripts/bench.py --sizes 10,100,1000 --features default` 生成）。Rust 版覆盖
-范围、已知差异与 CI 说明见 [`docs/RUST.md`](docs/RUST.md)。
+Rust 版对 `checkBox_10` 默认走原生流式 pcap 扫描（无法原生还原的协议自动回退
+tshark），日志解析带缓存，协议解析与加解密为原生实现。完整说明见
+[`docs/RUST.md`](docs/RUST.md)。
 
 ## 外部工具
 
@@ -250,13 +216,13 @@ Python 版的历史基准见 [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)（由
 | `etl2pcapng`           | Windows ETL 转 pcapng            | 可选     |
 | `pyrdp-player`         | RDP 会话回放                     | 可选     |
 
-用 `fnet-rs --doctor`（或 `python3 -m fnet --doctor`）查看本机检测结果；缺失的
-可选工具只会让对应功能降级，不影响其它分析。
+用 `fnet-rs --doctor` 查看本机检测结果；缺失的可选工具只会让对应功能降级，
+不影响其它分析。
 
 ## 功能一览
 
-Rust 版 `fnet-rs` 已覆盖全部 **57 个复选框功能**、9 个 `protocols.*` 协议处理器与
-7 个额外处理器（共 73 个已注册 handler）。完整列表与每个功能的输入/输出、依赖见
+`fnet-rs` 覆盖全部 **57 个复选框功能**、9 个 `protocols.*` 协议处理器与 7 个额外
+处理器（共 73 个已注册 handler）。完整列表与每个功能的输入/输出、依赖见
 [`docs/FEATURES.md`](docs/FEATURES.md)。分类概览：
 
 - **文本 / HTTP**：关键字与编码识别、深度 flag 扫描（重组流/导出文件/二进制载荷，带来源与置信度）、HTTP 请求响应提取、登录凭据、Basic 认证。
@@ -278,63 +244,35 @@ Rust 版 `fnet-rs` 已覆盖全部 **57 个复选框功能**、9 个 `protocols.
 
 ```
 Fnet/
-├── rust/                  Rust 主实现（Cargo workspace，fnet-rs）
+├── rust/                  Rust 实现（Cargo workspace，fnet-rs）
 │   ├── crates/fnet-core/      配置/注册表/findings/报告/tshark/pcap/日志/任务/规则
 │   ├── crates/fnet-features/  57 个复选框功能 + protocols.* + 额外处理器
 │   ├── crates/fnet-web/       axum WebUI API、MCP stdio、PCAP-over-IP、实时抓包
-│   ├── crates/fnet-cli/       fnet-rs 二进制（对齐 Python CLI 契约）
-│   └── crates/fnet-bench/     原生 pcap 读取/解码微基准
-├── fnet/                  Python 实现（保留为差分 oracle 与兼容参考）
-│   ├── __main__.py        python -m fnet
-│   ├── cli.py             参数解析、无界面运行、启动 WebUI
-│   ├── app.py             对象图组装（WebUI/CLI/测试共用）
-│   ├── jobs.py            后台任务、进度、取消、断点/分片、对比、报告与导出
-│   ├── live.py            tshark 实时抓包控制器
-│   ├── findings.py        结构化结果（类别、级别、筛选、CSV）
-│   ├── report.py          纯文本/Markdown/HTML 报告渲染与章节选择
-│   ├── config.py          config.ini 读写与默认值
-│   ├── features/          57 个分析功能（按主题拆分）
-│   ├── tools/runner.py    外部工具发现与 tshark 封装
-│   ├── utils/             编解码、AES/RC4/MD4/RSA、pcap、TCP 流重组、
-│   │                      MySQL/Kerberos/邮件/隧道/WPA/规则/日志解析
-│   ├── webui/             HTTP 服务与静态页面（Rust 版复用同一静态前端）
-│   └── assets/            字典、Shiro 密钥、图标、默认配置
-├── docs/                  架构、功能、WebUI、安全说明、Rust 差分与基准
-├── scripts/               样例抓包生成、性能基准、Rust 差分/基准脚本
-├── tests/                 单元测试、API 冒烟测试与样例 pcap
-└── packaging/             Linux 桌面入口与安装脚本；install.ps1 为 Windows 一键安装
+│   ├── crates/fnet-cli/       fnet-rs 二进制
+│   ├── crates/fnet-bench/     原生 pcap 读取/解码微基准
+│   ├── assets/                字典、Shiro 密钥、图标、默认配置
+│   └── webui/static/          WebUI 单页前端（app.js / style.css / index.html）
+├── docs/                  架构、功能、WebUI、安全、Rust 与发布说明
+├── manual/                GitHub Pages 用户教程源文件
+├── tests/data/            样例抓包与日志夹具（Rust 测试使用）
+└── 安装/构建见 README 与 manual/install.md
 ```
 
 ## 开发与测试
 
-Rust 主实现（在仓库根目录执行）：
-
 ```bash
-cd rust && cargo test --workspace && cargo build --release && cd ..
-python3 scripts/rust_parity.py --compare-report          # Python vs Rust 差分：21/21 PASS
-python3 scripts/bench_rust.py --sizes 10,100 --log-size-mb 64 \
-    --out docs/RUST_PERFORMANCE.md
+cd rust
+cargo test --workspace        # 365 项单元/契约/快照测试
+cargo build --release         # 产物：rust/target/release/fnet-rs
+cd ..
+node --check rust/webui/static/app.js
 ```
 
 Rust 测试覆盖核心基础设施（82 项）、功能处理器与协议/加解密单元测试（254 项）、
-Python oracle 快照（7 项）、WebUI API/MCP（19 项）与 CLI（3 项），共 365 项；CI 的
-`Rust workspace` job 在 ubuntu-24.04 上安装 `tshark` 后运行 `cargo test --workspace
---locked`、release 构建、CLI 冒烟与 Python-vs-Rust 差分冒烟。
-
-Python 实现保留为差分 oracle，仍会运行完整的 Python 回归测试：
-
-```bash
-python3 -m pip install -e '.[samples]'   # 安装测试所需的 scapy
-python3 scripts/make_samples.py          # 生成 tests/data/*.pcap
-python3 -m unittest discover -s tests -v
-node --check fnet/webui/static/app.js    # 前端语法检查
-```
-
-`tests/test_hygiene.py` 是仓库级门禁：版本号三方同步、`fnet/` 顶层禁止第三方 import、
-可选依赖必须惰性导入且带回退、全模块导入冒烟，以及 README / `docs/FEATURES.md` /
-首页与 `manual/features.md` 的功能计数必须与 `FEATURES` 一致。CI 在 Python
-3.10–3.13 上安装 `tshark` 后运行 Python 全量测试，另有 Windows smoke 与 Docker
-构建 job；Docker 镜像与 Compose 文件位于仓库根目录。
+快照/样例断言（7 项）、WebUI API/MCP（19 项）与 CLI（3 项），共 365 项。CI 在
+ubuntu-24.04 上安装 `tshark` 后运行 `cargo test --workspace --locked`、release
+构建与 CLI 冒烟，并构建/冒烟测试 Docker 镜像（镜像内同样运行 `fnet-rs` + tshark）。
+GitHub Pages 站点由 `master` 根目录的 `index.md`、`manual/` 与 `_config.yml` 构建。
 
 ## 许可证
 

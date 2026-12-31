@@ -5,10 +5,9 @@ permalink: /manual/
 description: Fnet 用户教程：从安装、实战分析到 WebUI、功能与命令行。
 ---
 
-Fnet 的主实现是 Rust 重写版 [`fnet-rs`]({{ '/manual/rust/' | relative_url }})：它提供
+Fnet 使用 Rust 实现 [`fnet-rs`]({{ '/manual/rust/' | relative_url }})：它提供
 **WebUI**（交互式分析、看图表和整理报告）与**命令行**（脚本化与批量处理）两条使用
-路径，两者共用同一套功能与输出目录。Python 版保留为差分测试 oracle，CLI 参数、
-WebUI 与输出目录与 Rust 版一致。
+路径，两者共用同一套功能与输出目录。
 
 ## 从哪里开始
 
@@ -57,7 +56,7 @@ WebUI 与输出目录与 Rust 版一致。
   <li>
     <a href="{{ '/manual/rust/' | relative_url }}">
       <strong>Rust 加速版</strong>
-      <span>构建 fnet-rs、功能覆盖、差分测试、性能基准与已知差异</span>
+      <span>构建 fnet-rs、功能覆盖、测试、性能基准与已知差异</span>
     </a>
   </li>
   <li>

@@ -5,61 +5,64 @@
 
 ## 开发环境
 
-- Python 3.10 及以上，`tshark` 在 `PATH` 中（`sudo apt install tshark`）
-- **运行时不需要任何第三方 Python 包**，请保持这一点
-- 只有生成样例抓包时才需要 scapy：`python3 -m pip install -e '.[samples]'`
+- Rust stable 工具链（edition 2021）与 `tshark`（`sudo apt install tshark`）
+- 仓库只包含 Rust 实现、WebUI 静态前端与抓包夹具，不需要其他运行时
 
 ```bash
-python3 -m fnet --no-browser                     # 启动 WebUI
-FNET_HOME=/tmp/fnet-dev python3 -m fnet          # 用临时目录隔离配置/日志
-python3 -m fnet --list-features                  # 查看 57 个功能的复选框编号
-python3 -m fnet --doctor                         # 检查 tshark/java/hashcat 等
-python3 -m unittest discover -s tests -v         # 全量测试
-python3 -m unittest tests.test_codec.CodecTest.test_base64 -v   # 单个用例
+cd rust
+cargo build --release --workspace          # 产物：rust/target/release/fnet-rs
+cargo test --workspace                     # 全量测试
+cd ..
+FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet-rs --no-browser
+FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet-rs --list-features
+FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet-rs --doctor
+node --check rust/webui/static/app.js
 ```
 
-`tests/data/*.pcap` 是纳入版本库的样例，改动需刻意为之：
-`python3 scripts/make_samples.py`。
+`tests/data/*` 是纳入版本库的抓包/日志夹具，Rust 测试直接引用，改动需刻意为之。
 
 ## 目录速览
 
 | 路径 | 作用 |
 | --- | --- |
-| `fnet/app.py` | 对象图组装，WebUI/CLI/测试共用 |
-| `fnet/features/registry.py` | 唯一的 57 个功能清单（含复选框编号） |
-| `fnet/features/` | 各分析功能，按主题分模块 |
-| `fnet/tools/runner.py` | 外部工具与 `tshark` 封装 |
-| `fnet/webui/` | HTTP 服务与前端静态页 |
-| `fnet/report.py` | 纯文本 / Markdown / HTML 报告 |
-| `tests/` | 单元测试、API 冒烟与样例抓包 |
+| `rust/crates/fnet-core/` | 路径/配置/注册表/findings/报告/tshark/pcap/日志/任务/规则/编解码 |
+| `rust/crates/fnet-features/` | 57 个复选框功能、9 个 `protocols.*` 与 7 个额外处理器 |
+| `rust/crates/fnet-web/` | axum WebUI API、MCP stdio、PCAP-over-IP、实时抓包 |
+| `rust/crates/fnet-cli/` | `fnet-rs` 二进制与参数解析 |
+| `rust/assets/` | 字典、Shiro 密钥、图标、默认配置 |
+| `rust/webui/static/` | WebUI 单页前端（`index.html` / `app.js` / `style.css`） |
+| `docs/` | 架构、功能、WebUI、安全、Rust 与发布说明 |
+| `manual/` + `index.md` + `_config.yml` | GitHub Pages 教程站点源文件 |
+| `tests/data/` | Rust 测试使用的抓包与日志夹具 |
 
 ## 新增一个分析功能
 
-1. 在 `fnet/features/` 下实现处理函数，签名为 `def handler(ctx: FeatureContext) -> None`。
-2. 用 `fnet/features/common.py` 的 `tshark_rows` / `table` / `csv_rows` 取数据，
-   不要自己拼 `subprocess` 调用 `tshark`。
+1. 在 `rust/crates/fnet-features/src/` 下实现处理函数，签名为
+   `fn handler(ctx: &mut FeatureContext)`。
+2. 用 `fnet-features/src/common.rs` 的 `tshark_rows` / `table` / `csv_rows` 取数据，
+   不要直接拼 `Command::new("tshark")`；子进程调用保持参数数组、无 shell。
 3. 用 `ctx.report(...)` 写日志，`ctx.write_output(...)` 存产出，循环里调用
-   `ctx.check_cancel()`；值得汇总的结果用 `ctx.add_finding(kind, summary, ...)`。
-4. 在 `fnet/features/registry.py:FEATURES` 注册，复选框 ID 是历史遗留的稀疏编号，
-   **不要重编号**。
-5. 同步更新 `docs/FEATURES.md`、README 中的功能统计，以及
-   `tests/test_registry.py`、`tests/test_api.py`、`tests/test_site.py` 里的断言。
-6. 为新增协议补充 `tests/data/` 样例与端到端断言。
+   `ctx.check_cancel()`；值得汇总的结果用 `ctx.add_finding(...)`。
+4. 在 `rust/crates/fnet-features/src/lib.rs:handler_registry()` 注册；复选框 ID 是
+   历史遗留的稀疏编号，**不要重编号**。
+5. 同步更新 `rust/crates/fnet-core/src/registry.rs`、`docs/FEATURES.md`、README、
+   `manual/features.md`（以及首页 `index.md` 的分类徽章数字）与测试。
+6. 为新增协议补充 `tests/data/` 样例与 `cargo test` 断言。
 
 ## 代码约定
 
-- 仅使用 Python 标准库；确需外部能力时优先复用已有的 `tshark` 与可选工具探测。
-- 界面文案、日志、报告使用中文，保持术语一致。
-- 子进程调用使用参数数组，不要 `shell=True`（兼容 Windows）。
-- 报告渲染必须对来自抓包的所有文本做 HTML 转义。
-- 提交前跑通全量测试；失败的处理函数会被记录并继续，测试应断言日志与产出，
-  而不是断言异常。
+- 界面文案、日志、报告使用中文，保持术语一致；HTML 报告必须对来自抓包的所有文本
+  做 HTML 转义。
+- 不引入其他语言的运行时代码或脚本；需要工具时优先复用 `tshark` 与可选外部工具探测。
+- 报告渲染与 WebUI API 的错误格式保持一致：`{"ok": false, "error": "..."}`。
+- 提交前跑通 `cd rust && cargo test --workspace`；单个处理函数失败会被记录并继续，
+  测试应断言日志与产出，而不是断言异常。
 
 ## 提交与 PR
 
 - 提交信息用一句中文概括改动，必要时在正文补充动机与影响。
 - PR 描述里写明：改了什么、为什么、如何验证（命令或截图）。
-- 不要提交 `__pycache__`、缓存目录、个人配置或与改动无关的文件。
+- 不要提交 `rust/target`、缓存目录、个人配置或与改动无关的文件。
 
 ## 安全与合法使用
 

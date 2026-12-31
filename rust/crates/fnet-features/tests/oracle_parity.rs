@@ -1,8 +1,7 @@
 //! Oracle parity checks against the Python implementation's outputs.
 //!
-//! Expected values were captured from ``python3 -m fnet -C <capture>
-//! --features ... --json`` on the tracked sample captures.  The tests skip
-//! when ``tshark`` is unavailable.
+//! Expected values were captured from the pre-migration oracle outputs on
+//! the tracked sample captures. The tests skip when ``tshark`` is unavailable.
 
 use std::path::PathBuf;
 use std::sync::Arc;

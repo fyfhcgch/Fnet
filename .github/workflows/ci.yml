@@ -14,91 +14,21 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    name: Python ${{ matrix.python-version }}
-    # Pin to 24.04: the 26.04 image ships an enforcing AppArmor profile for
-    # /usr/bin/tshark that only allows reads under /tmp, so tshark cannot open
-    # the fixtures in tests/data (see PyPCAPKit issue #2019).
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python-version }}
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-      - name: Install tshark
-        run: |
-          sudo debconf-set-selections <<< "wireshark-common wireshark-common/install-setuid boolean false"
-          sudo DEBIAN_FRONTEND=noninteractive apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tshark
-          tshark -v | head -2
-      - name: Install Fnet
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e .
-      - name: Byte-compile
-        # -W error::SyntaxWarning 让 ``\=`` 这类无效转义直接失败，
-        # 避免 Python 3.12+ 才暴露的隐性语法问题。
-        run: python -W error::SyntaxWarning -m compileall -q fnet scripts
-      - name: JavaScript syntax check
-        run: node --check fnet/webui/static/app.js
-      - name: Repo invariants (version sync / stdlib-only / import smoke)
-        run: python -m unittest tests.test_hygiene -v
-      - name: Unit tests
-        run: python -m unittest discover -s tests -v
-
-  windows:
-    name: Windows smoke
-    # pyproject declares Windows support; this job is a blocking gate that
-    # keeps subprocess calls argument-array/shell-free on Windows (see
-    # AGENTS.md).  Chocolatey + Wireshark installs can be slow, so give the
-    # job its own 30-minute timeout instead of relying on the default.
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Install tshark
-        shell: pwsh
-        run: |
-          choco install -y wireshark --no-progress
-          Add-Content $env:GITHUB_PATH "C:\Program Files\Wireshark"
-      - name: Install Fnet
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e .
-      - name: Doctor
-        run: python -m fnet --doctor
-      - name: Unit tests
-        run: python -m unittest discover -s tests -v
-
   rust:
     name: Rust workspace
+    # Pin to 24.04: the 26.04 image ships an enforcing AppArmor profile for
+    # /usr/bin/tshark that only allows reads under /tmp, so tshark cannot open
+    # the fixtures in tests/data.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
       - name: Install tshark
         run: |
           sudo debconf-set-selections <<< "wireshark-common wireshark-common/install-setuid boolean false"
           sudo DEBIAN_FRONTEND=noninteractive apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tshark
           tshark -v | head -2
-      - name: Install Fnet (Python oracle)
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e .
       - name: Cargo test
         working-directory: rust
         run: cargo test --workspace --locked
@@ -110,16 +40,11 @@ jobs:
           FNET_HOME="$(mktemp -d)" rust/target/release/fnet-rs --list-features
           FNET_HOME="$(mktemp -d)" rust/target/release/fnet-rs \
             -C tests/data/http_ntlm.pcap --features checkBox_10,checkBox_30 --json >/dev/null
-      - name: Parity smoke (Python vs Rust)
-        run: |
-          python3 scripts/rust_parity.py --no-all-pass --no-log-fixture \
-            --fixtures tests/data/dns_arp_icmp.pcap,tests/data/http_ntlm.pcap \
-            --features checkBox_10,checkBox_30 --compare-report
 
   docker:
     name: Docker image
     runs-on: ubuntu-latest
-    needs: test
+    needs: rust
     steps:
       - uses: actions/checkout@v4
       - name: Build image
@@ -127,7 +52,7 @@ jobs:
       - name: Smoke test image
         run: |
           docker run -d --name fnet-ci -p 127.0.0.1:18765:8765 fnet:ci
-          for i in $(seq 1 30); do
+          for i in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:18765/api/health; then exit 0; fi
             sleep 1
           done
@@ -143,7 +68,7 @@ jobs:
     # The WebUI inside the container still binds loopback by default; see the
     # Dockerfile comments.
     runs-on: ubuntu-latest
-    needs: test
+    needs: rust
     if: github.event_name == 'workflow_dispatch' ||
         startsWith(github.ref, 'refs/tags/v')
     permissions:

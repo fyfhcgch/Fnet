@@ -14,10 +14,10 @@ fnet-rs --no-browser    # 只启动服务
 FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs --no-browser
 ```
 
-`fnet-rs` 是 Rust 主实现，WebUI 与 `/api/*` 契约和 Python 版一致；Python 版等价命令为
-`python3 -m fnet`。WebUI 默认只监听本机，启动时生成随机 token 并注入页面，所有写
-操作都要带 `X-Fnet-Token`。服务用 Ctrl+C 停止，也可以在“文件”菜单里选择“停止 WebUI
-服务”。构建与已知差异见 [Rust 加速版]({{ '/manual/rust/' | relative_url }})。
+`fnet-rs` 是 Rust 实现，WebUI 与 `/api/*` 均为其原生后端。WebUI 默认只监听本机，
+启动时生成随机 token 并注入页面，所有写操作都要带 `X-Fnet-Token`。服务用 Ctrl+C
+停止，也可以在“文件”菜单里选择“停止 WebUI 服务”。构建与已知差异见
+[Rust 加速版]({{ '/manual/rust/' | relative_url }})。
 
 ## 界面分区
 

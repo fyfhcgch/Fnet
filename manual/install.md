@@ -7,19 +7,15 @@ description: 安装 Fnet：构建 Rust 版 fnet-rs、tshark 依赖、可选工�
 
 ## 系统要求
 
-Fnet 的主实现是 Rust 重写版 `fnet-rs`（`rust/` Cargo workspace），Python 版保留为
-差分测试 oracle 与兼容参考。
+Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet-rs`）。
 
 | 项目 | 要求 |
 | --- | --- |
 | Rust | stable 工具链（edition 2021，用于构建 `fnet-rs`） |
 | 协议解析 | `tshark`（Wireshark 自带；抓包功能必需，纯日志分析不需要） |
-| Python | 可选：运行 `fnet-rs` 不需要；仅 Python 版与差分脚本需要 3.10+ |
-| 第三方 Python 包 | 运行时**不需要**，Python 版全部使用标准库 |
 | 磁盘 | 约 10 MB 程序文件 + Rust 构建产物；分析产出写入用户缓存目录 |
 
-`tshark` 是抓包分析必需的依赖，Rust 版与 Python 版都通过它做协议字段解析；文本
-日志由内置解析器处理，不依赖 `tshark`。
+`tshark` 是抓包分析必需的依赖；文本日志由内置解析器处理，不依赖 `tshark`。
 
 ### 安装 tshark
 
@@ -58,7 +54,7 @@ cd rust && cargo build --release && cd ..    # 产物：rust/target/release/fnet
 ```
 
 默认监听 `127.0.0.1:8765` 并自动打开浏览器。请从仓库根目录运行 `fnet-rs`（或设置
-`FNET_ASSETS=$PWD/fnet/assets`），以便找到 WebUI 静态页面、字典与默认配置。
+`FNET_ASSETS=$PWD/rust/assets`），以便找到 WebUI 静态页面、字典与默认配置。
 常用参数：
 
 ```bash
@@ -81,22 +77,7 @@ alias fnet-rs=$PWD/rust/target/release/fnet-rs
   除非在隔离环境，不要把 <code>--host</code> 改成 <code>0.0.0.0</code>。
 </p>
 
-## Python 版本（保留，差分 oracle）
-
-原有 Python 3.10+ 标准库实现保留在 `fnet/`，CLI 参数、WebUI 页面与输出目录与
-Rust 版一致，作为差分测试 oracle 与兼容参考：
-
-```bash
-python3 -m fnet
-# 或安装成命令（PyPI 发行名是 fnet-ctf，安装后仍是 fnet 命令）
-pipx install fnet-ctf
-# 或从源码
-python3 -m pip install .
-fnet
-```
-
-下文命令默认使用 Rust 版 `fnet-rs`；Python 版等价写法是把 `fnet-rs` 换成
-`python3 -m fnet`。Rust 版的完整说明、功能覆盖与已知差异见
+Rust 版的完整说明、功能覆盖、测试与已知差异见
 [Rust 加速版]({{ '/manual/rust/' | relative_url }})。
 
 ## 第一次分析

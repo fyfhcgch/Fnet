@@ -340,7 +340,7 @@ pub fn shiro(ctx: &mut FeatureContext) {
         return;
     }
     if mode != "diy" && keys.is_empty() {
-        ctx.report("没有可用的 Shiro 密钥，请检查 fnet/assets/shiro_keys.txt", "error");
+        ctx.report("没有可用的 Shiro 密钥，请检查 assets/shiro_keys.txt", "error");
         return;
     }
     if mode != "diy" {

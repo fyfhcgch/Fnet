@@ -99,7 +99,7 @@
       crack_no_hashcat: "未找到 hashcat，请先安装或在设置中指定路径",
       crack_password: "密码", crack_copied: "密码已复制",
       ntlmcrack_button: "用 NTLM 离线破解", ntlmcrack_title: "NetNTLMv2 离线破解",
-      ntlmcrack_hint: "纯 Python 本地计算（hashcat 的离线回退），速度较慢；"
+      ntlmcrack_hint: "本地 Rust 计算（hashcat 的离线回退），速度较慢；"
         + "建议填入候选口令列表，或把尝试上限设低。大量候选请改用 hashcat -m 5600。",
       ntlmcrack_candidates: "候选口令（可选，逗号/分号分隔）",
       ntlmcrack_min_len: "最小长度", ntlmcrack_max_len: "最大长度",
@@ -228,7 +228,7 @@
       crack_password: "Password", crack_copied: "Password copied",
       ntlmcrack_button: "Crack NTLM locally",
       ntlmcrack_title: "NetNTLMv2 offline cracking",
-      ntlmcrack_hint: "Pure-Python local computation (hashcat fallback) is slow; "
+      ntlmcrack_hint: "Local Rust computation (hashcat fallback) is slow; "
         + "prefer a candidate list or keep the attempt cap low. Use hashcat "
         + "-m 5600 for large runs.",
       ntlmcrack_candidates: "Candidates (optional, comma/semicolon separated)",

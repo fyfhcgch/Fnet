@@ -1,11 +1,11 @@
-//! HTTP WebUI server for the Rust port of Fnet.
+//! HTTP WebUI server for Fnet.
 //!
-//! Serves the existing Python SPA (``fnet/webui/static`` with ``__TOKEN__``,
+//! Serves the bundled SPA (``rust/webui/static`` with ``__TOKEN__``,
 //! ``__NONCE__``, ``__VERSION__`` and ``__APP__`` substitution) and the full
-//! JSON API of ``fnet/webui/server.py``: token-protected endpoints behind
-//! ``X-Fnet-Token`` / ``?token=``, streaming uploads, analysis jobs, batch
-//! queue, findings, reports, packet navigation, live capture, rules,
-//! annotations and cracking services.
+//! JSON API: token-protected endpoints behind ``X-Fnet-Token`` /
+//! ``?token=``, streaming uploads, analysis jobs, batch queue, findings,
+//! reports, packet navigation, live capture, rules, annotations and cracking
+//! services.
 
 pub mod crack;
 pub mod live;
@@ -100,16 +100,16 @@ pub fn find_static_dir() -> PathBuf {
     if let Some(parent) = paths::assets_dir().parent() {
         candidates.push(parent.join("webui").join("static"));
     }
-    candidates.push(paths::project_root().join("fnet").join("webui").join("static"));
+    candidates.push(paths::project_root().join("rust").join("webui").join("static"));
     if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("fnet").join("webui").join("static"));
+        candidates.push(cwd.join("rust").join("webui").join("static"));
     }
     candidates.push(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
             .join("..")
-            .join("fnet")
+            .join("rust")
             .join("webui")
             .join("static"),
     );
@@ -121,7 +121,7 @@ pub fn find_static_dir() -> PathBuf {
     candidates
         .into_iter()
         .next()
-        .unwrap_or_else(|| PathBuf::from("fnet/webui/static"))
+        .unwrap_or_else(|| PathBuf::from("rust/webui/static"))
 }
 
 impl AppState {

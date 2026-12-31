@@ -9,10 +9,8 @@ description: Fnet 无界面用法：参数、功能选择、参数传递、批�
 终端，适合批量处理、脚本和没有图形界面的机器。第一次使用建议先跟着
 [实战教程]({{ '/manual/tutorial/' | relative_url }})走一遍。
 
-下文命令使用 Rust 主实现 `fnet-rs`（构建见[安装与启动]({{ '/manual/install/' | relative_url }})，
-下文的 `fnet-rs` 指 `rust/target/release/fnet-rs`，可加入 `PATH` 或设置别名）。
-Python 版保留为差分 oracle，等价命令只需把 `fnet-rs` 换成 `python3 -m fnet`，参数与
-输出完全一致。
+下文命令使用 `fnet-rs`（构建见[安装与启动]({{ '/manual/install/' | relative_url }})；
+`fnet-rs` 指 `rust/target/release/fnet-rs`，可加入 `PATH` 或设置别名）。
 
 ## 基本用法
 
@@ -45,12 +43,11 @@ HTML 报告: .../report.html
 共记录 42 条结构化结果（WebUI 的“分析结果”页可排序筛选）
 ```
 
-## Rust 版与 Python 版
+## 功能与参数覆盖
 
-`fnet-rs` 是主实现：全部 57 个复选框功能、9 个 `protocols.*` 与 7 个额外处理器均已
-实现，`--features`、`--all`、`--param`、`--rules`、`--resume`、`--compare`、`--json`、
-`--list-features`、`--doctor`、`--mcp`、`--pcap-over-ip` 与 WebUI 参数都与 Python 版
-一致，输出目录与 `findings.json`/`report.txt` 格式相同。
+`fnet-rs` 实现了全部 57 个复选框功能、9 个 `protocols.*` 与 7 个额外处理器，支持
+`--features`、`--all`、`--param`、`--rules`、`--resume`、`--compare`、`--json`、
+`--list-features`、`--doctor`、`--mcp`、`--pcap-over-ip` 与 WebUI 参数。
 
 ```bash
 cd rust && cargo build --release && cd ..
@@ -60,12 +57,10 @@ FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs \
   -C access.log --features checkBox_61,checkBox_62,checkBox_63,checkBox_64
 ```
 
-- 运行 `fnet-rs` 不需要 Python；抓包功能仍需要 `tshark`，纯日志分析不需要。
+- 抓包功能需要 `tshark`，纯日志分析不需要。
 - 请从仓库根目录运行（或设置 `FNET_ASSETS`）；`--shards` 目前只记录分片日志，
   尚未真正按帧区间并行切分。
-- Python 版（`python3 -m fnet`）保留为差分测试 oracle，两者 findings 与报告日志行由
-  `scripts/rust_parity.py` 持续对齐（默认矩阵 21/21 PASS）。
-- 构建、性能基准、已知差异与差分测试见
+- 构建、性能基准、测试与已知差异见
   [Rust 加速版]({{ '/manual/rust/' | relative_url }})。
 
 ## 参数一览
@@ -139,14 +134,9 @@ FNET_HOME=/tmp/fnet-rs-dev ./rust/target/release/fnet-rs \
 
 ```bash
 fnet-rs -C capture.pcapng --features checkBox_10 --json > result.json
-python3 - <<'PY'
-import json
-data = json.load(open("result.json"))
-print(data["job"]["status"], data["count"])
-for item in data["findings"]:
-    if item["kind"] in ("credential", "hash", "flag"):
-        print(item["kind"], item["summary"])
-PY
+jq -r '.job.status, .count,
+  (.findings[] | select(.kind == "credential" or .kind == "hash" or .kind == "flag")
+   | "\(.kind) \(.summary)")' result.json
 ```
 
 JSON 顶层包含 `ok`、`job`、`findings`、`count`、`kinds`、`stats` 与
