@@ -91,6 +91,8 @@ fn cli_shards_four_runs_sharded_job() {
     assert!(report.contains("关键字检测: 36 帧，按 4 片执行"));
     assert!(report.contains("[1/4] 帧 1-9"));
     assert!(report.contains("[4/4] 帧 28-36"));
-    assert!(report.contains("HTTP数据提取: 36 帧，按 4 片执行"));
+    // HTTP extraction pairs requests with responses across frames, so it
+    // stays whole-capture rather than being split across shards.
+    assert!(!report.contains("HTTP数据提取: 36 帧，按 4 片执行"));
     let _ = std::fs::remove_dir_all(&home);
 }

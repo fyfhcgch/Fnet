@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
 
@@ -412,27 +412,118 @@ fn shard_progress(
 }
 
 /// Per-shard log buffer: parallel handlers write here and the runner replays
-/// the buffers in shard order so report logs stay deterministic.
-#[derive(Default)]
-struct BufferedLogSink {
-    entries: Mutex<Vec<(String, String)>>,
+/// the buffers in shard order so report logs stay deterministic.  Entries
+/// spill to a temporary file once the in-memory buffer grows, keeping memory
+/// bounded even for scans that emit huge numbers of log lines.
+struct BufferedLogState {
+    entries: Vec<(String, String)>,
+    spill: Option<(PathBuf, fs::File)>,
 }
 
+struct BufferedLogSink {
+    state: Mutex<BufferedLogState>,
+    spill_path: PathBuf,
+}
+
+const SHARD_LOG_MEMORY_LIMIT: usize = 2048;
+
 impl BufferedLogSink {
-    fn new() -> Self {
-        Self::default()
+    fn new(spill_path: PathBuf) -> Self {
+        BufferedLogSink {
+            state: Mutex::new(BufferedLogState {
+                entries: Vec::new(),
+                spill: None,
+            }),
+            spill_path,
+        }
     }
 
-    fn take(&self) -> Vec<(String, String)> {
-        std::mem::take(&mut *self.entries.lock())
+    fn replay(&self, log: &dyn LogSink) {
+        let (entries, spill) = {
+            let mut state = self.state.lock();
+            let spill = state.spill.take();
+            (std::mem::take(&mut state.entries), spill)
+        };
+        if let Some((path, mut file)) = spill {
+            let _ = file.flush();
+            drop(file);
+            if let Ok(content) = fs::read_to_string(&path) {
+                for line in content.lines() {
+                    if let Ok((level, text)) =
+                        serde_json::from_str::<(String, String)>(line)
+                    {
+                        log.log(&text, &level);
+                    }
+                }
+            }
+            let _ = fs::remove_file(&path);
+        }
+        for (text, level) in entries {
+            log.log(&text, &level);
+        }
     }
 }
 
 impl LogSink for BufferedLogSink {
     fn log(&self, text: &str, level: &str) {
-        self.entries
-            .lock()
-            .push((text.to_string(), level.to_string()));
+        let mut state = self.state.lock();
+        if let Some((_, file)) = state.spill.as_mut() {
+            if let Ok(line) = serde_json::to_string(&(level, text)) {
+                let _ = writeln!(file, "{line}");
+            }
+            return;
+        }
+        state.entries.push((text.to_string(), level.to_string()));
+        if state.entries.len() < SHARD_LOG_MEMORY_LIMIT {
+            return;
+        }
+        let open = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.spill_path);
+        if let Ok(mut file) = open {
+            let mut spilled = true;
+            for (entry_text, entry_level) in state.entries.drain(..) {
+                match serde_json::to_string(&(entry_level, entry_text)) {
+                    Ok(line) => {
+                        if writeln!(file, "{line}").is_err() {
+                            spilled = false;
+                            break;
+                        }
+                    }
+                    Err(_) => spilled = false,
+                }
+            }
+            if spilled {
+                state.spill = Some((self.spill_path.clone(), file));
+            }
+        }
+    }
+}
+
+static SHARD_LOG_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn keyword_scan_max_hits(params: &Map<String, Value>) -> usize {
+    let parsed = match params.get("max_hits") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(flag)) => Some(if *flag { 1i64 } else { 0 }),
+        Some(Value::Number(number)) => number
+            .as_i64()
+            .or_else(|| number.as_f64().map(|value| value as i64)),
+        Some(Value::String(text)) => {
+            if text.is_empty() {
+                Some(0)
+            } else {
+                text.trim().parse::<i64>().ok()
+            }
+        }
+        Some(Value::Array(items)) => Some(if items.is_empty() { 0 } else { 500 }),
+        Some(Value::Object(map)) => Some(if map.is_empty() { 0 } else { 500 }),
+    };
+    match parsed {
+        Some(value) if value > 0 => value as usize,
+        Some(0) | None => 500,
+        Some(_) => 1,
     }
 }
 
@@ -1528,7 +1619,16 @@ impl JobManager {
         }
         let aggregator = Arc::new(ProgressAggregator::new(ranges.len()));
         let buffers: Vec<Arc<BufferedLogSink>> = (0..ranges.len())
-            .map(|_| Arc::new(BufferedLogSink::new()))
+            .map(|shard_index| {
+                let seq = SHARD_LOG_SEQ.fetch_add(1, Ordering::Relaxed);
+                let path = std::env::temp_dir().join(format!(
+                    "fnet-shard-log-{}-{}-{}.jsonl",
+                    std::process::id(),
+                    seq,
+                    shard_index
+                ));
+                Arc::new(BufferedLogSink::new(path))
+            })
             .collect();
         let shard_count = ranges.len();
         let results: Vec<ShardResult> = thread::scope(|scope| {
@@ -1599,10 +1699,13 @@ impl JobManager {
                 .collect()
         });
         for buffer in &buffers {
-            for (text, level) in buffer.take() {
-                log.log(&text, &level);
-            }
+            buffer.replay(log.as_ref());
         }
+        let hit_limit = if feature.handler == "text_scan.keyword_scan" {
+            Some(keyword_scan_max_hits(params))
+        } else {
+            None
+        };
         let mut results = results;
         results.sort_by_key(|result| result.index);
         let mut findings: Vec<Finding> = Vec::new();
@@ -1611,6 +1714,8 @@ impl JobManager {
         let mut any_ok = false;
         let mut any_unported = false;
         let mut cancelled = false;
+        let mut accepted_hits = 0usize;
+        let mut hit_limit_reached = false;
         for result in results {
             match result.outcome {
                 HandlerOutcome::Ok => any_ok = true,
@@ -1618,9 +1723,22 @@ impl JobManager {
                 HandlerOutcome::Cancelled => cancelled = true,
                 HandlerOutcome::Error(message) => errors.push(message),
             }
+            if hit_limit_reached {
+                continue;
+            }
             for item in result.findings {
                 if seen.insert(finding_identity(&item)) {
+                    let is_hit = item.kind == "other";
                     findings.push(item);
+                    if is_hit {
+                        if let Some(limit) = hit_limit {
+                            accepted_hits += 1;
+                            if accepted_hits >= limit {
+                                hit_limit_reached = true;
+                                break;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2613,6 +2731,35 @@ mod tests {
         assert!(bytes.starts_with(b"PK\x03\x04"));
         assert!(bytes.windows(12).any(|w| w == b"artifact.txt"));
         assert!(manager.delete_history(&id_a).unwrap());
+    }
+
+    #[test]
+    fn buffered_log_sink_spills_to_disk_and_replays_in_order() {
+        struct CollectLog(Mutex<Vec<(String, String)>>);
+        impl LogSink for CollectLog {
+            fn log(&self, text: &str, level: &str) {
+                self.0.lock().push((text.to_string(), level.to_string()));
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shard.jsonl");
+        let sink = BufferedLogSink::new(path.clone());
+        let total = SHARD_LOG_MEMORY_LIMIT + 123;
+        for index in 0..total {
+            sink.log(&format!("line {index}"), "info");
+        }
+        assert!(path.is_file(), "expected spill file to be created");
+        let target = CollectLog(Mutex::new(Vec::new()));
+        sink.replay(&target);
+        let rows = target.0.lock();
+        assert_eq!(rows.len(), total);
+        assert_eq!(rows[0], ("line 0".to_string(), "info".to_string()));
+        assert_eq!(
+            rows[total - 1],
+            (format!("line {}", total - 1), "info".to_string())
+        );
+        drop(rows);
+        assert!(!path.exists(), "spill file should be removed after replay");
     }
 
     #[test]

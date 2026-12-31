@@ -64,7 +64,7 @@ pub const FEATURES: &[Feature] = &[
         needs: &[],
         title_en: "HTTP extraction",
         description_en: "Extract HTTP requests/responses, URIs, hosts, status codes, cookies and auth headers",
-        shardable: true,
+        shardable: false,
     },
     Feature {
         checkbox: "checkBox_32",
@@ -160,7 +160,7 @@ pub const FEATURES: &[Feature] = &[
         needs: &[],
         title_en: "NTLM hash extraction",
         description_en: "Extract NetNTLM hashes from NTLMSSP authentication in hashcat format",
-        shardable: true,
+        shardable: false,
     },
     Feature {
         checkbox: "checkBox_45",
@@ -172,7 +172,7 @@ pub const FEATURES: &[Feature] = &[
         needs: &[],
         title_en: "Kerberos parsing & cracking",
         description_en: "Extract AS/TGS messages, emit hashcat hashes, decrypt with keytab/password, parse PAC and build a user timeline",
-        shardable: true,
+        shardable: false,
     },
     Feature {
         checkbox: "checkBox_20",
@@ -196,7 +196,7 @@ pub const FEATURES: &[Feature] = &[
         needs: &[],
         title_en: "Telnet analysis",
         description_en: "Reconstruct Telnet session contents",
-        shardable: true,
+        shardable: false,
     },
     Feature {
         checkbox: "checkBox_27",
@@ -208,7 +208,7 @@ pub const FEATURES: &[Feature] = &[
         needs: &[],
         title_en: "FTP analysis",
         description_en: "FTP credentials, commands and transferred files",
-        shardable: true,
+        shardable: false,
     },
     Feature {
         checkbox: "checkBox_37",
@@ -256,7 +256,7 @@ pub const FEATURES: &[Feature] = &[
         needs: &[],
         title_en: "4G/5G (GTP) analysis",
         description_en: "GTP tunnels and wrong-TEID detection",
-        shardable: true,
+        shardable: false,
     },
     Feature {
         checkbox: "checkBox_35",
@@ -316,7 +316,7 @@ pub const FEATURES: &[Feature] = &[
         needs: &[],
         title_en: "ARP analysis",
         description_en: "ARP traffic, IP/MAC conflicts and anomalous fields",
-        shardable: true,
+        shardable: false,
     },
     Feature {
         checkbox: "checkBox_29",
@@ -328,7 +328,7 @@ pub const FEATURES: &[Feature] = &[
         needs: &[],
         title_en: "MMS analysis",
         description_en: "MMS session overview",
-        shardable: true,
+        shardable: false,
     },
     Feature {
         checkbox: "checkBox_11",
@@ -340,7 +340,7 @@ pub const FEATURES: &[Feature] = &[
         needs: &[],
         title_en: "Modbus analysis",
         description_en: "Modbus function codes, addresses and exception frames",
-        shardable: true,
+        shardable: false,
     },
     Feature {
         checkbox: "checkBox_12",
@@ -352,7 +352,7 @@ pub const FEATURES: &[Feature] = &[
         needs: &[],
         title_en: "IEC 60870-5-104 analysis",
         description_en: "IEC 60870-5-104 type IDs, cause of transmission and session overview",
-        shardable: true,
+        shardable: false,
     },
     Feature {
         checkbox: "checkBox_13",
@@ -364,7 +364,7 @@ pub const FEATURES: &[Feature] = &[
         needs: &[],
         title_en: "MQTT analysis",
         description_en: "MQTT topics and message extraction",
-        shardable: true,
+        shardable: false,
     },
     Feature {
         checkbox: "checkBox_22",
@@ -376,7 +376,7 @@ pub const FEATURES: &[Feature] = &[
         needs: &[],
         title_en: "OMRON FINS analysis",
         description_en: "OMRON FINS session overview",
-        shardable: true,
+        shardable: false,
     },
     Feature {
         checkbox: "checkBox_14",
@@ -388,7 +388,7 @@ pub const FEATURES: &[Feature] = &[
         needs: &[],
         title_en: "S7comm analysis",
         description_en: "S7comm read/write request analysis",
-        shardable: true,
+        shardable: false,
     },
     Feature {
         checkbox: "checkBox_38",
@@ -400,7 +400,7 @@ pub const FEATURES: &[Feature] = &[
         needs: &[],
         title_en: "GOOSE analysis",
         description_en: "GOOSE message overview",
-        shardable: true,
+        shardable: false,
     },
     Feature {
         checkbox: "checkBox_16",
@@ -412,7 +412,7 @@ pub const FEATURES: &[Feature] = &[
         needs: &[],
         title_en: "USB keyboard analysis",
         description_en: "Reconstruct USB HID keyboard keystrokes",
-        shardable: true,
+        shardable: false,
     },
     Feature {
         checkbox: "checkBox_17",
@@ -424,7 +424,7 @@ pub const FEATURES: &[Feature] = &[
         needs: &[],
         title_en: "USB mouse analysis",
         description_en: "Reconstruct USB HID mouse movement",
-        shardable: true,
+        shardable: false,
     },
     Feature {
         checkbox: "checkBox_40",
@@ -436,7 +436,7 @@ pub const FEATURES: &[Feature] = &[
         needs: &[],
         title_en: "EV3 data extraction",
         description_en: "Reconstruct LEGO EV3 Bluetooth data",
-        shardable: true,
+        shardable: false,
     },
     Feature {
         checkbox: "checkBox_21",
@@ -448,7 +448,7 @@ pub const FEATURES: &[Feature] = &[
         needs: &[],
         title_en: "Bluetooth analysis",
         description_en: "Bluetooth/BTHCI protocol overview",
-        shardable: true,
+        shardable: false,
     },
     Feature {
         checkbox: "checkBox_18",
@@ -496,7 +496,7 @@ pub const FEATURES: &[Feature] = &[
         needs: &[],
         title_en: "SCSI data extraction",
         description_en: "SCSI read/write data extraction",
-        shardable: true,
+        shardable: false,
     },
     Feature {
         checkbox: "checkBox_31",

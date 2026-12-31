@@ -143,12 +143,50 @@ fn http_ntlm_shards_preserve_findings_and_use_shards() {
             "{feature} frames differ between shards 1 and 4"
         );
         assert!(!single_report.contains("帧，按 4 片执行"), "{feature}");
-        assert!(shared_report.contains("帧，按 4 片执行"), "{feature}");
-        assert!(shared_report.contains("[1/4] 帧 1-9"), "{feature}");
-        assert!(shared_report.contains("[2/4] 帧 10-18"), "{feature}");
-        assert!(shared_report.contains("[3/4] 帧 19-27"), "{feature}");
-        assert!(shared_report.contains("[4/4] 帧 28-36"), "{feature}");
+        if feature == "checkBox_10" {
+            assert!(shared_report.contains("帧，按 4 片执行"), "{feature}");
+            assert!(shared_report.contains("[1/4] 帧 1-9"), "{feature}");
+            assert!(shared_report.contains("[2/4] 帧 10-18"), "{feature}");
+            assert!(shared_report.contains("[3/4] 帧 19-27"), "{feature}");
+            assert!(shared_report.contains("[4/4] 帧 28-36"), "{feature}");
+        } else {
+            // Cross-frame correlation handlers (HTTP request/response pairing)
+            // stay whole-capture until their state is preserved per shard.
+            assert!(!shared_report.contains("帧，按 4 片执行"), "{feature}");
+        }
     }
+}
+
+#[test]
+fn keyword_scan_max_hits_is_global_across_shards() {
+    let root = repo_root();
+    let temp = tempfile::tempdir().unwrap();
+    let (manager, toolbox) = make_manager(temp.path());
+    if toolbox.path("tshark").is_none() {
+        eprintln!("skipping shard parity test: tshark not available");
+        return;
+    }
+    let capture = root.join("tests/data/http_ntlm.pcap");
+    let mut params = Map::new();
+    params.insert("max_hits".into(), json!(1));
+    let run = |shards: u32| {
+        let job = manager
+            .submit(
+                &capture.to_string_lossy(),
+                &["checkBox_10".to_string()],
+                params.clone(),
+                shards,
+            )
+            .expect("job created");
+        wait_done(&job);
+        let job_id = job.lock().id.clone();
+        manager.findings_for(&job_id, "", "", "", 5000).unwrap()
+    };
+    let single = run(1);
+    let shared = run(4);
+    assert_eq!(shared["total"], single["total"]);
+    assert!(single["total"].as_u64().unwrap_or(0) <= 1, "{single}");
+    assert_eq!(normalised_findings(&shared), normalised_findings(&single));
 }
 
 #[test]
