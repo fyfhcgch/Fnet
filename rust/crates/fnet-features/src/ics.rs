@@ -10,6 +10,7 @@ use regex::Regex;
 
 use crate::common;
 use crate::pyutil_w1g::{format_percent0, parse_py_int10, py_opt_i64, truncate_chars, OrderedCounter};
+use crate::query_cache;
 use fnet_core::context::FeatureContext;
 use fnet_core::flag::find_flags;
 use fnet_core::pcap::{hex_to_bytes, payload_text_bytes};
@@ -79,7 +80,7 @@ fn summary_rows(
     fields: &[String],
     limit: usize,
 ) -> Vec<Vec<String>> {
-    let rows = common::tshark_rows(ctx, fields, display_filter, 50_000, None);
+    let rows = query_cache::rows(ctx, fields, display_filter, 50_000, None);
     common::table(ctx, title, fields, &rows, limit, 160);
     rows
 }
@@ -746,7 +747,7 @@ pub fn modbus(ctx: &mut FeatureContext) {
         return;
     }
     let ext_fields = string_fields(MODBUS_EXT_FIELDS);
-    let ext_rows = common::tshark_rows(ctx, &ext_fields, "modbus", 50_000, None);
+    let ext_rows = query_cache::rows(ctx, &ext_fields, "modbus", 50_000, None);
     let use_rows = if ext_rows.is_empty() { &rows } else { &ext_rows };
     modbus_findings(ctx, use_rows);
 }
@@ -1060,14 +1061,19 @@ pub fn omron(ctx: &mut FeatureContext) {
         "_ws.col.protocol",
         "_ws.col.info",
     ]);
-    let mut rows = common::tshark_rows(ctx, &fields, "omron", 50_000, None);
+    let mut rows = query_cache::rows(ctx, &fields, "omron", 50_000, None);
     if rows.is_empty() {
-        rows = common::tshark_rows(
+        rows = query_cache::derived_rows(
             ctx,
-            &fields,
+            "ip",
             "ip.addr && (_ws.col.protocol contains \"FINS\" || _ws.col.protocol contains \"OMRON\")",
+            &fields,
             50_000,
             None,
+            |row| {
+                let protocol = row.get("_ws.col.protocol");
+                protocol.contains("FINS") || protocol.contains("OMRON")
+            },
         );
     }
     common::table(ctx, "OMRON FINS", &fields, &rows, 300, 160);

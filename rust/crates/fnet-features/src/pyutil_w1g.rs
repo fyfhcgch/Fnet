@@ -104,16 +104,20 @@ pub fn parse_py_int10(text: &str) -> Option<i64> {
     if trimmed.is_empty() {
         return None;
     }
-    let (sign, body) = match trimmed.chars().next()? {
-        '+' => (1i64, &trimmed[1..]),
-        '-' => (-1i64, &trimmed[1..]),
+    let (sign, body) = match trimmed.as_bytes()[0] {
+        b'+' => (1i64, &trimmed[1..]),
+        b'-' => (-1i64, &trimmed[1..]),
         _ => (1i64, trimmed),
     };
     if body.is_empty() {
         return None;
     }
+    if body.bytes().all(|byte| byte.is_ascii_digit()) {
+        let value = body.parse::<i64>().ok()?;
+        return Some(sign * value);
+    }
     let cleaned = strip_underscores(body)?;
-    if cleaned.is_empty() || !cleaned.chars().all(|ch| ch.is_ascii_digit()) {
+    if cleaned.is_empty() || !cleaned.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
     let value = cleaned.parse::<i64>().ok()?;
@@ -126,13 +130,20 @@ pub fn parse_py_int0(text: &str) -> Option<i64> {
     if trimmed.is_empty() {
         return None;
     }
-    let (sign, body) = match trimmed.chars().next()? {
-        '+' => (1i64, &trimmed[1..]),
-        '-' => (-1i64, &trimmed[1..]),
+    let (sign, body) = match trimmed.as_bytes()[0] {
+        b'+' => (1i64, &trimmed[1..]),
+        b'-' => (-1i64, &trimmed[1..]),
         _ => (1i64, trimmed),
     };
     if body.is_empty() {
         return None;
+    }
+    if body.bytes().all(|byte| byte.is_ascii_digit()) {
+        if body.len() > 1 && body.starts_with('0') && body.bytes().any(|byte| byte != b'0') {
+            return None;
+        }
+        let value = body.parse::<i64>().ok()?;
+        return Some(sign * value);
     }
     let lower = body.to_ascii_lowercase();
     for (prefix, radix) in [("0x", 16u32), ("0o", 8), ("0b", 2)] {

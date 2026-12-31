@@ -15,7 +15,8 @@ use num_bigint::BigUint;
 use regex::bytes::Regex as BytesRegex;
 use regex::Regex;
 
-use crate::common::{clean_cell, tshark_rows};
+use crate::common::clean_cell;
+use crate::query_cache;
 use crate::crypto_w1e::{
     aes_cbc_decrypt, aes_gcm_decrypt, chacha20_poly1305_decrypt, safe_gunzip, xor_bytes,
 };
@@ -3180,21 +3181,28 @@ fn analyze_meterpreter_tcp(
 ) {
     let key = keys.meterpreter.as_deref();
     let fields: Vec<String> = TCP_FIELDS.iter().map(|field| field.to_string()).collect();
-    let rows = tshark_rows(ctx, &fields, "tcp.len > 0", 50_000, None);
+    let rows = query_cache::rows(ctx, &fields, "tcp.len > 0", 50_000, None);
     let mut by_stream: Vec<(String, Vec<Vec<u8>>)> = Vec::new();
+    let mut stream_index: HashMap<String, usize> = HashMap::new();
     let mut frame_by_stream: HashMap<String, String> = HashMap::new();
     for raw in &rows {
-        let row = pad_row(raw, TCP_FIELDS.len());
-        let stream = cell(&row, 1);
-        let frame = cell(&row, 0);
-        let payload = hex_to_bytes(&cell(&row, 2));
+        let frame = raw.first().map(String::as_str).unwrap_or("");
+        let stream = raw.get(1).map(String::as_str).unwrap_or("");
+        let payload = hex_to_bytes(raw.get(2).map(String::as_str).unwrap_or(""));
         if !payload.is_empty() {
-            if let Some(entry) = by_stream.iter_mut().find(|(name, _)| name == &stream) {
-                entry.1.push(payload);
-            } else {
-                by_stream.push((stream.clone(), vec![payload]));
-            }
-            frame_by_stream.entry(stream).or_insert(frame);
+            let index = match stream_index.get(stream) {
+                Some(index) => *index,
+                None => {
+                    let index = by_stream.len();
+                    stream_index.insert(stream.to_string(), index);
+                    by_stream.push((stream.to_string(), Vec::new()));
+                    index
+                }
+            };
+            by_stream[index].1.push(payload);
+            frame_by_stream
+                .entry(stream.to_string())
+                .or_insert_with(|| frame.to_string());
         }
     }
     let mut reported: HashSet<ReportedKey> = HashSet::new();
@@ -3249,28 +3257,36 @@ fn analyze_meterpreter_tcp(
 pub fn analyze(ctx: &mut FeatureContext) {
     let keys = load_keys(ctx);
     let http_fields: Vec<String> = HTTP_FIELDS.iter().map(|field| field.to_string()).collect();
-    let reqs = tshark_rows(ctx, &http_fields, "http.request", 100_000, None);
+    let reqs = query_cache::rows(ctx, &http_fields, "http.request", 100_000, None);
     let resp_fields: Vec<String> = RESP_FIELDS.iter().map(|field| field.to_string()).collect();
     let mut resps: HashMap<String, Vec<String>> = HashMap::new();
-    for raw in tshark_rows(ctx, &resp_fields, "http.response", 100_000, None) {
+    for raw in query_cache::rows(ctx, &resp_fields, "http.response", 100_000, None) {
         let row = pad_row(&raw, RESP_FIELDS.len());
         resps.insert(cell(&row, 0), row);
     }
     let dns_fields: Vec<String> = DNS_FIELDS.iter().map(|field| field.to_string()).collect();
-    let dns_rows = tshark_rows(
+    let dns_rows = query_cache::derived_rows(
         ctx,
-        &dns_fields,
+        "dns",
         "dns.flags.response == 0",
+        &dns_fields,
         100_000,
         None,
+        |row| {
+            row.get("dns.flags.response")
+                .split(',')
+                .any(|value| value.trim() == "False" || value.trim() == "0")
+        },
     );
     let tls_fields: Vec<String> = TLS_FIELDS.iter().map(|field| field.to_string()).collect();
-    let tls_rows = tshark_rows(
+    let tls_rows = query_cache::derived_rows(
         ctx,
-        &tls_fields,
+        "tls.handshake",
         "tls.handshake.certificates",
+        &tls_fields,
         10_000,
         None,
+        |row| row.has("tls.handshake.certificates"),
     );
 
     let mut stats = Stats::default();

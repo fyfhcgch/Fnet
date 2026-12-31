@@ -49,6 +49,7 @@ pub mod protocols_hpack;
 pub mod protocols_ws;
 pub mod pyutil;
 pub mod pyutil_w1g;
+pub mod query_cache;
 pub mod quicinit;
 pub mod rdp;
 pub mod smb3;

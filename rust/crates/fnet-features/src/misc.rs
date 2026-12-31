@@ -1487,7 +1487,7 @@ pub fn ipid(ctx: &mut FeatureContext) {
         ctx.report("没有发现 IP 流量", "warn");
         return;
     }
-    let mut flow_index: HashMap<(String, String), usize> = HashMap::new();
+    let mut flow_index: HashMap<(&str, &str), usize> = HashMap::new();
     let mut flows: Vec<((String, String), Vec<(i64, i64, i64)>)> = Vec::new();
     let mut sequence: Vec<(i64, i64)> = Vec::new();
     for row in &rows {
@@ -1503,14 +1503,16 @@ pub fn ipid(ctx: &mut FeatureContext) {
         } else {
             parse_py_int10(length_text).unwrap_or(0)
         };
-        let key = (cell(row, 1).to_string(), cell(row, 2).to_string());
-        let position = if let Some(&position) = flow_index.get(&key) {
-            position
-        } else {
-            let position = flows.len();
-            flow_index.insert(key.clone(), position);
-            flows.push((key, Vec::new()));
-            position
+        let src = cell(row, 1);
+        let dst = cell(row, 2);
+        let position = match flow_index.get(&(src, dst)) {
+            Some(&position) => position,
+            None => {
+                let position = flows.len();
+                flow_index.insert((src, dst), position);
+                flows.push(((src.to_string(), dst.to_string()), Vec::new()));
+                position
+            }
         };
         flows[position].1.push((frame, ipid, length));
         sequence.push((frame, ipid));

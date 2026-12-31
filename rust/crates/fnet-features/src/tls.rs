@@ -15,7 +15,8 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::codec_w1f as codec;
-use crate::common::{clean_cell, table, tshark_rows};
+use crate::common::{clean_cell, table};
+use crate::query_cache;
 use crate::crypto_w1f as crypto;
 use crate::tlsdeep::{self, CertInfo, Hello};
 
@@ -274,7 +275,15 @@ pub fn server_endpoints(ctx: &FeatureContext) -> Vec<(String, String)> {
     .iter()
     .map(|item| item.to_string())
     .collect();
-    let rows = tshark_rows(ctx, &fields, "tls.handshake.type == 1", 20_000, None);
+    let rows = query_cache::derived_rows(
+        ctx,
+        "tls.handshake",
+        "tls.handshake.type == 1",
+        &fields,
+        20_000,
+        None,
+        |row| row.occurrence_contains("tls.handshake.type", "1"),
+    );
     let mut endpoints: Vec<(String, String)> = Vec::new();
     for raw in rows {
         let row = padded(&raw, 5);
@@ -597,18 +606,31 @@ fn report_fingerprints(ctx: &mut FeatureContext) -> HashMap<String, Vec<String>>
         return HashMap::new();
     }
     let client_fields: Vec<String> = FP_CLIENT_FIELDS.iter().map(|f| f.to_string()).collect();
-    let rows = tshark_rows(ctx, &client_fields, "tls.handshake.type == 1", 20_000, None);
+    let rows = query_cache::derived_rows(
+        ctx,
+        "tls.handshake",
+        "tls.handshake.type == 1",
+        &client_fields,
+        20_000,
+        None,
+        |row| row.occurrence_contains("tls.handshake.type", "1"),
+    );
     if rows.is_empty() {
         return HashMap::new();
     }
     let server_fields: Vec<String> = FP_SERVER_FIELDS.iter().map(|f| f.to_string()).collect();
     let mut servers: HashMap<String, ServerHelloRow> = HashMap::new();
-    for raw in tshark_rows(
+    for raw in query_cache::derived_rows(
         ctx,
-        &server_fields,
+        "tls.handshake",
         "tls.handshake.type == 2 && !(tls.handshake.type == 8)",
+        &server_fields,
         20_000,
         None,
+        |row| {
+            row.occurrence_contains("tls.handshake.type", "2")
+                && !row.occurrence_contains("tls.handshake.type", "8")
+        },
     ) {
         if let Some(hello) = server_hello_from_row(&raw) {
             if !hello.stream.is_empty() && !servers.contains_key(&hello.stream) {
@@ -726,7 +748,7 @@ fn report_handshake(ctx: &mut FeatureContext) {
     .iter()
     .map(|item| item.to_string())
     .collect();
-    let rows = tshark_rows(ctx, &handshake, "tls.handshake", 20_000, None);
+    let rows = query_cache::rows(ctx, &handshake, "tls.handshake", 20_000, None);
     if rows.is_empty() {
         return;
     }
@@ -779,7 +801,15 @@ fn load_certificates(ctx: &FeatureContext) -> Vec<ChainEntry> {
     .iter()
     .map(|item| item.to_string())
     .collect();
-    let rows = tshark_rows(ctx, &fields, "tls.handshake.type == 11", 4000, None);
+    let rows = query_cache::derived_rows(
+        ctx,
+        "tls.handshake",
+        "tls.handshake.type == 11",
+        &fields,
+        4000,
+        None,
+        |row| row.occurrence_contains("tls.handshake.type", "11"),
+    );
     let mut chains: Vec<ChainEntry> = Vec::new();
     for raw in rows {
         let row = padded(&raw, 4);
@@ -886,7 +916,15 @@ fn quic_initial_forensics(ctx: &mut FeatureContext) -> usize {
         return 0;
     }
     let fields: Vec<String> = QUIC_INITIAL_FIELDS.iter().map(|f| f.to_string()).collect();
-    let rows = tshark_rows(ctx, &fields, "quic && udp", 20_000, None);
+    let rows = query_cache::derived_rows(
+        ctx,
+        "quic",
+        "quic && udp",
+        &fields,
+        20_000,
+        None,
+        |row| !row.get("udp.srcport").is_empty() || !row.get("udp.dstport").is_empty(),
+    );
     let mut packets: Vec<(String, Vec<u8>)> = Vec::new();
     for raw in rows {
         let row = padded(&raw, 4);
@@ -991,7 +1029,15 @@ fn report_key_updates(ctx: &mut FeatureContext) -> usize {
     .iter()
     .map(|item| item.to_string())
     .collect();
-    let rows = tshark_rows(ctx, &fields, "tls.handshake.type == 24", 4000, None);
+    let rows = query_cache::derived_rows(
+        ctx,
+        "tls.handshake",
+        "tls.handshake.type == 24",
+        &fields,
+        4000,
+        None,
+        |row| row.occurrence_contains("tls.handshake.type", "24"),
+    );
     let updates = tlsdeep::key_update_rows(&rows);
     if updates.is_empty() {
         return 0;
@@ -1057,7 +1103,15 @@ fn report_keylog_coverage(ctx: &mut FeatureContext, keylogs: &[PathBuf]) {
         "info",
     );
     let fields = vec!["tls.handshake.random".to_string()];
-    let rows = tshark_rows(ctx, &fields, "tls.handshake.type == 1", 20_000, None);
+    let rows = query_cache::derived_rows(
+        ctx,
+        "tls.handshake",
+        "tls.handshake.type == 1",
+        &fields,
+        20_000,
+        None,
+        |row| row.occurrence_contains("tls.handshake.type", "1"),
+    );
     let randoms: Vec<String> = rows
         .into_iter()
         .filter_map(|row| row.into_iter().next())
@@ -2022,7 +2076,7 @@ fn take_tail(text: &str, limit: usize) -> String {
 
 fn run_quic(ctx: &mut FeatureContext, quiet: bool) {
     let quic_fields: Vec<String> = QUIC_FIELDS.iter().map(|f| f.to_string()).collect();
-    let rows = tshark_rows(ctx, &quic_fields, "quic", 100_000, None);
+    let rows = query_cache::rows(ctx, &quic_fields, "quic", 100_000, None);
     if rows.is_empty() {
         if !quiet {
             ctx.report("未发现 QUIC/HTTP3 流量", "warn");
@@ -2033,12 +2087,14 @@ fn run_quic(ctx: &mut FeatureContext, quiet: bool) {
         "frame.number".to_string(),
         "quic.decryption_failed".to_string(),
     ];
-    let failed = tshark_rows(
+    let failed = query_cache::derived_rows(
         ctx,
-        &failed_fields,
+        "quic",
         "quic.decryption_failed",
+        &failed_fields,
         2000,
         None,
+        |row| row.has("quic.decryption_failed"),
     );
     let connections = tlsdeep::quic_connections(&rows, 400);
     if !failed.is_empty() {

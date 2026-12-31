@@ -1557,6 +1557,31 @@ mod tests {
     }
 
     #[test]
+    fn candidate_generation_dedupes_and_cache_key_tracks_account() {
+        let account = AccountInfo {
+            stream: "1".into(),
+            domain: "CORP".into(),
+            user: "alice".into(),
+            ..Default::default()
+        };
+        let params = serde_json::Map::new();
+        let candidates = build_candidates(&account, Some(&params));
+        assert!(!candidates.is_empty());
+        let mut unique: HashSet<&String> = HashSet::new();
+        for candidate in &candidates {
+            assert!(unique.insert(candidate), "duplicate candidate {candidate}");
+        }
+        assert_eq!(dedupe(vec!["b".into(), "a".into(), "b".into()]), vec!["b", "a"]);
+        let key_one = candidate_cache_key(&account, Some(&params));
+        let mut same = account.clone();
+        same.stream = "99".into();
+        assert_eq!(key_one, candidate_cache_key(&same, Some(&params)));
+        let mut other = account.clone();
+        other.user = "bob".into();
+        assert_ne!(key_one, candidate_cache_key(&other, Some(&params)));
+    }
+
+    #[test]
     fn normalizes_pipe_names() {
         assert_eq!(normalize_pipe("\\PIPE\\lsarpc"), "lsarpc");
         assert_eq!(normalize_pipe("IPC$"), "IPC$");
@@ -1736,7 +1761,8 @@ fn split_words(value: Option<&serde_json::Value>) -> Vec<String> {
             out
         }
         serde_json::Value::String(text) => {
-            let re = Regex::new(r"[,; \t\n]+").unwrap();
+            static SPLIT_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+            let re = SPLIT_RE.get_or_init(|| Regex::new(r"[,; \t\n]+").unwrap());
             let mut words: Vec<String> = Vec::new();
             for piece in re.split(text) {
                 let piece = piece.trim().trim_matches(|ch| ch == '\\' || ch == '/');
@@ -1752,8 +1778,9 @@ fn split_words(value: Option<&serde_json::Value>) -> Vec<String> {
 
 fn dedupe(words: Vec<String>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     for word in words {
-        if word.is_empty() || out.contains(&word) {
+        if word.is_empty() || !seen.insert(word.clone()) {
             continue;
         }
         out.push(word);
@@ -1915,6 +1942,28 @@ pub fn password_candidates_for_account(
     build_candidates(account, params)
 }
 
+fn candidate_cache_key(
+    account: &AccountInfo,
+    params: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> String {
+    let get = |key: &str| params.and_then(|map| map.get(key));
+    let base_words = get("base_words")
+        .map(|value| value.to_string())
+        .unwrap_or_default();
+    let append_digits = json_truthy(get("append_digits"), true);
+    format!(
+        "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{append_digits}",
+        py_str_opt(get("path")).trim(),
+        base_words,
+        account.domain,
+        account.user,
+        account.workstation,
+        account.share,
+        account.file,
+        account.server,
+    )
+}
+
 pub fn analyze_smb_password(ctx: &mut FeatureContext) {
     let streams = protocol_streams(ctx, "smb2", None, 60_000);
     if streams.is_empty() {
@@ -1922,14 +1971,20 @@ pub fn analyze_smb_password(ctx: &mut FeatureContext) {
         return;
     }
     let mut groups: Vec<(String, Vec<&StreamData>)> = Vec::new();
+    let mut group_index: HashMap<&str, usize> = HashMap::new();
     for stream in &streams {
-        if let Some((_, group)) = groups.iter_mut().find(|(sid, _)| *sid == stream.stream) {
-            group.push(stream);
+        if let Some(&index) = group_index.get(stream.stream.as_str()) {
+            groups[index].1.push(stream);
         } else {
+            let index = groups.len();
+            group_index.insert(stream.stream.as_str(), index);
             groups.push((stream.stream.clone(), vec![stream]));
         }
     }
     let mut all_candidates: Vec<String> = Vec::new();
+    let mut candidate_set: HashSet<String> = HashSet::new();
+    let mut candidate_cache: HashMap<String, std::sync::Arc<Vec<String>>> = HashMap::new();
+    let mut merged_keys: HashSet<String> = HashSet::new();
     let mut seen_accounts = 0usize;
     for (stream_id, group) in &groups {
         if ctx.check_cancel().is_err() {
@@ -1972,7 +2027,12 @@ pub fn analyze_smb_password(ctx: &mut FeatureContext) {
         if auth.is_some() {
             seen_accounts += 1;
         }
-        let account_list = build_candidates(&account, Some(&ctx.params));
+        let cache_key = candidate_cache_key(&account, Some(&ctx.params));
+        if !candidate_cache.contains_key(&cache_key) {
+            let list = build_candidates(&account, Some(&ctx.params));
+            candidate_cache.insert(cache_key.clone(), std::sync::Arc::new(list));
+        }
+        let account_list = candidate_cache.get(&cache_key).unwrap().clone();
         let label_raw = format!(
             "{}\\{}",
             account.domain,
@@ -1995,9 +2055,11 @@ pub fn analyze_smb_password(ctx: &mut FeatureContext) {
             ),
             "info",
         );
-        for candidate in account_list {
-            if !all_candidates.contains(&candidate) {
-                all_candidates.push(candidate);
+        if merged_keys.insert(cache_key) {
+            for candidate in account_list.iter() {
+                if candidate_set.insert(candidate.clone()) {
+                    all_candidates.push(candidate.clone());
+                }
             }
         }
     }

@@ -13,7 +13,8 @@ use fnet_core::flag::find_flags;
 use fnet_core::pcap::hex_to_bytes;
 use regex::Regex;
 
-use crate::common::{clean_cell, tshark_rows};
+use crate::common::clean_cell;
+use crate::query_cache;
 use crate::pyutil::{
     collapse_whitespace, param_or_str, param_truthy, py_float_str, py_repr, py_splitlines,
     take_chars,
@@ -79,14 +80,14 @@ fn parse_resp(row: &[String]) -> Resp {
 }
 
 fn pairs(ctx: &FeatureContext) -> Vec<Pair> {
-    let reqs = tshark_rows(
+    let reqs = query_cache::rows(
         ctx,
         &field_list(REQ_FIELDS),
         "http.request",
         200_000,
         None,
     );
-    let resps = tshark_rows(
+    let resps = query_cache::rows(
         ctx,
         &field_list(RESP_FIELDS),
         "http.response",
