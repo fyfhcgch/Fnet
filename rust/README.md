@@ -1,24 +1,23 @@
-# Fnet Rust port (W0 scaffold)
+# Fnet Rust port
 
-Cargo workspace for the Rust port of Fnet. The Python package stays untouched;
-`rust/crates/fnet-core` mirrors the Python module layout and both the WebUI and
-the CLI are built from the same wiring.
+Cargo workspace for the Rust implementation of Fnet (`fnet-rs`). The Python
+package stays untouched as the parity oracle; both CLIs and the WebUI share the
+same wiring per crate.
 
 ## Crates
 
 - `fnet-core` — paths/config/registry/findings/report/tshark/pcap/logfile/
-  context/handler/job, flag codec policy. 62 unit tests.
-- `fnet-features` — ported handlers: `text_scan.keyword_scan` (`checkBox_10`,
-  tshark row scan with native pcap fallback + log scan) and `http.extract`
-  (`checkBox_30`). 8 unit tests + 3 Python-oracle parity tests.
-- `fnet-web` — minimal axum WebUI skeleton serving `fnet/webui/static` with
-  `__TOKEN__` injection and `/api/health`, `/api/meta`, `/api/jobs`,
-  `/api/analyze`, `/api/log`, `/api/findings`, `/api/report`, `/api/download`.
-  4 tests.
+  context/handler/job/rules/codec/webapi. 82 unit tests.
+- `fnet-features` — all 57 checkbox features plus the 9 `protocols.*` handlers
+  and 7 extra handlers (73 registered handlers total). 254 unit tests + 7
+  Python-oracle parity snapshot tests.
+- `fnet-web` — axum WebUI HTTP API, MCP stdio server, PCAP-over-IP, live
+  capture, crack/ntlmcrack and analysis helpers. 19 tests.
 - `fnet-cli` — binary `fnet-rs`, parity port of `fnet/cli.py`: headless
-  analysis (`-C`), `--json`, `--features`/`--all`/`--param`, `--resume`,
-  `--compare`, `--list-features`, `--list-tools`, `--doctor`, `--clean-cache`,
-  `--version`, and WebUI serving. 3 tests.
+  analysis (`-C`), `--json`, `--features`/`--all`/`--param`, `--rules`,
+  `--shards`, `--resume`, `--compare`, `--list-features`, `--list-tools`,
+  `--doctor`, `--clean-cache`, `--version`, `--mcp`, `--pcap-over-ip`, and
+  WebUI serving. 3 tests.
 - `fnet-bench` — micro-benchmark harness for the native pcap reader/decoder.
 
 `scripts/gen_rust_registry.py` regenerates `fnet-core/src/registry.rs` from
@@ -36,17 +35,8 @@ FNET_HOME=/tmp/fnet-rs-dev ./target/release/fnet-rs -C ../tests/data/dns_arp_icm
 FNET_HOME=/tmp/fnet-rs-dev ./target/release/fnet-rs -C ../tests/data/http_ntlm.pcap --features checkBox_30 --json
 ```
 
-Oracle parity verified against `python3 -m fnet` on `tests/data/dns_arp_icmp.pcap`
-(`checkBox_10`: 11 findings, 9 hits, 2 flags), `tests/data/http_ntlm.pcap`
-(`checkBox_30`: 2 findings) and the default two-feature run (26 findings).
-
-## Known gaps (W0)
-
-- Only `text_scan.keyword_scan` and `http.extract` are ported; the other 55
-  registry handlers log `功能 <name> 尚未迁移到 Rust 版本` and the job continues.
-- Sharding (`--shards`) is modeled (`job.shards`, log line) but does not split
-  frame ranges yet; findings/frame numbers still match the single-shard run.
-- Rule files (`--rules`), MCP (`--mcp`), PCAP-over-IP (`--pcap-over-ip`),
-  annotations, intel enrichment and live capture are not implemented yet.
-- The WebUI is a minimal skeleton (no plugins/live/annotations routes yet);
-  `--no-browser`/open-browser behavior is not implemented.
+From the repository root, `python3 scripts/rust_parity.py --compare-report`
+compares Python and Rust across the default matrix (currently 21/21 PASS) and
+`python3 scripts/bench_rust.py --sizes 10,100 --log-size-mb 64 --out
+docs/RUST_PERFORMANCE.md` regenerates the performance report. See
+`docs/RUST.md` for coverage, known differences and CI notes.
