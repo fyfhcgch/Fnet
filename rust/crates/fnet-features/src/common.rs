@@ -68,17 +68,22 @@ fn whitespace_re() -> &'static Regex {
 }
 
 pub fn clean_cell(value: &str, limit: usize) -> String {
-    let text = value
-        .replace('\0', "")
-        .replace('\r', " ")
-        .replace('\n', " ");
-    let text = whitespace_re().replace_all(&text, " ").trim().to_string();
+    let mut buffer = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\0' => {}
+            '\r' | '\n' => buffer.push(' '),
+            _ => buffer.push(ch),
+        }
+    }
+    let collapsed = whitespace_re().replace_all(&buffer, " ");
+    let text = collapsed.trim();
     if text.chars().count() > limit {
         let mut out: String = text.chars().take(limit).collect();
         out.push('…');
         out
     } else {
-        text
+        text.to_string()
     }
 }
 
@@ -100,14 +105,11 @@ pub fn table(
     );
     ctx.report(&fields.join(" | "), "debug");
     for (index, row) in rows.iter().take(limit).enumerate() {
-        let mut padded = row.clone();
-        if padded.len() < fields.len() {
-            padded.resize(fields.len(), String::new());
-        }
-        let cells: Vec<String> = padded
-            .iter()
-            .take(fields.len())
-            .map(|value| clean_cell(value, cell_limit))
+        let cells: Vec<String> = (0..fields.len())
+            .map(|column| {
+                let value = row.get(column).map(String::as_str).unwrap_or("");
+                clean_cell(value, cell_limit)
+            })
             .collect();
         ctx.report(&cells.join(" | "), "info");
         if index > 0 && index % 100 == 0 && ctx.check_cancel().is_err() {
@@ -174,12 +176,8 @@ pub fn payload_lines(
     );
     let mut count = 0usize;
     for row in rows {
-        let mut padded = row.clone();
-        if padded.len() < payload_fields.len() + 1 {
-            padded.resize(payload_fields.len() + 1, String::new());
-        }
-        let frame = padded[0].clone();
-        for raw in &padded[1..] {
+        let frame = row.first().cloned().unwrap_or_default();
+        for raw in row.iter().skip(1) {
             let data = hex_to_bytes(raw);
             if data.is_empty() || printable_ratio(&data) < min_printable {
                 continue;

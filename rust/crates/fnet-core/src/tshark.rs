@@ -11,12 +11,13 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use encoding_rs::GB18030;
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use regex::Regex;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -33,6 +34,7 @@ pub const DEFAULT_MEMORY_CACHE_MB: u64 = 32;
 pub const DEFAULT_MEMORY_CACHE_ENTRIES: usize = 256;
 pub const DEFAULT_PROTOCOL_CACHE_ENTRIES: usize = 16;
 const CACHE_PRUNE_INTERVAL: f64 = 300.0;
+static CACHE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 const TOOL_NOISE_PREFIXES: &[&str] = &[
     "Running as user ",
@@ -217,7 +219,12 @@ pub fn truncate_bytes(value: &str, limit: usize) -> String {
 
 fn decode_field(value: &str) -> String {
     if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
-        value[1..value.len() - 1].replace("\"\"", "\"")
+        let inner = &value[1..value.len() - 1];
+        if inner.contains("\"\"") {
+            inner.replace("\"\"", "\"")
+        } else {
+            inner.to_string()
+        }
     } else {
         value.to_string()
     }
@@ -331,7 +338,7 @@ pub fn run(
         }
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
-            Ok(None) => std::thread::sleep(Duration::from_millis(15)),
+            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
             Err(_) => break None,
         }
     };
@@ -442,13 +449,13 @@ fn run_stdout_lines(
             break;
         }
         if !stdout_done {
-            match line_rx.recv_timeout(Duration::from_millis(20)) {
+            match line_rx.recv_timeout(Duration::from_millis(5)) {
                 Ok(Some(line)) => on_line(&line),
                 Ok(None) | Err(mpsc::RecvTimeoutError::Disconnected) => stdout_done = true,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
         } else {
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(2));
         }
         if status.is_none() {
             match child.try_wait() {
@@ -663,11 +670,46 @@ fn estimate_rows_bytes(rows: &[Vec<String>]) -> usize {
     total
 }
 
+/// Identity of one tshark field query, used for superset cache projection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct QueryMeta {
+    pub pcap_identity: (String, u64, u128),
+    pub tshark_path: String,
+    pub fields: Vec<String>,
+    pub display_filter: String,
+    pub extra: Vec<String>,
+    pub two_pass: bool,
+    pub max_field_bytes: usize,
+    pub max_rows: usize,
+}
+
+impl QueryMeta {
+    fn base_matches(&self, other: &QueryMeta) -> bool {
+        self.pcap_identity == other.pcap_identity
+            && self.tshark_path == other.tshark_path
+            && self.display_filter == other.display_filter
+            && self.extra == other.extra
+            && self.two_pass == other.two_pass
+            && self.max_field_bytes == other.max_field_bytes
+            && self.max_rows == other.max_rows
+    }
+}
+
+struct CacheEntry {
+    key: String,
+    rows: Vec<Vec<String>>,
+    truncated: usize,
+    capped: bool,
+    size: usize,
+    meta: Option<QueryMeta>,
+    last: u64,
+}
+
 struct MemCacheInner {
     max_bytes: usize,
     max_entries: usize,
     protocol_entries: usize,
-    rows: Vec<(String, CachedRows, u64)>,
+    rows: Vec<CacheEntry>,
     protocols: Vec<(String, Option<HashSet<String>>, u64)>,
     tick: u64,
     bytes: usize,
@@ -680,6 +722,7 @@ struct MemCacheInner {
 /// Thread-safe, byte/entry bounded LRU for one job's tshark results.
 pub struct TSharkMemoryCache {
     inner: Mutex<MemCacheInner>,
+    gates: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 impl TSharkMemoryCache {
@@ -706,7 +749,48 @@ impl TSharkMemoryCache {
                 evictions: 0,
                 skipped: 0,
             }),
+            gates: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Per-key lock used to collapse concurrent identical tshark queries.
+    pub(crate) fn gate(&self, key: &str) -> Arc<Mutex<()>> {
+        let mut gates = self.gates.lock();
+        gates
+            .entry(key.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    }
+
+    fn cached_rows(entry: &CacheEntry) -> CachedRows {
+        CachedRows {
+            rows: entry.rows.clone(),
+            truncated: entry.truncated,
+            capped: entry.capped,
+            size: entry.size,
+        }
+    }
+
+    fn project_rows(
+        entry_fields: &[String],
+        rows: &[Vec<String>],
+        requested: &[String],
+    ) -> Option<Vec<Vec<String>>> {
+        let mut mapping: Vec<usize> = Vec::with_capacity(requested.len());
+        for name in requested {
+            let index = entry_fields.iter().position(|field| field == name)?;
+            mapping.push(index);
+        }
+        Some(
+            rows.iter()
+                .map(|row| {
+                    mapping
+                        .iter()
+                        .map(|&index| row.get(index).cloned().unwrap_or_default())
+                        .collect()
+                })
+                .collect(),
+        )
     }
 
     pub fn get(&self, key: &str) -> Option<CachedRows> {
@@ -714,9 +798,9 @@ impl TSharkMemoryCache {
         inner.tick += 1;
         let tick = inner.tick;
         let mut found = None;
-        if let Some((_, entry, last)) = inner.rows.iter_mut().find(|(k, _, _)| k == key) {
-            *last = tick;
-            found = Some(entry.clone());
+        if let Some(entry) = inner.rows.iter_mut().find(|entry| entry.key == key) {
+            entry.last = tick;
+            found = Some(Self::cached_rows(entry));
         }
         if found.is_some() {
             inner.hits += 1;
@@ -726,8 +810,67 @@ impl TSharkMemoryCache {
         found
     }
 
-    pub fn put(&self, key: &str, rows: &[Vec<String>], truncated: usize, capped: bool) -> bool {
-        let size = estimate_rows_bytes(rows);
+    /// Look up an exact query key or project a superset query with the same
+    /// capture/filter/options.  Projection is skipped for truncated/capped
+    /// entries so warning counts stay identical to a direct tshark run.
+    pub(crate) fn lookup_query(&self, key: &str, meta: &QueryMeta) -> Option<CachedRows> {
+        let mut inner = self.inner.lock();
+        inner.tick += 1;
+        let tick = inner.tick;
+        let mut exact = None;
+        for entry in inner.rows.iter_mut() {
+            if entry.key == key {
+                entry.last = tick;
+                exact = Some(Self::cached_rows(entry));
+                break;
+            }
+        }
+        if exact.is_some() {
+            inner.hits += 1;
+            return exact;
+        }
+        let mut projected: Option<CachedRows> = None;
+        for entry in inner.rows.iter_mut() {
+            if entry.truncated != 0 || entry.capped {
+                continue;
+            }
+            let Some(entry_meta) = entry.meta.as_ref() else {
+                continue;
+            };
+            if !meta.base_matches(entry_meta) {
+                continue;
+            }
+            let Some(rows) = Self::project_rows(&entry_meta.fields, &entry.rows, &meta.fields)
+            else {
+                continue;
+            };
+            entry.last = tick;
+            let size = estimate_rows_bytes(&rows);
+            projected = Some(CachedRows {
+                rows,
+                truncated: 0,
+                capped: false,
+                size,
+            });
+            break;
+        }
+        if projected.is_some() {
+            inner.hits += 1;
+        } else {
+            inner.misses += 1;
+        }
+        projected
+    }
+
+    fn put_entry(
+        &self,
+        key: &str,
+        rows: Vec<Vec<String>>,
+        truncated: usize,
+        capped: bool,
+        meta: Option<QueryMeta>,
+    ) -> bool {
+        let size = estimate_rows_bytes(&rows);
         let mut inner = self.inner.lock();
         if inner.max_bytes == 0 || inner.max_entries == 0 {
             inner.skipped += 1;
@@ -739,20 +882,19 @@ impl TSharkMemoryCache {
         }
         inner.tick += 1;
         let tick = inner.tick;
-        if let Some(pos) = inner.rows.iter().position(|(k, _, _)| k == key) {
-            let (_, old, _) = inner.rows.remove(pos);
+        if let Some(pos) = inner.rows.iter().position(|entry| entry.key == key) {
+            let old = inner.rows.remove(pos);
             inner.bytes = inner.bytes.saturating_sub(old.size);
         }
-        inner.rows.push((
-            key.to_string(),
-            CachedRows {
-                rows: rows.to_vec(),
-                truncated,
-                capped,
-                size,
-            },
-            tick,
-        ));
+        inner.rows.push(CacheEntry {
+            key: key.to_string(),
+            rows,
+            truncated,
+            capped,
+            size,
+            meta,
+            last: tick,
+        });
         inner.bytes += size;
         while !inner.rows.is_empty()
             && (inner.bytes > inner.max_bytes || inner.rows.len() > inner.max_entries)
@@ -761,14 +903,29 @@ impl TSharkMemoryCache {
                 .rows
                 .iter()
                 .enumerate()
-                .min_by_key(|(_, (_, _, last))| *last)
+                .min_by_key(|(_, entry)| entry.last)
                 .map(|(index, _)| index)
                 .unwrap_or(0);
-            let (_, evicted, _) = inner.rows.remove(pos);
+            let evicted = inner.rows.remove(pos);
             inner.bytes = inner.bytes.saturating_sub(evicted.size);
             inner.evictions += 1;
         }
         true
+    }
+
+    pub fn put(&self, key: &str, rows: &[Vec<String>], truncated: usize, capped: bool) -> bool {
+        self.put_entry(key, rows.to_vec(), truncated, capped, None)
+    }
+
+    pub(crate) fn put_query(
+        &self,
+        key: &str,
+        rows: Vec<Vec<String>>,
+        truncated: usize,
+        capped: bool,
+        meta: QueryMeta,
+    ) -> bool {
+        self.put_entry(key, rows, truncated, capped, Some(meta))
     }
 
     /// Returns ``Some(value)`` when the key is cached (``value`` may be None).
@@ -1330,11 +1487,62 @@ fn parse_protocol_hierarchy(text: &str) -> Option<HashSet<String>> {
 // TShark
 // ---------------------------------------------------------------------------
 
-static FIELD_CACHE: OnceLock<Mutex<HashMap<String, HashSet<String>>>> = OnceLock::new();
+/// Default concurrent tshark subprocess budget when config is ``0`` (auto).
+pub fn default_tshark_concurrency() -> usize {
+    std::thread::available_parallelism()
+        .map(|value| value.get())
+        .unwrap_or(1)
+        .clamp(1, 8)
+}
+
+struct TSharkLimiter {
+    capacity: usize,
+    state: Mutex<usize>,
+    available: Condvar,
+}
+
+impl TSharkLimiter {
+    fn new(capacity: usize) -> Self {
+        let capacity = capacity.max(1);
+        TSharkLimiter {
+            capacity,
+            state: Mutex::new(capacity),
+            available: Condvar::new(),
+        }
+    }
+
+    fn acquire(&self) -> TSharkPermit<'_> {
+        let mut available = self.state.lock();
+        while *available == 0 {
+            self.available.wait(&mut available);
+        }
+        *available -= 1;
+        TSharkPermit { limiter: self }
+    }
+}
+
+struct TSharkPermit<'a> {
+    limiter: &'a TSharkLimiter,
+}
+
+impl Drop for TSharkPermit<'_> {
+    fn drop(&mut self) {
+        let mut available = self.limiter.state.lock();
+        *available = (*available + 1).min(self.limiter.capacity);
+        self.limiter.available.notify_one();
+    }
+}
+
+static FIELD_CACHE: OnceLock<Mutex<HashMap<String, Arc<HashSet<String>>>>> = OnceLock::new();
+static FIELD_LOAD_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static VERSION_CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 
-fn field_cache() -> &'static Mutex<HashMap<String, HashSet<String>>> {
+fn field_cache() -> &'static Mutex<HashMap<String, Arc<HashSet<String>>>> {
     FIELD_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn field_load_lock() -> &'static Mutex<()> {
+    FIELD_LOAD_LOCK.get_or_init(|| Mutex::new(()))
 }
 
 fn cached_version(path: &str) -> String {
@@ -1366,6 +1574,7 @@ pub struct TShark {
     pub memory_cache: Arc<TSharkMemoryCache>,
     pub protocol_prefilter: bool,
     pub log_sink: Option<Arc<dyn LogSink>>,
+    limiter: Arc<TSharkLimiter>,
 }
 
 impl TShark {
@@ -1382,6 +1591,7 @@ impl TShark {
             memory_cache: Arc::new(TSharkMemoryCache::default()),
             protocol_prefilter: true,
             log_sink: None,
+            limiter: Arc::new(TSharkLimiter::new(default_tshark_concurrency())),
         }
     }
 
@@ -1454,6 +1664,15 @@ impl TShark {
         if let Some(value) = self.memory_cache.get_protocols(&key) {
             return value;
         }
+        let gate = self.memory_cache.gate(&format!("protocols\n{key}"));
+        let _guard = gate.lock();
+        if let Some(value) = self.memory_cache.get_protocols(&key) {
+            return value;
+        }
+        if cancel.map(|token| token.is_set()).unwrap_or(false) {
+            return None;
+        }
+        let _permit = self.limiter.acquire();
         let (code, out) = self.run_tshark(
             &[
                 self.path.clone(),
@@ -1465,6 +1684,7 @@ impl TShark {
             ],
             cancel,
         );
+        drop(_permit);
         if cancel.map(|token| token.is_set()).unwrap_or(false) {
             return None;
         }
@@ -1507,7 +1727,7 @@ impl TShark {
 
     fn memory_key(
         &self,
-        pcap: &str,
+        identity: &(String, u64, u128),
         fields: &[String],
         queried: &[String],
         dropped: &[String],
@@ -1515,7 +1735,6 @@ impl TShark {
         extra: &[String],
         two_pass: bool,
     ) -> String {
-        let identity = Self::file_identity(pcap);
         let value = json!([
             [identity.0, identity.1, identity.2],
             self.path,
@@ -1621,7 +1840,11 @@ impl TShark {
     }
 
     /// Field names this tshark understands (cached in memory + on disk).
-    pub fn known_fields(&self) -> Option<HashSet<String>> {
+    pub fn known_fields(&self) -> Option<Arc<HashSet<String>>> {
+        if let Some(names) = field_cache().lock().get(&self.path) {
+            return Some(names.clone());
+        }
+        let _guard = field_load_lock().lock();
         if let Some(names) = field_cache().lock().get(&self.path) {
             return Some(names.clone());
         }
@@ -1634,6 +1857,7 @@ impl TShark {
                 .map(str::to_string)
                 .collect();
             if !names.is_empty() {
+                let names = Arc::new(names);
                 field_cache().lock().insert(self.path.clone(), names.clone());
                 return Some(names);
             }
@@ -1668,6 +1892,7 @@ impl TShark {
             .collect::<Vec<_>>()
             .join("\n");
         let _ = crate::report::atomic_write(&cache_path, &format!("{body}\n"));
+        let names = Arc::new(names);
         field_cache().lock().insert(self.path.clone(), names.clone());
         Some(names)
     }
@@ -1702,10 +1927,9 @@ impl TShark {
         }
         if max_field_bytes > 0 {
             for value in values.iter_mut() {
-                let clipped = truncate_bytes(value, max_field_bytes);
-                if clipped != *value {
+                if value.len() > max_field_bytes {
+                    *value = truncate_bytes(value, max_field_bytes);
                     *truncated += 1;
-                    *value = clipped;
                 }
             }
         }
@@ -1756,6 +1980,7 @@ impl TShark {
         if cancel.map(|token| token.is_set()).unwrap_or(false) {
             return Vec::new();
         }
+        let identity = Self::file_identity(pcap);
         let known = self.known_fields();
         let mut queried: Vec<String> = Vec::new();
         let mut dropped: Vec<String> = Vec::new();
@@ -1806,7 +2031,7 @@ impl TShark {
             cmd.push(item.clone());
         }
         let memory_key = self.memory_key(
-            pcap,
+            &identity,
             fields,
             &queried,
             &dropped,
@@ -1814,7 +2039,17 @@ impl TShark {
             extra_slice,
             two_pass,
         );
-        if let Some(entry) = self.memory_cache.get(&memory_key) {
+        let meta = QueryMeta {
+            pcap_identity: identity,
+            tshark_path: self.path.clone(),
+            fields: fields.to_vec(),
+            display_filter: display_filter.to_string(),
+            extra: extra_slice.to_vec(),
+            two_pass,
+            max_field_bytes: self.max_field_bytes,
+            max_rows: self.max_rows,
+        };
+        if let Some(entry) = self.memory_cache.lookup_query(&memory_key, &meta) {
             self.log_debug("tshark 结果内存缓存命中");
             self.log_parse_warnings(entry.truncated, entry.capped);
             return entry.rows;
@@ -1834,6 +2069,13 @@ impl TShark {
                 return Vec::new();
             }
         }
+        let gate = self.memory_cache.gate(&format!("fields\n{memory_key}"));
+        let _guard = gate.lock();
+        if let Some(entry) = self.memory_cache.lookup_query(&memory_key, &meta) {
+            self.log_debug("tshark 结果内存缓存命中");
+            self.log_parse_warnings(entry.truncated, entry.capped);
+            return entry.rows;
+        }
         let cache_path = self.cache_path(&cmd);
         let cached = cache_path.as_ref().and_then(|path| Self::read_cache(path));
         if let Some(text) = cached {
@@ -1851,8 +2093,13 @@ impl TShark {
                 self.max_field_bytes,
                 self.max_rows,
             );
-            self.memory_cache
-                .put(&memory_key, &rows, truncated, capped);
+            self.memory_cache.put_query(
+                &memory_key,
+                rows.clone(),
+                truncated,
+                capped,
+                meta,
+            );
             self.log_parse_warnings(truncated, capped);
             return rows;
         }
@@ -1861,10 +2108,12 @@ impl TShark {
         let temp_cache = cache_path.as_ref().map(|path| {
             let parent = path.parent().unwrap_or_else(|| Path::new("."));
             let _ = fs::create_dir_all(parent);
+            let seq = CACHE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
             parent.join(format!(
-                ".{}.{}.tmp",
+                ".{}.{}.{}.tmp",
                 path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
-                std::process::id()
+                std::process::id(),
+                seq
             ))
         });
         let mut cache_writer: Option<fs::File> = temp_cache
@@ -1874,6 +2123,7 @@ impl TShark {
         let mut truncated = 0usize;
         let mut capped = false;
         let mut saw_output = false;
+        let _permit = self.limiter.acquire();
         let result = run_stdout_lines(&cmd, self.timeout, cancel, |line| {
             if !line.trim().is_empty() {
                 saw_output = true;
@@ -1898,6 +2148,7 @@ impl TShark {
                 }
             }
         });
+        drop(_permit);
         if let Some(writer) = cache_writer.as_mut() {
             let _ = writer.flush();
         }
@@ -1936,7 +2187,7 @@ impl TShark {
             }
         }
         self.memory_cache
-            .put(&memory_key, &rows, truncated, capped);
+            .put_query(&memory_key, rows.clone(), truncated, capped, meta);
         self.log_parse_warnings(truncated, capped);
         rows
     }
@@ -1995,7 +2246,8 @@ impl TShark {
                 }
             }
         }
-        run(
+        let _permit = self.limiter.acquire();
+        let result = run(
             &[
                 self.path.clone(),
                 "-r".into(),
@@ -2008,7 +2260,9 @@ impl TShark {
             cancel,
             false,
             None,
-        )
+        );
+        drop(_permit);
+        result
     }
 }
 
@@ -2090,6 +2344,14 @@ impl ToolBox {
             if mem_enabled { mem_mb * 1024 * 1024 } else { 0 },
             DEFAULT_MEMORY_CACHE_ENTRIES,
         ));
+        let configured_concurrency = self
+            .config
+            .get_int("tshark_max_concurrency", "config", 0);
+        let concurrency = if configured_concurrency > 0 {
+            configured_concurrency as usize
+        } else {
+            default_tshark_concurrency()
+        };
         let tshark = TShark {
             path,
             cache: self.config.get_bool("tshark_cache", "config", true),
@@ -2131,6 +2393,7 @@ impl ToolBox {
                 .config
                 .get_bool("tshark_protocol_prefilter", "config", true),
             log_sink: sink,
+            limiter: Arc::new(TSharkLimiter::new(concurrency)),
         };
         Some(tshark)
     }
@@ -2252,6 +2515,82 @@ mod tests {
         assert_eq!(cache.get_protocols("missing"), None);
         cache.clear();
         assert_eq!(cache.stats()["entries"], 0);
+    }
+
+    fn query_meta(fields: &[&str], filter: &str) -> QueryMeta {
+        QueryMeta {
+            pcap_identity: ("cap.pcap".to_string(), 10, 20),
+            tshark_path: "tshark".to_string(),
+            fields: fields.iter().map(|item| item.to_string()).collect(),
+            display_filter: filter.to_string(),
+            extra: Vec::new(),
+            two_pass: false,
+            max_field_bytes: 1024,
+            max_rows: 100,
+        }
+    }
+
+    #[test]
+    fn memory_cache_projects_superset_queries() {
+        let cache = TSharkMemoryCache::new(1_000_000, 4);
+        let meta = query_meta(
+            &["frame.number", "http.host", "http.request.uri"],
+            "http.request",
+        );
+        let rows = vec![
+            vec!["1".to_string(), "a.example".to_string(), "/x".to_string()],
+            vec!["2".to_string(), "b.example".to_string(), "/y".to_string()],
+        ];
+        assert!(cache.put_query("exact", rows.clone(), 0, false, meta.clone()));
+        let exact = cache.lookup_query("exact", &meta).unwrap();
+        assert_eq!(exact.rows, rows);
+        let projected_meta = query_meta(&["http.request.uri", "frame.number"], "http.request");
+        let projected = cache.lookup_query("other-key", &projected_meta).unwrap();
+        assert_eq!(
+            projected.rows,
+            vec![
+                vec!["/x".to_string(), "1".to_string()],
+                vec!["/y".to_string(), "2".to_string()],
+            ]
+        );
+        assert_eq!(projected.truncated, 0);
+        assert!(!projected.capped);
+        let missing = query_meta(&["http.cookie"], "http.request");
+        assert!(cache.lookup_query("other-key", &missing).is_none());
+        let other_filter = query_meta(&["frame.number"], "http");
+        assert!(cache.lookup_query("other-key", &other_filter).is_none());
+        let other_cap = QueryMeta {
+            max_rows: 5,
+            ..query_meta(&["frame.number"], "http.request")
+        };
+        assert!(cache.lookup_query("other-key", &other_cap).is_none());
+    }
+
+    #[test]
+    fn memory_cache_skips_projection_for_truncated_or_capped_entries() {
+        let cache = TSharkMemoryCache::new(1_000_000, 4);
+        let meta = query_meta(&["frame.number", "http.host"], "http.request");
+        let rows = vec![vec!["1".to_string(), "a".to_string()]];
+        assert!(cache.put_query("truncated", rows.clone(), 1, false, meta.clone()));
+        let requested = query_meta(&["frame.number"], "http.request");
+        assert!(cache.lookup_query("other-key", &requested).is_none());
+        let cache = TSharkMemoryCache::new(1_000_000, 4);
+        assert!(cache.put_query("capped", rows, 0, true, meta));
+        assert!(cache.lookup_query("other-key", &requested).is_none());
+    }
+
+    #[test]
+    fn memory_cache_gate_serializes_same_key() {
+        let cache = TSharkMemoryCache::new(1024, 4);
+        let gate = cache.gate("fields\nk");
+        let same = cache.gate("fields\nk");
+        assert!(Arc::ptr_eq(&gate, &same));
+        let guard = gate.lock();
+        assert!(same.try_lock().is_none());
+        drop(guard);
+        assert!(same.try_lock().is_some());
+        let other = cache.gate("fields\nother");
+        assert!(!Arc::ptr_eq(&gate, &other));
     }
 
     #[test]
