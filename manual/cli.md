@@ -85,9 +85,9 @@ FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet \
 | `--kerberos-password PASS` | 用账号口令派生 Kerberos 密钥 |
 | `--kerberos-key HEX` | 原始 Kerberos 密钥（AES / RC4） |
 | `--config PATH` | 使用指定的 `config.ini` |
-| `--list-features` | 列出全部功能（`*` 为默认勾选） |
-| `--list-tools` | 列出依赖的外部工具 |
-| `--doctor` | 检查 tshark / java / hashcat 等环境 |
+| `--list-features` | 列出全部功能（`*` 为默认勾选）；搭配 `--json` 输出结构化功能列表 |
+| `--list-tools` | 列出依赖的外部工具；搭配 `--json` 输出结构化工具列表 |
+| `--doctor` | 检查 tshark / java / hashcat 等环境；搭配 `--json` 输出结构化检查结果 |
 | `--clean-cache` | 按 TTL 与容量上限清理 tshark 结果缓存后退出 |
 | `--version` | 显示版本 |
 | `--host` / `--port` | 仅 WebUI 模式：监听地址与端口 |

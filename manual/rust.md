@@ -10,7 +10,7 @@ Fnet 使用 **Rust** 实现（`rust/` Cargo workspace，二进制 **`fnet`**）�
 
 - 57 个复选框功能**全部**实现，另有 9 个 `protocols.*` 处理器与 7 个额外处理器
   （共 73 个已注册 handler）。
-- `cargo test --workspace --locked` 共 **677 项**单元/集成/契约/快照测试通过。
+- `cargo test --workspace --locked` 共 **691 项**单元/集成/契约/快照测试通过。
 - WebUI、MCP stdio、PCAP-over-IP 与实时抓包均为 Rust 原生实现，前端静态资源位于
   `rust/webui/static`，内置字典/密钥/默认配置位于 `rust/assets`。
 
@@ -33,7 +33,7 @@ cd Fnet/rust
 cargo build --release
 # 产物：rust/target/release/fnet
 
-cargo test --workspace --locked  # 可选：运行 677 项单元/集成/契约/快照测试
+cargo test --workspace --locked  # 可选：运行 691 项单元/集成/契约/快照测试
 ```
 
 从仓库根目录运行 `fnet`，程序会自动找到 `rust/assets` 与 `rust/webui/static`；
@@ -66,7 +66,8 @@ FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet \
 - `--features` 接受复选框编号（`checkBox_10`）与处理器名
   （`protocols.http2`、`protocols.detect`、`webshell.decrypt` 等）。
 - 支持 `--all`、`--param`、`--rules`、`--resume`、`--compare`、`--list-features`、
-  `--list-tools`、`--doctor`、`--clean-cache`、`--version`。
+  `--list-tools`、`--doctor`、`--clean-cache`、`--version`；`--list-features`、
+  `--list-tools`、`--doctor` 搭配 `--json` 可输出机器可读 JSON。
 - `--json` 输出 `{ok, job, findings, count, kinds, artifacts}`；任务产出写入
   `<FNET_HOME>/cache/jobs/<id>/`（`findings.json`、`report.txt` 等）。
 - 说明：`--shards N` 会对标记 `shardable` 的功能（当前为关键字扫描
@@ -110,7 +111,7 @@ tshark）、日志解析缓存、原生 TCP 流重组与协议解析、加解密
 
 ```bash
 cd rust
-cargo test --workspace --locked   # 677 项测试
+cargo test --workspace --locked   # 691 项测试
 cargo build --release --workspace --locked
 cd ..
 node --check rust/webui/static/app.js
