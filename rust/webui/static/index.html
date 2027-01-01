@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <meta name="theme-color" content="#0b0d12">
+  <meta name="theme-color" content="#0a0b0f">
   <title>Fnet - CTF 流量分析工具箱</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHdpZHRoPSc2NCcgaGVpZ2h0PSc2NCcgdmlld0JveD0nMCAwIDY0IDY0Jz48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9J2cnIHgxPScwJyB5MT0nMCcgeDI9JzEnIHkyPScxJz48c3RvcCBvZmZzZXQ9JzAnIHN0b3AtY29sb3I9JyNmZjlhNmMnLz48c3RvcCBvZmZzZXQ9JzEnIHN0b3AtY29sb3I9JyNmZjZiNGEnLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0nNjQnIGhlaWdodD0nNjQnIHJ4PScxNicgZmlsbD0nIzExMTQxYycvPjxyZWN0IHg9JzEuNScgeT0nMS41JyB3aWR0aD0nNjEnIGhlaWdodD0nNjEnIHJ4PScxNC41JyBmaWxsPSdub25lJyBzdHJva2U9JyMyYjM0NDYnIHN0cm9rZS13aWR0aD0nMicvPjxnIHRyYW5zZm9ybT0ndHJhbnNsYXRlKDIgMikgc2NhbGUoMi41KScgZmlsbD0nbm9uZScgc3Ryb2tlPSd1cmwoI2cpJyBzdHJva2Utd2lkdGg9JzEuOScgc3Ryb2tlLWxpbmVjYXA9J3JvdW5kJyBzdHJva2UtbGluZWpvaW49J3JvdW5kJz48cGF0aCBkPSdNMyAxNGMzLjUgMCAzLjUtNSA3LTVzMy41IDUgNyA1IDMuNS01IDQtNScvPjxwYXRoIGQ9J00zIDkuNWMzLjUgMCAzLjUtNSA3LTVzMy41IDUgNyA1JyBvcGFjaXR5PScuNDUnLz48L2c+PC9zdmc+">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHdpZHRoPSc2NCcgaGVpZ2h0PSc2NCcgdmlld0JveD0nMCAwIDY0IDY0Jz48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9J2cnIHgxPScwJyB5MT0nMCcgeDI9JzEnIHkyPScxJz48c3RvcCBvZmZzZXQ9JzAnIHN0b3AtY29sb3I9JyM4YmJjZmYnLz48c3RvcCBvZmZzZXQ9JzEnIHN0b3AtY29sb3I9JyM1YjhmZjAnLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0nNjQnIGhlaWdodD0nNjQnIHJ4PScxNicgZmlsbD0nIzBhMGIwZicvPjxyZWN0IHg9JzEuNScgeT0nMS41JyB3aWR0aD0nNjEnIGhlaWdodD0nNjEnIHJ4PScxNC41JyBmaWxsPSdub25lJyBzdHJva2U9JyMyNzJjMzcnIHN0cm9rZS13aWR0aD0nMicvPjxnIHRyYW5zZm9ybT0ndHJhbnNsYXRlKDIgMikgc2NhbGUoMi41KScgZmlsbD0nbm9uZScgc3Ryb2tlPSd1cmwoI2cpJyBzdHJva2Utd2lkdGg9JzEuOScgc3Ryb2tlLWxpbmVjYXA9J3JvdW5kJyBzdHJva2UtbGluZWpvaW49J3JvdW5kJz48cGF0aCBkPSdNMyAxNGMzLjUgMCAzLjUtNSA3LTVzMy41IDUgNyA1IDMuNS01IDQtNScvPjxwYXRoIGQ9J00zIDkuNWMzLjUgMCAzLjUtNSA3LTVzMy41IDUgNyA1JyBvcGFjaXR5PScuNDUnLz48L2c+PC9zdmc+">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -180,24 +180,26 @@
         </button>
       </div>
 
-      <div class="drop-zone" id="drop-zone" tabindex="0" role="button" aria-label="拖拽或选择流量包/日志文件"
-           data-i18n-aria-label="drop_aria">
-        <input type="file" id="file-input" accept=".pcap,.pcapng,.cap,.dmp,.etl,.log,.txt,.out,.jsonl,.ndjson,.json,.csv,.tsv" multiple hidden>
-        <div class="drop-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-               stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 16V4m0 0L7 9m5-5 5 5"/>
-            <path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/>
-          </svg>
+      <div class="source-card">
+        <div class="drop-zone" id="drop-zone" tabindex="0" role="button" aria-label="拖拽或选择流量包/日志文件"
+             data-i18n-aria-label="drop_aria">
+          <input type="file" id="file-input" accept=".pcap,.pcapng,.cap,.dmp,.etl,.log,.txt,.out,.jsonl,.ndjson,.json,.csv,.tsv" multiple hidden>
+          <div class="drop-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                 stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 16V4m0 0L7 9m5-5 5 5"/>
+              <path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/>
+            </svg>
+          </div>
+          <div><strong data-i18n="drop_title">拖拽流量包或日志到此处</strong></div>
+          <div class="muted small" data-i18n="drop_hint">支持一次拖入多个文件并进入批量队列（pcap / pcapng / cap / dmp / etl，或 log / txt / jsonl / csv）</div>
         </div>
-        <div><strong data-i18n="drop_title">拖拽流量包或日志到此处</strong></div>
-        <div class="muted small" data-i18n="drop_hint">支持一次拖入多个文件并进入批量队列（pcap / pcapng / cap / dmp / etl，或 log / txt / jsonl / csv）</div>
-      </div>
-      <div class="path-row">
-        <input id="pcap-path" placeholder="服务器本地路径，例如 /tmp/capture.pcapng 或 /var/log/auth.log"
-               spellcheck="false" data-i18n-placeholder="path_placeholder" aria-label="服务器本地路径"
-               data-i18n-aria-label="path_label">
-        <button id="use-path" class="ghost" type="button" data-i18n="use_path">使用</button>
+        <div class="path-row">
+          <input id="pcap-path" placeholder="服务器本地路径，例如 /tmp/capture.pcapng 或 /var/log/auth.log"
+                 spellcheck="false" data-i18n-placeholder="path_placeholder" aria-label="服务器本地路径"
+                 data-i18n-aria-label="path_label">
+          <button id="use-path" class="ghost" type="button" data-i18n="use_path">使用</button>
+        </div>
       </div>
 
       <div class="section-title">
@@ -312,49 +314,51 @@
     </aside>
 
     <main class="main" id="main-content" tabindex="-1">
-      <div class="main-head">
-        <div class="file-info">
-          <div class="file-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-                 stroke-linecap="round" stroke-linejoin="round">
-              <path d="M3 13.5h3.5L8.5 9l4 8.5L15 12l2 1.5h4"/>
-            </svg>
+      <div class="run-card">
+        <div class="main-head">
+          <div class="file-info">
+            <div class="file-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                   stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 13.5h3.5L8.5 9l4 8.5L15 12l2 1.5h4"/>
+              </svg>
+            </div>
+            <div class="file-text">
+              <div id="file-name">未选择输入文件</div>
+              <div id="file-meta" class="muted small">选择或上传一个抓包或日志文件开始</div>
+            </div>
           </div>
-          <div class="file-text">
-            <div id="file-name">未选择输入文件</div>
-            <div id="file-meta" class="muted small">选择或上传一个抓包或日志文件开始</div>
+          <div class="run-actions">
+            <button id="start-btn" class="primary" type="button" title="开始分析（Ctrl+Enter）" data-i18n-title="start_title">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+                   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 5 11 7-11 7z"/></svg>
+              <span class="btn-label" data-i18n="start">开始分析</span>
+              <kbd class="btn-kbd" aria-hidden="true">Ctrl ↵</kbd>
+            </button>
+            <button id="pause-btn" class="ghost" type="button" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+                   stroke-linecap="round" aria-hidden="true"><path d="M9 5v14M15 5v14"/></svg>
+              <span class="btn-label" data-i18n="pause">暂停</span>
+            </button>
+            <button id="cancel-btn" class="danger" type="button" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+                   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="2"/></svg>
+              <span class="btn-label" data-i18n="cancel">取消</span>
+            </button>
+            <button id="live-btn" class="ghost" type="button" title="用 tshark 实时抓包" data-i18n-title="live_title_hint">
+              <span class="live-dot" aria-hidden="true"></span>
+              <span class="btn-label" data-i18n="live">实时抓包</span>
+            </button>
           </div>
         </div>
-        <div class="run-actions">
-          <button id="start-btn" class="primary" type="button" title="开始分析（Ctrl+Enter）" data-i18n-title="start_title">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
-                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 5 11 7-11 7z"/></svg>
-            <span class="btn-label" data-i18n="start">开始分析</span>
-            <kbd class="btn-kbd" aria-hidden="true">Ctrl ↵</kbd>
-          </button>
-          <button id="pause-btn" class="ghost" type="button" disabled>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
-                 stroke-linecap="round" aria-hidden="true"><path d="M9 5v14M15 5v14"/></svg>
-            <span class="btn-label" data-i18n="pause">暂停</span>
-          </button>
-          <button id="cancel-btn" class="danger" type="button" disabled>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
-                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="2"/></svg>
-            <span class="btn-label" data-i18n="cancel">取消</span>
-          </button>
-          <button id="live-btn" class="ghost" type="button" title="用 tshark 实时抓包" data-i18n-title="live_title_hint">
-            <span class="live-dot" aria-hidden="true"></span>
-            <span class="btn-label" data-i18n="live">实时抓包</span>
-          </button>
-        </div>
-      </div>
 
-      <div class="progress-wrap">
-        <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="分析进度" data-i18n-aria-label="progress_label">
-          <div id="progress-bar" style="width:0%"></div>
+        <div class="progress-wrap">
+          <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="分析进度" data-i18n-aria-label="progress_label">
+            <div id="progress-bar" style="width:0%"></div>
+          </div>
+          <span id="progress-text" class="muted small">0%</span>
+          <span id="job-state" class="badge muted" role="status" aria-live="polite" aria-atomic="true">空闲</span>
         </div>
-        <span id="progress-text" class="muted small">0%</span>
-        <span id="job-state" class="badge muted" role="status" aria-live="polite" aria-atomic="true">空闲</span>
       </div>
 
       <div class="tabs" role="tablist" aria-label="功能面板" data-i18n-aria-label="tabs_label">
@@ -432,15 +436,17 @@
           <button id="download-log" class="ghost small" type="button" data-i18n="download_log">下载日志</button>
           <span class="muted small toolbar-hint" data-i18n="log_frame_hint">帧号可点击定位</span>
         </div>
-        <div id="log-meta" class="log-meta hidden">
-          <span id="log-count" class="muted small log-count"></span>
-          <span class="log-meta-actions">
-            <button id="log-load-earlier" class="ghost small hidden" type="button" data-i18n="log_load_earlier">加载更早</button>
-            <button id="log-new-logs" class="ghost small hidden" type="button"></button>
-            <button id="log-latest" class="ghost small hidden" type="button" data-i18n="log_jump_latest">回到最新</button>
-          </span>
+        <div class="log-console">
+          <div id="log-meta" class="log-meta hidden">
+            <span id="log-count" class="muted small log-count"></span>
+            <span class="log-meta-actions">
+              <button id="log-load-earlier" class="ghost small hidden" type="button" data-i18n="log_load_earlier">加载更早</button>
+              <button id="log-new-logs" class="ghost small hidden" type="button"></button>
+              <button id="log-latest" class="ghost small hidden" type="button" data-i18n="log_jump_latest">回到最新</button>
+            </span>
+          </div>
+          <div id="log" class="log" role="region" tabindex="0" aria-label="分析日志" data-i18n-aria-label="tab_log"></div>
         </div>
-        <div id="log" class="log" role="region" tabindex="0" aria-label="分析日志" data-i18n-aria-label="tab_log"></div>
       </section>
 
       <section id="tab-findings" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-findings">

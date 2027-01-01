@@ -5184,3 +5184,260 @@ fn theme_palettes_meet_wcag_contrast_contract() {
         }
     }
 }
+
+#[test]
+fn modern_redesign_layout_wrappers_tokens_and_components_contract() {
+    for marker in [
+        "<div class=\"source-card\">",
+        "<div class=\"run-card\">",
+        "<div class=\"log-console\">",
+    ] {
+        assert!(
+            INDEX_HTML.contains(marker),
+            "modern redesign layout wrapper missing from index.html: {marker}"
+        );
+    }
+    let source = slice_between(INDEX_HTML, "<div class=\"source-card\">", "<div class=\"section-title\">");
+    for id in ["drop-zone", "file-input", "pcap-path", "use-path"] {
+        assert!(
+            source.contains(&format!("id=\"{id}\"")),
+            "source card wrapper lost #{id}"
+        );
+    }
+    let run = slice_between(INDEX_HTML, "<div class=\"run-card\">", "<div class=\"tabs\"");
+    for id in [
+        "file-name", "file-meta", "start-btn", "pause-btn", "cancel-btn", "live-btn",
+        "progress-bar", "progress-text", "job-state",
+    ] {
+        assert!(run.contains(&format!("id=\"{id}\"")), "run card wrapper lost #{id}");
+    }
+    let console = slice_between(INDEX_HTML, "<div class=\"log-console\">", "<section id=\"tab-findings\"");
+    for id in ["log-meta", "log-count", "log-load-earlier", "log-new-logs", "log-latest", "log"] {
+        assert!(console.contains(&format!("id=\"{id}\"")), "log console wrapper lost #{id}");
+    }
+
+    for marker in [
+        "--font-xl: 18px;",
+        "--font-2xl: 22px;",
+        "--space-6: 24px;",
+        "--space-8: 32px;",
+        "--radius-2xl: 26px;",
+        "--surface-raised:",
+        "\"Inter\", \"Geist\", \"SF Pro Display\"",
+        "\"Geist Mono\"",
+        ".source-card {",
+        ".run-card {",
+        ".log-console {",
+        "position: sticky;",
+        "backdrop-filter: blur(20px) saturate(1.4);",
+        "backdrop-filter: blur(14px) saturate(1.15);",
+        "letter-spacing: var(--tracking-caps);",
+        "text-transform: uppercase;",
+        "border-radius: var(--radius-full);",
+        "align-self: flex-start;",
+    ] {
+        assert!(
+            STYLE_CSS.contains(marker),
+            "modern redesign CSS is missing marker {marker}"
+        );
+    }
+
+    let topbar = slice_between(STYLE_CSS, ".topbar {", ".topbar-left {");
+    assert!(topbar.contains("position: sticky;"));
+    assert!(topbar.contains("top: 0;"));
+    assert!(topbar.contains("background: var(--topbar-bg);"));
+    assert!(topbar.contains("backdrop-filter: blur(20px) saturate(1.4);"));
+    assert!(STYLE_CSS.contains(".topbar::after {"));
+
+    let source_css = slice_between(STYLE_CSS, ".source-card {", ".drop-zone {");
+    assert!(source_css.contains("background: var(--surface);"));
+    assert!(source_css.contains("border: 1px solid var(--line);"));
+    assert!(source_css.contains("border-radius: var(--radius);"));
+    let run_css = slice_between(STYLE_CSS, ".run-card {", ".main-head {");
+    assert!(run_css.contains("background: var(--surface);"));
+    assert!(run_css.contains("border-radius: var(--radius);"));
+    assert!(run_css.contains("box-shadow: var(--shadow-card);"));
+    let console_css = slice_between(STYLE_CSS, ".log-console {", ".log-meta {");
+    assert!(console_css.contains("display: flex;"));
+    assert!(console_css.contains("flex-direction: column;"));
+    assert!(console_css.contains("overflow: hidden;"));
+
+    let tabs = slice_between(STYLE_CSS, ".tabs {", ".tabs::-webkit-scrollbar");
+    assert!(tabs.contains("border-radius: var(--radius-full);"));
+    assert!(tabs.contains("align-self: flex-start;"));
+    let wide = slice_between(
+        STYLE_CSS,
+        "@media (min-width: 1180px)",
+        "/* ----------------------------------------------------------- responsive */",
+    );
+    assert!(wide.contains("#tab-text.active"));
+    assert!(wide.contains("display: grid;"));
+    assert!(wide.contains("grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);"));
+    assert!(wide.contains("align-items: start;"));
+    assert_eq!(
+        STYLE_CSS.matches("#tab-text.active").count(),
+        1,
+        "two-column text tools should only apply inside the wide-screen media query"
+    );
+}
+
+#[test]
+fn modern_redesign_theme_identity_and_background_contrast_contract() {
+    let palettes = parse_theme_palettes();
+    let keys: Vec<&str> = palettes.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(keys, vec!["dark", "light", "pink0", "pink1", "pink2blue"]);
+    let mut accents = BTreeSet::new();
+    for (key, palette) in &palettes {
+        let get = |name: &str| -> (f64, f64, f64) {
+            let value = palette
+                .get(name)
+                .unwrap_or_else(|| panic!("theme {key} missing palette colour {name}"));
+            parse_palette_hex(value)
+        };
+        let text = get("text");
+        let muted = get("muted");
+        let accent = get("accent");
+        let accent2 = get("accent2");
+        let danger = get("danger");
+        let warn = get("warn");
+        let on_accent = get("on-accent");
+        let border = get("border");
+        let bg = get("bg");
+
+        for (fg_name, fg) in [
+            ("text", text),
+            ("muted", muted),
+            ("accent", accent),
+            ("accent2", accent2),
+            ("danger", danger),
+            ("warn", warn),
+        ] {
+            let ratio = contrast_ratio(fg, bg);
+            assert!(
+                ratio >= 4.5,
+                "theme {key}: {fg_name} on page bg contrast {ratio:.2} < 4.5"
+            );
+        }
+
+        let light = key == "light" || key == "pink0";
+        let control = mix_palette(muted, border, if light { 0.82 } else { 0.70 });
+        let control_bg_ratio = contrast_ratio(control, bg);
+        assert!(
+            control_bg_ratio >= 3.0,
+            "theme {key}: control border on page bg contrast {control_bg_ratio:.2} < 3.0"
+        );
+
+        let primary_top = mix_palette(accent, text, 0.9);
+        assert!(
+            contrast_ratio(on_accent, primary_top) >= 4.5,
+            "theme {key}: primary gradient contrast regressed"
+        );
+        assert!(
+            contrast_ratio(on_accent, accent) >= 4.5,
+            "theme {key}: on-accent contrast regressed"
+        );
+
+        let bg_lum = relative_luminance(bg);
+        if light {
+            assert!(bg_lum > 0.6, "theme {key}: light background is too dark ({bg_lum:.3})");
+        } else {
+            assert!(bg_lum < 0.05, "theme {key}: dark background is too bright ({bg_lum:.3})");
+        }
+        accents.insert(palette.get("accent").cloned().unwrap());
+    }
+    assert_eq!(accents.len(), 5, "all five themes should keep distinct accent colours");
+
+    // Default dark is now a neutral graphite base with a cool accent, not warm brown/orange.
+    let dark = &palettes[0].1;
+    let bg = parse_palette_hex(&dark["bg"]);
+    let spread = (bg.0 - bg.1).abs().max((bg.1 - bg.2).abs()).max((bg.0 - bg.2).abs());
+    assert!(spread <= 0.02, "default dark bg should be near-neutral graphite, spread={spread:.3}");
+    for token in ["panel", "panel2", "input", "log"] {
+        let color = parse_palette_hex(&dark[token]);
+        let token_spread = (color.0 - color.1).abs()
+            .max((color.1 - color.2).abs())
+            .max((color.0 - color.2).abs());
+        assert!(
+            token_spread <= 0.045,
+            "default dark {token} should stay neutral graphite, spread={token_spread:.3}"
+        );
+    }
+    let accent = parse_palette_hex(&dark["accent"]);
+    assert!(
+        accent.2 > accent.0 + 0.2,
+        "default dark accent should be a cool electric blue, not the old warm orange"
+    );
+    assert!(!APP_JS.contains("#ff8a5c"), "old warm orange accent should be removed from THEME_PALETTES");
+    assert!(!APP_JS.contains("#0b0d12"), "old warm-tinted dark palette should be replaced");
+
+    let zh = i18n_section(APP_JS, "zh");
+    for name in ["暖夜", "暖昼", "浅樱", "暮玫", "莓紫"] {
+        assert!(zh.contains(name), "Chinese theme name {name} should be preserved");
+    }
+    for key in ["dark", "light", "pink0", "pink1", "pink2blue"] {
+        assert!(
+            APP_JS.contains(&format!("{key}: \"")),
+            "THEME_NAMES_EN should keep theme key {key}"
+        );
+    }
+}
+
+#[test]
+fn modern_redesign_responsive_motion_and_focus_contract() {
+    let focus = slice_between(STYLE_CSS, ":focus-visible {", ".sr-only {");
+    assert!(focus.contains("outline: 2px solid var(--accent);"));
+    assert!(focus.contains("outline-offset: 2px;"));
+    assert!(STYLE_CSS.contains("box-shadow: 0 0 0 3px var(--accent-ring);"));
+
+    for name in [
+        "theme-fade", "menu-in", "panel-in", "progress-flow", "pulse-dot",
+        "shimmer", "toast-in", "modal-in", "sheet-in",
+    ] {
+        assert!(
+            STYLE_CSS.contains(&format!("@keyframes {name}")),
+            "missing motion keyframes {name}"
+        );
+    }
+    let rm_start = STYLE_CSS
+        .rfind("@media (prefers-reduced-motion: reduce)")
+        .expect("missing reduced motion breakpoint");
+    let reduced = &STYLE_CSS[rm_start..];
+    for marker in [
+        "animation-duration: .01ms !important;",
+        "animation-iteration-count: 1 !important;",
+        "transition-duration: .01ms !important;",
+        "animation: none !important;",
+        "transform: none !important;",
+        "html.theme-anim #app, .tab-panel.active, .modal-box, .dropdown, .toast,",
+    ] {
+        assert!(
+            reduced.contains(marker),
+            "reduced motion block is missing {marker}"
+        );
+    }
+
+    let mobile = slice_between(
+        STYLE_CSS,
+        "@media (max-width: 560px)",
+        "@media (prefers-reduced-motion: reduce)",
+    );
+    for marker in [
+        ".main { padding: 10px; gap: 10px; }",
+        ".main-head { padding: 10px; }",
+        ".progress-wrap { padding: 0 10px 10px; }",
+        ".run-actions button { flex: 1 1 44%; height: 32px; font-size: 12px; }",
+        ".log { padding: 12px; font-size: 12px; }",
+    ] {
+        assert!(
+            mobile.contains(marker),
+            "390px responsive rules are missing {marker}"
+        );
+    }
+    let tablet = slice_between(STYLE_CSS, "@media (max-width: 960px)", "@media (max-width: 720px)");
+    assert!(tablet.contains(".tabs { align-self: stretch; }"));
+    assert!(tablet.contains(".topbar { flex-wrap: wrap; gap: 8px; padding: 9px 12px; }"));
+    assert!(STYLE_CSS.contains("overflow-x: auto;"));
+    assert!(STYLE_CSS.contains("max-width: 100%;"));
+    assert!(STYLE_CSS.contains("min-width: 0;"));
+    assert!(STYLE_CSS.contains(".findings-pager:empty { display: none; }"));
+}
