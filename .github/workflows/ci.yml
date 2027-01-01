@@ -82,9 +82,9 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $home = Join-Path $env:RUNNER_TEMP "fnet-smoke"
-          New-Item -ItemType Directory -Force -Path $home | Out-Null
-          $env:FNET_HOME = $home
+          $smokeHome = Join-Path $env:RUNNER_TEMP "fnet-smoke"
+          New-Item -ItemType Directory -Force -Path $smokeHome | Out-Null
+          $env:FNET_HOME = $smokeHome
           $version = & rust\target\release\fnet.exe --version
           if ($LASTEXITCODE -ne 0 -or ($version -join "`n") -notmatch '^Fnet \d') {
             Write-Error "unexpected --version output: $version"
