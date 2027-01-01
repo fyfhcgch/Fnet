@@ -216,15 +216,17 @@ x86_64，24 线程，tshark 5.0.1，独立 `FNET_HOME`、`tshark_cache=0`，3 �
 
 | 输入 | 功能 | 耗时 | 峰值 RSS | findings |
 | --- | --- | ---: | ---: | ---: |
-| 10 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 199 ms / 193 ms | 131 / 132 MB | 210 |
-| 100 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 220 ms / 213 ms | 131 / 132 MB | 210 |
-| 64 MB 日志 | `checkBox_61..64` | 611 ms | 223 MB | 32 |
+| 10 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 30 ms / 31 ms | 14 / 15 MB | 210 |
+| 100 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 43 ms / 44 ms | 14 / 15 MB | 210 |
+| 64 MB 日志 | `checkBox_61..64` / `checkBox_61..65` | 213 ms / 498 ms | 188 MB | 32 |
 
 Rust 版对 `checkBox_10` 默认走原生流式 pcap 扫描（无法原生还原的协议自动回退
-tshark），日志解析带缓存；功能并行调度（`feature_parallelism` /
-`tshark_max_concurrency`）、tshark 磁盘/内存/进程查询缓存、TCP 流重组缓存、
-WebUI findings/report/ZIP 流式与指纹缓存进一步降低多特征与大响应耗时。完整数据
-与 C 波前后对比见 [`docs/RUST_PERFORMANCE.md`](docs/RUST_PERFORMANCE.md)，说明见
+tshark，可信抓包跳过不必要的 tshark 探测），日志解析带缓存与并行解析；功能并行
+调度（`feature_parallelism` / `tshark_max_concurrency`）、tshark 磁盘/内存/
+进程查询缓存（字段元数据标识、协议层级/会话/导出对象缓存）、HTTP 查询合并与
+派生、TCP 流重组缓存、WebUI findings/report/ZIP 流式与指纹缓存进一步降低多特征
+与大响应耗时；`--all` 暖态与日志关联扫描在 H/J 波继续提速。完整数据与 C/H/J 波
+前后对比见 [`docs/RUST_PERFORMANCE.md`](docs/RUST_PERFORMANCE.md)，说明见
 [`docs/RUST.md`](docs/RUST.md)。
 
 ## 外部工具
@@ -288,14 +290,14 @@ Fnet/
 
 ```bash
 cd rust
-cargo test --workspace --locked   # 578 项单元/集成/契约/快照测试
+cargo test --workspace --locked   # 588 项单元/集成/契约/快照测试
 cargo build --release --workspace --locked  # 产物：rust/target/release/fnet
 cd ..
 node --check rust/webui/static/app.js
 ```
 
-Rust 测试共 578 项：核心基础设施 158 项（含解析器健壮性 9 项与管道安全 4 项）、
-功能处理器与协议/加解密单元测试 305 项 + 日志健壮性 2 项、快照/样例断言 13 项
+Rust 测试共 588 项：核心基础设施 164 项（含解析器健壮性 9 项与管道安全 4 项）、
+功能处理器与协议/加解密单元测试 309 项 + 日志健壮性 2 项、快照/样例断言 13 项
 （oracle 3、shards 6、w1f 4）、WebUI 79 项（单元 51 + API 契约 9 + MCP 契约 4 +
 跟随流契约 2 + Host/Origin 3 + 管道安全 3 + 静态契约 7）、CLI 18 项（单元 3 +
 契约 12 + smoke 2 + shards 1）、fnet-bench 3 项。CI 在 ubuntu-24.04 上安装 `tshark` 后
