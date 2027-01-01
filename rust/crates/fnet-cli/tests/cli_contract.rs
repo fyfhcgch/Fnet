@@ -219,6 +219,486 @@ fn version_list_features_list_tools_doctor_and_clean_cache() {
     assert!(cleaned.contains("上限 512 MB / 14 天"), "{cleaned}");
 }
 
+#[test]
+fn introspection_json_list_features_contract() {
+    let home = tempfile::tempdir().unwrap();
+    let output = fnet(home.path(), &["--list-features", "--json"]);
+    assert!(output.status.success(), "{}", stderr_text(&output));
+    assert!(
+        stderr_text(&output).trim().is_empty(),
+        "stderr should stay empty: {}",
+        stderr_text(&output)
+    );
+    let payload = parse_json_stdout(&output);
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["version"], fnet_core::VERSION);
+    assert_eq!(payload["count"], 57);
+    assert_eq!(payload["category_count"], 14);
+    let features = payload["features"].as_array().expect("features array");
+    let categories = payload["categories"].as_array().expect("categories array");
+    let protocols = payload["protocols"].as_array().expect("protocols array");
+    let extra_handlers = payload["extra_handlers"]
+        .as_array()
+        .expect("extra_handlers array");
+    assert_eq!(features.len(), 57);
+    assert_eq!(categories.len(), 14);
+    assert_eq!(protocols.len(), 9);
+    assert_eq!(extra_handlers.len(), 7);
+    assert_eq!(payload["counts"]["features"], 57);
+    assert_eq!(payload["counts"]["categories"], 14);
+    assert_eq!(payload["counts"]["protocols"], 9);
+    assert_eq!(payload["counts"]["extra_handlers"], 7);
+    assert_eq!(payload["counts"]["handlers"], 73);
+
+    let human = fnet(home.path(), &["--list-features"]);
+    assert!(human.status.success(), "{}", stderr_text(&human));
+    assert!(stderr_text(&human).trim().is_empty());
+    let human_text = stdout_text(&human);
+    assert_eq!(human_text.lines().count(), 91, "{human_text}");
+    assert!(human_text.starts_with("复选框"));
+    assert!(human_text.contains("* = 默认勾选（抓包）；日志输入默认勾选 checkBox_61–checkBox_65"));
+    assert!(human_text.contains("[文本与关键字]"));
+    assert!(human_text.contains("[日志分析]"));
+    let human_categories: Vec<String> = human_text
+        .lines()
+        .filter(|line| line.starts_with('[') && line.ends_with(']'))
+        .map(|line| line.trim_matches(|ch| ch == '[' || ch == ']').to_string())
+        .collect();
+    let json_categories: Vec<&str> = categories
+        .iter()
+        .map(|category| category["name"].as_str().expect("category name"))
+        .collect();
+    assert_eq!(human_categories, json_categories);
+    let human_ids: Vec<String> = human_text
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim_start_matches([' ', '*']);
+            if trimmed.starts_with("checkBox_") {
+                trimmed.split_whitespace().next().map(str::to_string)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(human_ids.len(), 57);
+    let json_ids: Vec<&str> = features
+        .iter()
+        .map(|feature| feature["id"].as_str().expect("feature id"))
+        .collect();
+    assert_eq!(json_ids, human_ids);
+    assert_eq!(json_ids.first().copied(), Some("checkBox_10"));
+    assert_eq!(json_ids.last().copied(), Some("checkBox_65"));
+
+    let mut default_ids = Vec::new();
+    for feature in features {
+        let checkbox = feature["checkbox"].as_str().expect("checkbox");
+        assert_eq!(feature["id"].as_str(), Some(checkbox));
+        assert_eq!(feature["kind"], "checkbox");
+        let registry_feature = fnet_core::registry::by_checkbox(checkbox)
+            .unwrap_or_else(|| panic!("unknown checkbox {checkbox}"));
+        let registry_category =
+            fnet_core::registry::category(registry_feature.category).expect("category");
+        for key in [
+            "handler",
+            "title",
+            "title_en",
+            "category",
+            "category_name",
+            "category_name_en",
+            "description",
+            "description_en",
+            "default",
+            "needs",
+            "shardable",
+        ] {
+            assert!(feature.get(key).is_some(), "missing {key} in {feature}");
+        }
+        assert_eq!(
+            feature["handler"].as_str(),
+            Some(registry_feature.handler)
+        );
+        assert_eq!(feature["title"].as_str(), Some(registry_feature.title));
+        let expected_title_en = if registry_feature.title_en.is_empty() {
+            registry_feature.title
+        } else {
+            registry_feature.title_en
+        };
+        assert_eq!(feature["title_en"].as_str(), Some(expected_title_en));
+        assert_eq!(
+            feature["category"].as_str(),
+            Some(registry_feature.category)
+        );
+        assert_eq!(
+            feature["category_name"].as_str(),
+            Some(registry_category.name)
+        );
+        assert_eq!(
+            feature["category_name_en"].as_str(),
+            Some(registry_category.name_en)
+        );
+        assert_eq!(
+            feature["description"].as_str(),
+            Some(registry_feature.description)
+        );
+        let expected_description_en = if registry_feature.description_en.is_empty() {
+            registry_feature.description
+        } else {
+            registry_feature.description_en
+        };
+        assert_eq!(
+            feature["description_en"].as_str(),
+            Some(expected_description_en)
+        );
+        assert_eq!(feature["default"], registry_feature.default);
+        assert_eq!(feature["needs"], serde_json::json!(registry_feature.needs));
+        assert_eq!(feature["shardable"], registry_feature.shardable);
+        if registry_feature.default {
+            default_ids.push(checkbox);
+        }
+    }
+    assert_eq!(default_ids, vec!["checkBox_10", "checkBox_30"]);
+    assert_eq!(
+        payload["defaults"]["pcap"],
+        serde_json::json!(["checkBox_10", "checkBox_30"])
+    );
+    assert_eq!(
+        payload["defaults"]["log"],
+        serde_json::json!([
+            "checkBox_61",
+            "checkBox_62",
+            "checkBox_63",
+            "checkBox_64",
+            "checkBox_65"
+        ])
+    );
+    let category_total: u64 = categories
+        .iter()
+        .map(|category| category["count"].as_u64().expect("category count"))
+        .sum();
+    assert_eq!(category_total, 57);
+
+    for item in protocols {
+        let handler = item["handler"].as_str().expect("protocol handler");
+        assert!(handler.starts_with("protocols."), "{handler}");
+        assert_eq!(item["id"].as_str(), Some(handler));
+        assert_eq!(item["kind"], "protocol");
+        assert_eq!(item["category"], "protocols");
+        assert_eq!(item["has_checkbox"], false);
+        assert_eq!(item["default"], false);
+        assert_eq!(item["registered"], true);
+        assert_eq!(item["selectable"], true);
+    }
+    let extra_names: Vec<&str> = extra_handlers
+        .iter()
+        .map(|item| item["handler"].as_str().expect("extra handler"))
+        .collect();
+    assert_eq!(extra_names, fnet_features::KNOWN_EXTRA_HANDLERS);
+    for item in extra_handlers {
+        let handler = item["handler"].as_str().expect("extra handler");
+        assert!(!handler.starts_with("protocols."), "{handler}");
+        assert_eq!(item["id"].as_str(), Some(handler));
+        assert_eq!(item["kind"], "extra");
+        assert_eq!(item["category"], "extra");
+        assert_eq!(item["has_checkbox"], false);
+        assert_eq!(item["registered"], true);
+        assert_eq!(item["selectable"], true);
+    }
+    let mut classified: Vec<String> = features
+        .iter()
+        .map(|item| item["handler"].as_str().unwrap().to_string())
+        .chain(
+            protocols
+                .iter()
+                .map(|item| item["handler"].as_str().unwrap().to_string()),
+        )
+        .chain(
+            extra_handlers
+                .iter()
+                .map(|item| item["handler"].as_str().unwrap().to_string()),
+        )
+        .collect();
+    classified.sort();
+    let mut expected: Vec<String> = fnet_features::handler_registry()
+        .names()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    expected.sort();
+    assert_eq!(classified, expected);
+    assert_eq!(classified.len(), 73);
+
+    // --list-features 在加载配置之前返回；--json 不改变该行为。
+    let missing_config = home.path().join("missing-dir").join("config.ini");
+    let output = fnet(
+        home.path(),
+        &[
+            "--config",
+            &missing_config.to_string_lossy(),
+            "--list-features",
+            "--json",
+        ],
+    );
+    assert!(output.status.success(), "{}", stderr_text(&output));
+    assert_eq!(parse_json_stdout(&output)["count"], 57);
+}
+
+#[test]
+fn introspection_json_list_tools_contract() {
+    let home = tempfile::tempdir().unwrap();
+    let output = fnet(home.path(), &["--list-tools", "--json"]);
+    assert!(output.status.success(), "{}", stderr_text(&output));
+    assert!(
+        stderr_text(&output).trim().is_empty(),
+        "stderr should stay empty: {}",
+        stderr_text(&output)
+    );
+    let payload = parse_json_stdout(&output);
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["version"], fnet_core::VERSION);
+    let expected_names: Vec<&str> = fnet_core::tshark::TOOL_NAMES
+        .iter()
+        .map(|(key, _)| *key)
+        .collect();
+    let expected_commands: Vec<&str> = fnet_core::tshark::TOOL_NAMES
+        .iter()
+        .map(|(_, command)| *command)
+        .collect();
+    assert_eq!(payload["count"], expected_names.len());
+    let tools = payload["tools"].as_array().expect("tools array");
+    assert_eq!(tools.len(), expected_names.len());
+    let names: Vec<&str> = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().expect("name"))
+        .collect();
+    let commands: Vec<&str> = tools
+        .iter()
+        .map(|tool| tool["command"].as_str().expect("command"))
+        .collect();
+    assert_eq!(names, expected_names);
+    assert_eq!(commands, expected_commands);
+    let config_path = home.path().join("config.ini").to_string_lossy().to_string();
+    assert_eq!(payload["config"], serde_json::json!(config_path));
+    let mut missing = Vec::new();
+    let mut available = 0u64;
+    for tool in tools {
+        let name = tool["name"].as_str().unwrap();
+        let path = tool["path"].as_str();
+        let is_available = tool["available"].as_bool().expect("available bool");
+        assert_eq!(is_available, path.is_some(), "{tool}");
+        let expected_status = if is_available {
+            "ok"
+        } else if name == "tshark" {
+            "fail"
+        } else {
+            "warn"
+        };
+        assert_eq!(tool["status"], expected_status, "{tool}");
+        if is_available {
+            available += 1;
+            assert!(!path.unwrap().is_empty());
+        } else {
+            assert!(tool["path"].is_null());
+            missing.push(name);
+        }
+    }
+    assert_eq!(payload["available"], available);
+    assert_eq!(payload["missing"], serde_json::json!(missing));
+
+    let human = fnet(home.path(), &["--list-tools"]);
+    assert!(human.status.success(), "{}", stderr_text(&human));
+    assert!(stderr_text(&human).trim().is_empty());
+    let human_text = stdout_text(&human);
+    assert!(human_text.contains("配置文件:"));
+    for tool in tools {
+        let name = tool["name"].as_str().unwrap();
+        let line = human_text
+            .lines()
+            .find(|line| line.trim_start().starts_with(name))
+            .unwrap_or_else(|| panic!("missing tool line for {name}: {human_text}"));
+        if let Some(path) = tool["path"].as_str() {
+            assert!(line.contains('✓'), "{line}");
+            assert!(line.contains(path), "{line}");
+        } else {
+            assert!(line.contains("✗ 未找到"), "{line}");
+        }
+    }
+
+    let missing_config = home.path().join("no-such-dir").join("config.ini");
+    let output = fnet(
+        home.path(),
+        &[
+            "--config",
+            &missing_config.to_string_lossy(),
+            "--list-tools",
+            "--json",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stdout_text(&output).is_empty());
+    assert!(stderr_text(&output).contains("无法读取配置文件"));
+}
+
+#[test]
+fn introspection_json_doctor_contract() {
+    let home = tempfile::tempdir().unwrap();
+    let output = fnet(home.path(), &["--doctor", "--json"]);
+    assert!(output.status.success(), "{}", stderr_text(&output));
+    assert_eq!(output.status.code(), Some(0));
+    assert!(
+        stderr_text(&output).trim().is_empty(),
+        "stderr should stay empty: {}",
+        stderr_text(&output)
+    );
+    let payload = parse_json_stdout(&output);
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["version"], fnet_core::VERSION);
+    let status = payload["status"].as_str().expect("overall status");
+    assert!(matches!(status, "ok" | "warn" | "fail"), "{status}");
+    let config_path = home.path().join("config.ini").to_string_lossy().to_string();
+    assert_eq!(payload["config"].as_str(), Some(config_path.as_str()));
+    assert!(payload["config_exists"].is_boolean());
+    assert_eq!(payload["rust"]["os"], std::env::consts::OS);
+    assert!(payload["rust"]["version"]
+        .as_str()
+        .is_some_and(|value| !value.is_empty()));
+    let tools = payload["tools"].as_array().expect("tools array");
+    let checks = payload["checks"].as_array().expect("checks array");
+    assert_eq!(tools.len(), fnet_core::tshark::TOOL_NAMES.len());
+    let mut expected_check_names: Vec<&str> = vec!["config", "rust"];
+    expected_check_names.extend(fnet_core::tshark::TOOL_NAMES.iter().map(|(key, _)| *key));
+    expected_check_names.push("missing_tools");
+    let check_names: Vec<&str> = checks
+        .iter()
+        .map(|check| check["name"].as_str().expect("check name"))
+        .collect();
+    assert_eq!(check_names, expected_check_names);
+    for check in checks {
+        let check_status = check["status"].as_str().expect("check status");
+        assert!(matches!(check_status, "ok" | "warn" | "fail"), "{check}");
+        assert!(check["detail"].as_str().is_some(), "{check}");
+    }
+    let mut missing = Vec::new();
+    for tool in tools {
+        let name = tool["name"].as_str().unwrap();
+        let check = checks
+            .iter()
+            .find(|check| check["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("missing check for {name}"));
+        assert_eq!(tool["available"], check["available"]);
+        assert_eq!(tool["path"], check["path"]);
+        assert_eq!(tool["status"], check["status"]);
+        assert_eq!(check["kind"], "tool");
+        assert_eq!(check["required"], name == "tshark");
+        if tool["available"] == serde_json::json!(false) {
+            missing.push(name);
+        }
+        if ["tshark", "java", "hashcat"].contains(&name) {
+            assert!(tool.get("version").is_some(), "{tool}");
+            assert!(check.get("version").is_some(), "{check}");
+        }
+    }
+    assert_eq!(payload["missing_tools"], serde_json::json!(missing));
+    let missing_check = checks
+        .iter()
+        .find(|check| check["name"] == "missing_tools")
+        .unwrap();
+    assert_eq!(missing_check["missing"], serde_json::json!(missing));
+    let derived_status = if checks.iter().any(|check| check["status"] == "fail") {
+        "fail"
+    } else if checks.iter().any(|check| check["status"] == "warn") {
+        "warn"
+    } else {
+        "ok"
+    };
+    assert_eq!(status, derived_status);
+    if tshark_available() {
+        let tshark = tools.iter().find(|tool| tool["name"] == "tshark").unwrap();
+        assert_eq!(tshark["available"], true);
+        assert!(
+            matches!(tshark["status"].as_str(), Some("ok" | "warn")),
+            "{tshark}"
+        );
+        assert!(tshark["path"]
+            .as_str()
+            .is_some_and(|path| !path.is_empty()));
+    } else {
+        let tshark = tools.iter().find(|tool| tool["name"] == "tshark").unwrap();
+        assert_eq!(tshark["available"], false);
+        assert_eq!(tshark["status"], "fail");
+        assert!(tshark["path"].is_null());
+        assert!(tshark["version"].is_null());
+    }
+
+    let human = fnet(home.path(), &["--doctor"]);
+    assert!(human.status.success(), "{}", stderr_text(&human));
+    assert!(stderr_text(&human).trim().is_empty());
+    let doctor = stdout_text(&human);
+    assert!(doctor.contains("配置文件:"));
+    assert!(doctor.contains("Rust: "));
+    assert!(doctor.contains("tshark 版本:"));
+    assert!(doctor.contains("java 版本:"));
+    assert!(doctor.contains("hashcat 版本:"));
+    assert!(doctor.contains("缺失工具:"));
+    for tool in tools {
+        assert!(
+            doctor.contains(tool["name"].as_str().unwrap()),
+            "{doctor}"
+        );
+    }
+
+    let missing_config = home.path().join("no-such-dir").join("config.ini");
+    let output = fnet(
+        home.path(),
+        &[
+            "--config",
+            &missing_config.to_string_lossy(),
+            "--doctor",
+            "--json",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stdout_text(&output).is_empty());
+    assert!(stderr_text(&output).contains("无法读取配置文件"));
+}
+
+#[cfg(unix)]
+#[test]
+fn introspection_json_broken_stdout_pipe_exits_quietly() {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+
+    let home = tempfile::tempdir().unwrap();
+    for args in [
+        vec!["--list-features", "--json"],
+        vec!["--list-tools", "--json"],
+        vec!["--doctor", "--json"],
+    ] {
+        let (reader, writer) = UnixStream::pair().expect("unix socket pair");
+        drop(reader);
+        let stdout: OwnedFd = writer.into();
+        let output = Command::new(env!("CARGO_BIN_EXE_fnet"))
+            .current_dir(repo_root())
+            .env("FNET_HOME", home.path())
+            .env_remove("FNET_ASSETS")
+            .args(&args)
+            .stdout(Stdio::from(stdout))
+            .stderr(Stdio::piped())
+            .output()
+            .expect("fnet binary runs");
+        let stderr = stderr_text(&output);
+        assert!(
+            !stderr.contains("panicked"),
+            "{args:?} panicked on closed stdout: {stderr}"
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{args:?} should exit quietly on broken stdout pipe: {:?} (stderr: {stderr})",
+            output.status
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn broken_stdout_pipe_exits_quietly() {
