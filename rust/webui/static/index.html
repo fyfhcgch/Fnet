@@ -571,11 +571,12 @@
             <button id="viz-export-png" class="ghost small" type="button" data-i18n="viz_export_png">导出 PNG</button>
           </div>
         </div>
-        <div class="muted small viz-hint" data-i18n="viz_hint">时间线支持滚轮缩放与拖拽框选；点击协议条可下钻到对应数据包。</div>
+        <div class="muted small viz-hint" data-i18n="viz_hint">时间线支持滚轮缩放与拖拽框选；键盘可用左右方向键选择时间桶，Enter/空格打开该桶数据包（缩放后方向键平移、Shift+方向键选择，+/- 缩放、0/Home 重置、Esc 取消缩放）。点击协议条可下钻到对应数据包。</div>
         <div class="viz-grid" role="region" tabindex="0" aria-label="统计图表" data-i18n-aria-label="tab_viz">
           <div class="viz-card wide">
             <h4 data-i18n="viz_timeline">流量时间线</h4>
             <div id="viz-timeline" class="viz-timeline muted"><span data-i18n="viz_timeline_empty">选择一个流量包后点击“刷新图表”。</span></div>
+            <div id="viz-timeline-live" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
           </div>
           <div class="viz-card wide">
             <h4 data-i18n="viz_topology">会话拓扑</h4>

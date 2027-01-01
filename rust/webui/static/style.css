@@ -1497,7 +1497,7 @@ select:focus-visible, textarea:focus-visible { outline: none; }
 .batch-table tr.drag-over td { box-shadow: inset 0 2px var(--accent); }
 
 /* -------------------------------------------------------- visualization */
-.viz-hint { padding: 0 2px 8px; }
+.viz-hint { padding: 0 2px 8px; overflow-wrap: anywhere; }
 .viz-grid {
   flex: 1;
   min-height: 0;
@@ -1526,7 +1526,7 @@ select:focus-visible, textarea:focus-visible { outline: none; }
   letter-spacing: .06em;
   text-transform: uppercase;
 }
-.viz-timeline { display: flex; flex-direction: column; gap: 6px; min-height: 190px; }
+.viz-timeline { display: flex; flex-direction: column; gap: 6px; min-height: 190px; min-width: 0; }
 .viz-timeline svg, .viz-topology svg { width: 100%; height: auto; display: block; touch-action: none; }
 .viz-timeline svg:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 8px; }
 .viz-topology svg { max-height: 460px; }
@@ -1534,8 +1534,19 @@ select:focus-visible, textarea:focus-visible { outline: none; }
 .tl-grid { stroke: var(--line-soft); stroke-width: 1; stroke-dasharray: 3 5; }
 .tl-axis { stroke: var(--line); stroke-width: 1; }
 .tl-label { fill: var(--muted); font-size: 11px; }
-.tl-bar { fill: var(--accent); opacity: .86; cursor: pointer; transition: opacity var(--dur-fast) var(--ease); }
+.tl-bar { fill: var(--accent); opacity: .86; cursor: pointer; transition: opacity var(--dur-fast) var(--ease), stroke var(--dur-fast) var(--ease); }
 .tl-bar:hover { fill: color-mix(in srgb, var(--accent) 62%, var(--accent2)); opacity: 1; }
+.tl-bar.active, .tl-bar.active:hover {
+  fill: color-mix(in srgb, var(--accent) 58%, var(--accent2));
+  opacity: 1;
+  stroke: var(--text);
+  stroke-width: 2;
+  paint-order: stroke;
+  filter: drop-shadow(0 0 4px var(--accent-ring));
+}
+.tl-foot { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: baseline; min-width: 0; }
+.tl-foot > span { min-width: 0; overflow-wrap: anywhere; }
+.tl-active-info { color: var(--accent2); font-variant-numeric: tabular-nums; }
 .tl-select { fill: var(--accent-soft-2); stroke: var(--accent); stroke-width: 1; pointer-events: none; }
 .topo-edge { stroke: var(--muted); opacity: .32; transition: opacity var(--dur-fast) var(--ease); }
 .topo-edge:hover { opacity: .85; stroke: var(--accent2); }
