@@ -4,7 +4,7 @@ Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet`），覆盖
 **57 个复选框功能**、9 个 `protocols.*` 协议处理器与 7 个额外处理器（共 73 个
 已注册 handler），以及 WebUI HTTP API、MCP stdio、PCAP-over-IP 与实时抓包。
 
-> 功能覆盖与输出契约由 `cargo test --workspace --locked` 的 721 项单元/集成/
+> 功能覆盖与输出契约由 `cargo test --workspace --locked` 的 724 项单元/集成/
 > 契约/快照测试与 `tests/data` 样例夹具校验；仓库只包含 Rust 实现、WebUI 前端
 > 静态资源与抓包夹具。
 
@@ -14,7 +14,7 @@ Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet`），覆盖
 
 ```bash
 cd rust
-cargo test --workspace --locked        # 721 项单元/集成/契约/快照测试
+cargo test --workspace --locked        # 724 项单元/集成/契约/快照测试
 cargo build --release --workspace --locked  # 产物：rust/target/release/fnet
 cd ..
 
@@ -171,8 +171,10 @@ M2 审计命令单遍扫描把 64 MB 日志 `checkBox_61..65` 从 517 ms 降到 
 
 ### WebUI 前端
 
-前端静态资源位于 `rust/webui/static/{index.html,style.css,app.js}`：暖中性色 +
-陶土红强调色的五套高对比主题（暖夜/暖昼/浅樱/暮玫/莓紫），完整中英文 UI 文案
+前端静态资源位于 `rust/webui/static/{index.html,style.css,app.js}`：现代“石墨信号台”
+风格（中性石墨底 + 电光蓝主强调色 + 薄荷绿成功色、毛玻璃顶栏、胶囊分段标签、
+卡片化工作区与等宽日志控制台、系统字体栈），五套高对比主题（暖夜/暖昼/浅樱/
+暮玫/莓紫），完整中英文 UI 文案
 （证据/日志/报告正文保持中文），顶栏 disclosure 菜单、弹窗/移动抽屉焦点陷阱与
 焦点归还、结果表头键盘排序与 `aria-sort`、时间线键盘选桶（`listbox`/`option`、
 `aria-activedescendant`、live region）/方向键选择/Enter 或空格下钻/拖拽缩放框选、
@@ -186,7 +188,8 @@ M2 审计命令单遍扫描把 64 MB 日志 `checkBox_61..65` 从 517 ms 降到 
   纯前端 JWT 解码（Header/Payload/签名摘要与 `exp`/`iat`/`nbf` 本地/UTC 状态）与
   可选签名校验（HS256/384/512、RS256/384/512，SPKI/PKCS#1 PEM，Web Crypto 校验；
   密钥/公钥不落盘、不进入输出），任务对比弹窗新增 Markdown 导出、互换基准/目标与
-  全部/仅新增/仅消失/共有筛选；视觉上建立字号/间距/圆角/阴影 token 与五套主题
+  全部/仅新增/仅消失/共有筛选；视觉上建立字号/间距/圆角/阴影 token 与现代石墨
+  信号台重设计（五套主题刷新、胶囊标签、毛玻璃顶栏、等宽日志控制台），并带
   WCAG 对比度契约（文本 ≥4.5、控件边框 ≥3）。
 
 ## 已知差异与限制
@@ -210,7 +213,7 @@ M2 审计命令单遍扫描把 64 MB 日志 `checkBox_61..65` 从 517 ms 降到 
 - 需要 Rust stable 与 `tshark`；依赖已提交 `rust/Cargo.lock`，可锁定构建。
 - CI（`.github/workflows/ci.yml`）：
   - `Rust workspace`：ubuntu-24.04 安装 tshark 后执行
-    `cargo test --workspace --locked`（721 项）、`cargo build --release --workspace
+    `cargo test --workspace --locked`（724 项）、`cargo build --release --workspace
     --locked` 与 `fnet` CLI 冒烟（`--list-features`、`tests/data/http_ntlm.pcap`）；
   - `cross-platform`：macOS arm64 与 Windows x86_64 原生 runner 执行 release 构建
     与 `--version`/`--list-features`/`--doctor` 冒烟；

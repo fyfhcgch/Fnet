@@ -176,9 +176,10 @@ fnet --clean-cache
 HTML 报告自带样式、无需联网，适合直接交付或打印成 PDF。
 
 界面为响应式布局：窄屏自动堆叠（≤960px 抽屉侧栏、菜单不溢出），宽屏保持
-双栏工作区；视觉上采用暖中性色加陶土红强调色（参考 EBCTFCodeBox 的 Material 3
-取向），提供暖夜、暖昼、浅樱、暮玫、莓紫五套高对比配色（关键文本 ≥4.5:1、控件
-边框 ≥3:1），选择保存在配置与浏览器本地。弹窗/移动抽屉带焦点陷阱与焦点归还，
+双栏工作区；视觉上采用现代“石墨信号台”风格：中性石墨底、电光蓝主强调色、薄荷绿
+成功色、毛玻璃顶栏、胶囊分段标签、卡片化工作区与等宽日志控制台，系统字体栈
+不加载任何网络字体。提供暖夜、暖昼、浅樱、暮玫、莓紫五套高对比配色（关键文本
+≥4.5:1、控件边框 ≥3:1），选择保存在配置与浏览器本地。弹窗/移动抽屉带焦点陷阱与焦点归还，
 中英文界面覆盖完整，findings 大表使用虚拟滚动（1500 条仅渲染约 15 行 DOM）并
 在切换标签页时保留筛选、页码、选择与滚动位置。
 
@@ -306,16 +307,16 @@ Fnet/
 
 ```bash
 cd rust
-cargo test --workspace --locked   # 721 项单元/集成/契约/快照测试
+cargo test --workspace --locked   # 724 项单元/集成/契约/快照测试
 cargo build --release --workspace --locked  # 产物：rust/target/release/fnet
 cd ..
 node --check rust/webui/static/app.js
 ```
 
-Rust 测试共 721 项：核心基础设施 172 项（含解析器健壮性 9 项与管道安全 4 项）、
+Rust 测试共 724 项：核心基础设施 172 项（含解析器健壮性 9 项与管道安全 4 项）、
 功能处理器与协议/加解密单元测试 332 项 + 日志健壮性 2 项、快照/样例断言 13 项
-（oracle 3、shards 6、w1f 4）、WebUI 154 项（单元 67 + API 契约 13 + MCP 契约 13 +
-压缩契约 9 + 跟随流契约 2 + Host/Origin 3 + 管道安全 3 + 响应加固 3 + 静态契约 41）、CLI 45 项
+（oracle 3、shards 6、w1f 4）、WebUI 157 项（单元 67 + API 契约 13 + MCP 契约 13 +
+压缩契约 9 + 跟随流契约 2 + Host/Origin 3 + 管道安全 3 + 响应加固 3 + 静态契约 44）、CLI 45 项
 （单元 22 + 契约 20 + smoke 2 + shards 1）、fnet-bench 3 项。CI 在 ubuntu-24.04 上安装 `tshark` 后
 运行 `cargo test --workspace --locked`、release 构建与 CLI 冒烟；macOS arm64 与
 Windows x86_64 runner 做 release 构建与 CLI 冒烟；Docker job 构建并冒烟镜像。
