@@ -3036,18 +3036,15 @@ async fn download(
             }
         } else {
             let output = job.lock().output_dir.clone();
-            let base = match output.canonicalize() {
-                Ok(base) => base,
-                Err(_) => return Err(error_response(StatusCode::NOT_FOUND, "任务不存在")),
-            };
-            let candidate = match base.join(&relative).canonicalize() {
+            match services::resolve_artifact_path(&output, &relative) {
                 Ok(path) => path,
-                Err(_) => return Err(error_response(StatusCode::NOT_FOUND, "文件不存在")),
-            };
-            if !candidate.starts_with(&base) || !candidate.is_file() {
-                return Err(error_response(StatusCode::NOT_FOUND, "文件不存在"));
+                Err(services::ArtifactPathError::MissingDir) => {
+                    return Err(error_response(StatusCode::NOT_FOUND, "任务不存在"));
+                }
+                Err(_) => {
+                    return Err(error_response(StatusCode::NOT_FOUND, "文件不存在"));
+                }
             }
-            candidate
         };
         let name = target
             .file_name()
@@ -7824,7 +7821,9 @@ mod tests {
                 "get_annotations",
                 "set_annotation",
                 "get_stats",
-                "get_log"
+                "get_log",
+                "list_artifacts",
+                "get_artifact"
             ]
         );
         let response = server

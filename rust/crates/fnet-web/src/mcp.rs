@@ -1,11 +1,11 @@
 //! MCP (Model Context Protocol) stdio server — line-delimited JSON-RPC 2.0.
 //!
-//! Mirrors ``fnet/mcp_server.py``: fifteen tools (``list_features``,
+//! Mirrors ``fnet/mcp_server.py``: seventeen tools (``list_features``,
 //! ``analyze``, ``get_findings``, ``get_packet``, ``follow_stream``,
 //! ``compare_jobs``, ``get_report``, ``resume_job``, ``list_jobs``,
 //! ``decode``, ``get_topology``, ``get_annotations``, ``set_annotation``,
-//! ``get_stats``, ``get_log``). stdout only carries protocol messages;
-//! diagnostics go to stderr.
+//! ``get_stats``, ``get_log``, ``list_artifacts``, ``get_artifact``).
+//! stdout only carries protocol messages; diagnostics go to stderr.
 
 use std::fs;
 use std::io::{BufRead, Write};
@@ -34,6 +34,8 @@ pub const MCP_LIST_JOBS_DEFAULT: i64 = 20;
 pub const MCP_LIST_JOBS_MAX: i64 = 200;
 pub const MCP_GET_LOG_DEFAULT: i64 = 200;
 pub const MCP_GET_LOG_MAX: i64 = 5000;
+pub const MCP_ARTIFACT_MAX_BYTES: usize = 1024 * 1024;
+pub const MCP_ARTIFACT_HARD_MAX_BYTES: usize = 8 * 1024 * 1024;
 
 const JSONRPC_VERSION: &str = "2.0";
 const PARSE_ERROR: i64 = -32700;
@@ -160,6 +162,54 @@ fn log_query(value: Option<&Value>) -> Result<String, String> {
         Some(Value::String(text)) => Ok(text.trim().to_string()),
         Some(_) => Err("query 必须是字符串".to_string()),
     }
+}
+
+fn artifact_encoding(value: Option<&Value>) -> Result<String, String> {
+    match value {
+        None | Some(Value::Null) => Ok("auto".to_string()),
+        Some(Value::String(text)) => {
+            let raw = text.trim().to_lowercase();
+            if raw.is_empty() {
+                Ok("auto".to_string())
+            } else if matches!(raw.as_str(), "auto" | "text" | "base64") {
+                Ok(raw)
+            } else {
+                Err(format!(
+                    "不支持的 encoding: {}（支持 auto / text / base64）",
+                    text.trim()
+                ))
+            }
+        }
+        Some(other) => Err(format!(
+            "不支持的 encoding: {}（支持 auto / text / base64）",
+            value_text(Some(other))
+        )),
+    }
+}
+
+fn artifact_max_bytes(value: Option<&Value>) -> Result<usize, String> {
+    let error = || {
+        format!(
+            "max_bytes 必须是 1 到 {MCP_ARTIFACT_HARD_MAX_BYTES} 之间的整数（默认 {MCP_ARTIFACT_MAX_BYTES}，最大 8 MiB）"
+        )
+    };
+    let parsed = match value {
+        None | Some(Value::Null) => MCP_ARTIFACT_MAX_BYTES as i64,
+        Some(Value::String(text)) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                MCP_ARTIFACT_MAX_BYTES as i64
+            } else {
+                trimmed.parse::<i64>().map_err(|_| error())?
+            }
+        }
+        Some(Value::Number(number)) => number.as_i64().ok_or_else(error)?,
+        Some(_) => return Err(error()),
+    };
+    if parsed < 1 || parsed as u64 > MCP_ARTIFACT_HARD_MAX_BYTES as u64 {
+        return Err(error());
+    }
+    Ok(parsed as usize)
 }
 
 /// JSON schemas for the exposed tools (``tools/list`` payload).
@@ -410,6 +460,39 @@ pub fn tool_definitions() -> Vec<Value> {
                 },
             },
         }),
+        json!({
+            "name": "list_artifacts",
+            "description": "列出任务（缺省为最近一次任务）的产出文件（与 WebUI 产出文件列表 / GET /api/jobs 的 artifacts 一致，过滤报告与纯分析结果文件），返回名称/相对路径与大小。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "job_id": {"type": "string", "description": "任务 id；缺省为最近一次任务"},
+                },
+            },
+        }),
+        json!({
+            "name": "get_artifact",
+            "description": "读取任务（缺省为最近一次任务）产出目录内的一个产出文件（对应 GET /api/download），返回元数据与内容；encoding 支持 auto/text/base64（默认 auto），max_bytes 默认 1 MiB、最大 8 MiB，超出会截断并标注 truncated。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "job_id": {"type": "string", "description": "任务 id；缺省为最近一次任务"},
+                    "path": {"type": "string", "description": "任务产出目录内的相对路径（如 sub/flag.txt）"},
+                    "encoding": {
+                        "type": "string",
+                        "enum": ["auto", "text", "base64"],
+                        "description": "内容编码（默认 auto：可打印 UTF-8 文本用 text，否则 base64）",
+                    },
+                    "max_bytes": {
+                        "type": "integer",
+                        "description": format!(
+                            "最多读取的字节数（默认 {MCP_ARTIFACT_MAX_BYTES}，最大 {MCP_ARTIFACT_HARD_MAX_BYTES}）"
+                        ),
+                    },
+                },
+                "required": ["path"],
+            },
+        }),
     ]
 }
 
@@ -497,7 +580,7 @@ impl McpServer {
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": {"tools": {"listChanged": false}},
                     "serverInfo": {"name": "fnet", "version": VERSION},
-                    "instructions": "Fnet 流量分析：先 list_features 选择功能，再用 analyze 分析流量包，get_findings/get_packet/follow_stream/get_report 查看结果，compare_jobs 对比任务，resume_job 续跑暂停/中断任务，list_jobs 查看任务历史，decode 解码文本（Base64/Hex/URL/Gzip 等），get_stats 统计抓包/日志（端口、协议、时间线、实体等），get_log 查看任务日志（级别/文本过滤与 since 增量），get_topology 查看端点拓扑，get_annotations/set_annotation 读写人工标注。",
+                    "instructions": "Fnet 流量分析：先 list_features 选择功能，再用 analyze 分析流量包，get_findings/get_packet/follow_stream/get_report 查看结果，compare_jobs 对比任务，resume_job 续跑暂停/中断任务，list_jobs 查看任务历史，decode 解码文本（Base64/Hex/URL/Gzip 等），get_stats 统计抓包/日志（端口、协议、时间线、实体等），get_log 查看任务日志（级别/文本过滤与 since 增量），get_topology 查看端点拓扑，get_annotations/set_annotation 读写人工标注，list_artifacts/get_artifact 列出并读取任务产出文件。",
                 }),
             ));
         }
@@ -560,6 +643,8 @@ impl McpServer {
             "set_annotation" => self.tool_set_annotation(&arguments),
             "get_stats" => self.tool_get_stats(&arguments),
             "get_log" => self.tool_get_log(&arguments),
+            "list_artifacts" => self.tool_list_artifacts(&arguments),
+            "get_artifact" => self.tool_get_artifact(&arguments),
             _ => return Err(format!("未知工具: {name}")),
         };
         let text = serde_json::to_string_pretty(&result).unwrap_or_else(|_| "{}".into());
@@ -1454,6 +1539,143 @@ impl McpServer {
             "next_cursor": page.next_cursor,
             "has_more": page.has_more,
             "truncated": page.has_more,
+        })
+    }
+
+    fn artifact_job_id(&self, arguments: &Map<String, Value>) -> Result<String, Value> {
+        match arguments.get("job_id") {
+            None | Some(Value::Null) => Ok(self.resolve_job_id(arguments)),
+            Some(Value::String(text)) => {
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    Ok(self.resolve_job_id(arguments))
+                } else {
+                    Ok(trimmed.to_string())
+                }
+            }
+            Some(_) => Err(json!({"ok": false, "error": "job_id 必须是字符串"})),
+        }
+    }
+
+    fn artifact_output_dir(&self, job_id: &str) -> Result<std::path::PathBuf, Value> {
+        let Some(output) = self.jobs.output_dir_for(job_id) else {
+            return Err(json!({"ok": false, "error": format!("任务不存在: {job_id}")}));
+        };
+        if self.jobs.get(job_id).is_none() && !output.join("job.json").is_file() {
+            return Err(json!({"ok": false, "error": format!("任务不存在: {job_id}")}));
+        }
+        Ok(output)
+    }
+
+    fn tool_list_artifacts(&self, arguments: &Map<String, Value>) -> Value {
+        let job_id = match self.artifact_job_id(arguments) {
+            Ok(job_id) => job_id,
+            Err(error) => return error,
+        };
+        if job_id.is_empty() {
+            return json!({"ok": false, "error": "没有可用任务（先调用 analyze）"});
+        }
+        let output = match self.artifact_output_dir(&job_id) {
+            Ok(output) => output,
+            Err(error) => return error,
+        };
+        let artifacts: Vec<Value> = JobManager::artifacts_in(&output)
+            .into_iter()
+            .map(|item| {
+                json!({
+                    "name": item.name,
+                    "path": item.name,
+                    "size": item.size,
+                })
+            })
+            .collect();
+        let count = artifacts.len();
+        json!({
+            "ok": true,
+            "job_id": job_id,
+            "count": count,
+            "output_dir": output.to_string_lossy(),
+            "artifacts": artifacts,
+        })
+    }
+
+    fn tool_get_artifact(&self, arguments: &Map<String, Value>) -> Value {
+        let raw_path = match arguments.get("path") {
+            None | Some(Value::Null) => return json!({"ok": false, "error": "缺少 path 参数"}),
+            Some(Value::String(text)) => text.clone(),
+            Some(_) => return json!({"ok": false, "error": "path 必须是字符串"}),
+        };
+        if let Err(error) = services::validate_artifact_relative_path(&raw_path) {
+            return json!({"ok": false, "error": error});
+        }
+        let requested_encoding = match artifact_encoding(arguments.get("encoding")) {
+            Ok(value) => value,
+            Err(error) => return json!({"ok": false, "error": error}),
+        };
+        let max_bytes = match artifact_max_bytes(arguments.get("max_bytes")) {
+            Ok(value) => value,
+            Err(error) => return json!({"ok": false, "error": error}),
+        };
+        let job_id = match self.artifact_job_id(arguments) {
+            Ok(job_id) => job_id,
+            Err(error) => return error,
+        };
+        if job_id.is_empty() {
+            return json!({"ok": false, "error": "没有可用任务（先调用 analyze）"});
+        }
+        let output = match self.artifact_output_dir(&job_id) {
+            Ok(output) => output,
+            Err(error) => return error,
+        };
+        let resolved = match services::resolve_artifact_path(&output, &raw_path) {
+            Ok(path) => path,
+            Err(services::ArtifactPathError::MissingDir) => {
+                return json!({"ok": false, "error": format!("任务不存在: {job_id}")});
+            }
+            Err(services::ArtifactPathError::Invalid) => {
+                return json!({
+                    "ok": false,
+                    "error": format!("路径非法：不允许访问任务产出目录之外的文件: {raw_path}")
+                });
+            }
+            Err(services::ArtifactPathError::NotFound) => {
+                return json!({"ok": false, "error": format!("产出文件不存在: {raw_path}")});
+            }
+        };
+        let content =
+            match services::read_artifact_content(&resolved, &requested_encoding, max_bytes) {
+                Ok(content) => content,
+                Err(services::ArtifactContentError::NotText) => {
+                    return json!({
+                        "ok": false,
+                        "error": format!(
+                            "文件不是可打印的 UTF-8 文本，无法按 text 编码返回（可改用 base64 或 auto）: {raw_path}"
+                        )
+                    });
+                }
+                Err(services::ArtifactContentError::Io(detail)) => {
+                    return json!({
+                        "ok": false,
+                        "error": format!("读取产出文件失败: {raw_path}（{detail}）")
+                    });
+                }
+            };
+        let name = resolved
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| raw_path.clone());
+        json!({
+            "ok": true,
+            "job_id": job_id,
+            "path": raw_path,
+            "name": name,
+            "size": content.size,
+            "encoding": content.encoding,
+            "requested_encoding": requested_encoding,
+            "truncated": content.truncated,
+            "bytes": content.bytes,
+            "max_bytes": max_bytes,
+            "content": content.content,
         })
     }
 }

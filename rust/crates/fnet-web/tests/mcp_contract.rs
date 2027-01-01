@@ -9,8 +9,8 @@ use axum::http::StatusCode;
 use common::*;
 use fnet_core::tshark::find_tool;
 use fnet_web::mcp::{
-    McpServer, MCP_GET_LOG_DEFAULT, MCP_GET_LOG_MAX, MCP_LIST_JOBS_DEFAULT, MCP_LIST_JOBS_MAX,
-    PROTOCOL_VERSION,
+    McpServer, MCP_ARTIFACT_HARD_MAX_BYTES, MCP_ARTIFACT_MAX_BYTES, MCP_GET_LOG_DEFAULT,
+    MCP_GET_LOG_MAX, MCP_LIST_JOBS_DEFAULT, MCP_LIST_JOBS_MAX, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 
@@ -97,6 +97,14 @@ fn mcp_tool_schemas_protocol_errors_and_notifications() {
         .as_str()
         .unwrap()
         .contains("get_log"));
+    assert!(response["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("list_artifacts"));
+    assert!(response["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("get_artifact"));
     assert!(server
         .handle_message(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
         .is_none());
@@ -119,7 +127,7 @@ fn mcp_tool_schemas_protocol_errors_and_notifications() {
         .handle_message(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list"}))
         .unwrap();
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 15);
+    assert_eq!(tools.len(), 17);
     let by_name = |name: &str| -> &Value {
         tools
             .iter()
@@ -254,6 +262,32 @@ fn mcp_tool_schemas_protocol_errors_and_notifications() {
         get_log["inputSchema"]["properties"]["query"]["type"],
         "string"
     );
+    let list_artifacts = by_name("list_artifacts");
+    assert!(list_artifacts["inputSchema"].get("required").is_none());
+    assert_eq!(
+        list_artifacts["inputSchema"]["properties"]["job_id"]["type"],
+        "string"
+    );
+    let get_artifact = by_name("get_artifact");
+    assert_eq!(get_artifact["inputSchema"]["required"], json!(["path"]));
+    for key in ["job_id", "path", "encoding", "max_bytes"] {
+        assert!(
+            get_artifact["inputSchema"]["properties"].get(key).is_some(),
+            "missing get_artifact property {key}"
+        );
+    }
+    assert_eq!(
+        get_artifact["inputSchema"]["properties"]["path"]["type"],
+        "string"
+    );
+    assert_eq!(
+        get_artifact["inputSchema"]["properties"]["encoding"]["enum"],
+        json!(["auto", "text", "base64"])
+    );
+    assert_eq!(
+        get_artifact["inputSchema"]["properties"]["max_bytes"]["type"],
+        "integer"
+    );
 
     let response = server
         .handle_message(json!({
@@ -288,6 +322,8 @@ fn mcp_tool_schemas_protocol_errors_and_notifications() {
         ("set_annotation", json!({"seq": 1})),
         ("get_stats", json!({"sub": "timeline"})),
         ("get_log", json!({})),
+        ("list_artifacts", json!({})),
+        ("get_artifact", json!({"path": "flag.txt"})),
     ] {
         let result = call_tool(&mut server, tool, arguments);
         assert_eq!(result["ok"], false, "{tool}: {result}");
@@ -2145,4 +2181,454 @@ fn mcp_get_log_errors_and_historical_jobs() {
     );
     assert_eq!(history_unknown["ok"], false);
     assert_eq!(history_unknown["error"], "任务不存在: 0123456789abcdef");
+}
+
+#[tokio::test]
+async fn mcp_list_artifacts_and_get_artifact_contracts() {
+    use base64::Engine;
+
+    let (dir, state) = test_state();
+    let log_file = write_log(
+        dir.path(),
+        "mcp_artifacts.log",
+        "2026-01-02T03:04:05Z info client_ip=10.0.0.7 用户登录成功 flag{mcp_artifacts}\n",
+    );
+    let router = fnet_web::build_router(state.clone());
+    let mut server = server_with(&state, String::new(), None);
+    let summary = call_tool(
+        &mut server,
+        "analyze",
+        json!({
+            "pcap_path": log_file.to_string_lossy(),
+            "features": ["checkBox_61", "checkBox_64"],
+        }),
+    );
+    assert_eq!(summary["ok"], true, "{summary}");
+    let job_id = summary["job_id"].as_str().unwrap().to_string();
+    let output = state.jobs.get(&job_id).unwrap().lock().output_dir.clone();
+
+    // Deterministic artifacts: nested text, binary and multi-byte text.
+    let text_bytes = "第一行 flag{artifact_text}\n第二行 tail\n".as_bytes().to_vec();
+    std::fs::write(output.join("flag.txt"), &text_bytes).unwrap();
+    let binary_bytes: Vec<u8> = vec![0x00, 0xff, 0x10, 0x80, 0xfe, 0x01, 0x02, 0x03, 0x04, 0x05];
+    std::fs::create_dir_all(output.join("sub")).unwrap();
+    std::fs::write(output.join("sub").join("data.bin"), &binary_bytes).unwrap();
+    let full_text = "abcdefghij中文边界测试\n".repeat(20);
+    std::fs::write(output.join("big.txt"), full_text.as_bytes()).unwrap();
+
+    // GET /api/jobs artifacts must match list_artifacts.
+    let (status, http_job) = get_json(&router, &format!("/api/jobs/{job_id}?cursor=0")).await;
+    assert_eq!(status, StatusCode::OK, "{http_job}");
+    let http_names: Vec<String> = http_job["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["name"].as_str().unwrap().to_string())
+        .collect();
+
+    // Default job selection and explicit job id return the same list.
+    let listed = call_tool(&mut server, "list_artifacts", json!({}));
+    assert_eq!(listed["ok"], true, "{listed}");
+    assert_eq!(listed["job_id"], job_id);
+    assert_eq!(
+        listed["count"].as_u64().unwrap() as usize,
+        listed["artifacts"].as_array().unwrap().len()
+    );
+    let explicit = call_tool(&mut server, "list_artifacts", json!({"job_id": job_id}));
+    assert_eq!(explicit, listed);
+    let artifacts = listed["artifacts"].as_array().unwrap();
+    let names: Vec<String> = artifacts
+        .iter()
+        .map(|item| item["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(names, http_names, "{listed}");
+    for expected in ["flag.txt", "sub/data.bin", "big.txt"] {
+        assert!(
+            names.iter().any(|name| name == expected),
+            "missing {expected}: {listed}"
+        );
+    }
+    for filtered in [
+        "report.txt",
+        "report.md",
+        "report.html",
+        "findings.json",
+        "findings.csv",
+        "job.json",
+    ] {
+        assert!(
+            !names.iter().any(|name| name == filtered),
+            "should filter {filtered}: {listed}"
+        );
+    }
+    for item in artifacts {
+        assert_eq!(item["name"], item["path"]);
+        assert!(item["size"].is_u64());
+        let disk = std::fs::metadata(output.join(item["name"].as_str().unwrap())).unwrap();
+        assert_eq!(item["size"].as_u64().unwrap(), disk.len());
+    }
+    let flag_size = text_bytes.len() as u64;
+    assert!(artifacts
+        .iter()
+        .any(|item| item["name"] == "flag.txt" && item["size"] == flag_size));
+
+    // auto text on default job matches HTTP /api/download byte-for-byte.
+    let (status, _headers, http_text) =
+        get(&router, &format!("/api/download?job={job_id}&path=flag.txt")).await;
+    assert_eq!(status, StatusCode::OK);
+    let auto = call_tool(&mut server, "get_artifact", json!({"path": "flag.txt"}));
+    assert_eq!(auto["ok"], true, "{auto}");
+    assert_eq!(auto["job_id"], job_id);
+    assert_eq!(auto["path"], "flag.txt");
+    assert_eq!(auto["name"], "flag.txt");
+    assert_eq!(auto["encoding"], "text");
+    assert_eq!(auto["requested_encoding"], "auto");
+    assert_eq!(auto["size"], flag_size);
+    assert_eq!(auto["bytes"], flag_size);
+    assert_eq!(auto["max_bytes"], MCP_ARTIFACT_MAX_BYTES);
+    assert_eq!(auto["truncated"], false);
+    assert_eq!(
+        auto["content"].as_str().unwrap().as_bytes(),
+        http_text.as_slice()
+    );
+    assert_eq!(
+        auto["content"].as_str().unwrap().as_bytes(),
+        text_bytes.as_slice()
+    );
+
+    // Explicit text / base64 agree with disk.
+    let explicit_text = call_tool(
+        &mut server,
+        "get_artifact",
+        json!({"job_id": job_id, "path": "flag.txt", "encoding": "text"}),
+    );
+    assert_eq!(explicit_text["ok"], true, "{explicit_text}");
+    assert_eq!(explicit_text["encoding"], "text");
+    assert_eq!(explicit_text["content"], auto["content"]);
+    let text_as_b64 = call_tool(
+        &mut server,
+        "get_artifact",
+        json!({"job_id": job_id, "path": "flag.txt", "encoding": "base64"}),
+    );
+    assert_eq!(text_as_b64["ok"], true, "{text_as_b64}");
+    assert_eq!(text_as_b64["encoding"], "base64");
+    assert_eq!(
+        text_as_b64["content"].as_str().unwrap(),
+        base64::engine::general_purpose::STANDARD.encode(&text_bytes)
+    );
+
+    // auto base64 for the nested binary artifact matches HTTP download.
+    let (status, _headers, http_binary) = get(
+        &router,
+        &format!("/api/download?job={job_id}&path=sub/data.bin"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let binary = call_tool(&mut server, "get_artifact", json!({"path": "sub/data.bin"}));
+    assert_eq!(binary["ok"], true, "{binary}");
+    assert_eq!(binary["encoding"], "base64");
+    assert_eq!(binary["requested_encoding"], "auto");
+    assert_eq!(binary["name"], "data.bin");
+    assert_eq!(binary["path"], "sub/data.bin");
+    assert_eq!(binary["size"], binary_bytes.len() as u64);
+    assert_eq!(binary["bytes"], binary_bytes.len() as u64);
+    assert_eq!(binary["truncated"], false);
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(binary["content"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(decoded, http_binary);
+    assert_eq!(decoded, binary_bytes);
+
+    // Explicit text on binary data is rejected with a Chinese error.
+    let bad_text = call_tool_response(
+        &mut server,
+        "get_artifact",
+        json!({"path": "sub/data.bin", "encoding": "text"}),
+    );
+    assert_eq!(bad_text["isError"], true, "{bad_text}");
+    let payload = tool_payload(&bad_text);
+    assert_eq!(payload["ok"], false);
+    assert!(
+        payload["error"].as_str().unwrap().contains("UTF-8 文本"),
+        "{payload}"
+    );
+
+    // max_bytes truncates text on a UTF-8 boundary.
+    let cut = call_tool(
+        &mut server,
+        "get_artifact",
+        json!({"path": "big.txt", "encoding": "text", "max_bytes": 15}),
+    );
+    assert_eq!(cut["ok"], true, "{cut}");
+    assert_eq!(cut["encoding"], "text");
+    assert_eq!(cut["truncated"], true);
+    assert_eq!(cut["max_bytes"], 15);
+    assert_eq!(cut["size"], full_text.len() as u64);
+    let cut_content = cut["content"].as_str().unwrap();
+    assert!(cut_content.len() < 15, "must stop at a UTF-8 boundary: {cut}");
+    assert!(full_text.starts_with(cut_content), "{cut}");
+    assert_eq!(cut["bytes"], cut_content.len() as u64);
+    let next_char = full_text[cut_content.len()..].chars().next().unwrap();
+    assert!(!next_char.is_ascii(), "{cut}");
+    let cut_auto = call_tool(
+        &mut server,
+        "get_artifact",
+        json!({"path": "big.txt", "max_bytes": 15}),
+    );
+    assert_eq!(cut_auto["encoding"], "text");
+    assert_eq!(cut_auto["content"], cut["content"]);
+    assert_eq!(cut_auto["truncated"], true);
+    // max_bytes equal to the exact file size is not truncated.
+    let exact = call_tool(
+        &mut server,
+        "get_artifact",
+        json!({"path": "flag.txt", "encoding": "text", "max_bytes": flag_size}),
+    );
+    assert_eq!(exact["truncated"], false);
+    assert_eq!(exact["bytes"], flag_size);
+    assert_eq!(exact["content"], auto["content"]);
+    // Numeric strings are accepted for max_bytes.
+    let string_max = call_tool(
+        &mut server,
+        "get_artifact",
+        json!({"path": "flag.txt", "encoding": "text", "max_bytes": "5"}),
+    );
+    assert_eq!(string_max["ok"], true, "{string_max}");
+    assert_eq!(string_max["max_bytes"], 5);
+    assert_eq!(string_max["truncated"], true);
+
+    // base64 truncation cuts on raw bytes.
+    let cut_b64 = call_tool(
+        &mut server,
+        "get_artifact",
+        json!({"path": "sub/data.bin", "max_bytes": 4}),
+    );
+    assert_eq!(cut_b64["ok"], true, "{cut_b64}");
+    assert_eq!(cut_b64["encoding"], "base64");
+    assert_eq!(cut_b64["truncated"], true);
+    assert_eq!(cut_b64["bytes"], 4);
+    assert_eq!(cut_b64["max_bytes"], 4);
+    let cut_decoded = base64::engine::general_purpose::STANDARD
+        .decode(cut_b64["content"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(cut_decoded, binary_bytes[..4]);
+
+    // Restart fallback: a fresh JobManager reads the persisted job/artifacts.
+    let history_jobs = fnet_core::job::JobManager::with_handlers(
+        Arc::new(state.config.lock().clone()),
+        state.toolbox.clone(),
+        Arc::new(fnet_features::handler_registry()),
+    )
+    .with_cache_dir(dir.path().join("cache"));
+    let mut history_server = McpServer::new(
+        Arc::new(state.config.lock().clone()),
+        state.toolbox.clone(),
+        history_jobs,
+        String::new(),
+        None,
+    );
+    let history_list = call_tool(&mut history_server, "list_artifacts", json!({}));
+    assert_eq!(history_list["ok"], true, "{history_list}");
+    assert_eq!(history_list["job_id"], job_id);
+    assert_eq!(history_list["artifacts"], listed["artifacts"]);
+    let history_get = call_tool(&mut history_server, "get_artifact", json!({"path": "flag.txt"}));
+    assert_eq!(history_get["ok"], true, "{history_get}");
+    assert_eq!(history_get["job_id"], job_id);
+    assert_eq!(history_get["content"], auto["content"]);
+}
+
+#[tokio::test]
+async fn mcp_artifact_errors_path_safety_and_limits() {
+    let (dir, state) = test_state();
+    let log_file = write_log(
+        dir.path(),
+        "mcp_artifact_errors.log",
+        "2026-01-02T03:04:05Z info client_ip=10.0.0.7 用户登录成功 flag{mcp_artifact_errors}\n",
+    );
+    let mut server = server_with(&state, String::new(), None);
+    let summary = call_tool(
+        &mut server,
+        "analyze",
+        json!({
+            "pcap_path": log_file.to_string_lossy(),
+            "features": ["checkBox_61", "checkBox_64"],
+        }),
+    );
+    assert_eq!(summary["ok"], true, "{summary}");
+    let job_id = summary["job_id"].as_str().unwrap().to_string();
+    let output = state.jobs.get(&job_id).unwrap().lock().output_dir.clone();
+    std::fs::write(output.join("flag.txt"), "secret flag\n").unwrap();
+    std::fs::create_dir_all(output.join("sub")).unwrap();
+    std::fs::write(output.join("sub").join("nested.txt"), "nested\n").unwrap();
+
+    // Unknown job and no-job errors.
+    for tool in ["list_artifacts", "get_artifact"] {
+        let args = if tool == "list_artifacts" {
+            json!({"job_id": "0123456789abcdef"})
+        } else {
+            json!({"job_id": "0123456789abcdef", "path": "flag.txt"})
+        };
+        let response = call_tool_response(&mut server, tool, args);
+        assert_eq!(response["isError"], true, "{tool}: {response}");
+        let payload = tool_payload(&response);
+        assert_eq!(payload["ok"], false);
+        assert_eq!(payload["error"], "任务不存在: 0123456789abcdef");
+    }
+    let (_empty_dir, empty_state) = test_state();
+    let mut empty_server = server_with(&empty_state, String::new(), None);
+    let no_job_list = call_tool_response(&mut empty_server, "list_artifacts", json!({}));
+    assert_eq!(no_job_list["isError"], true);
+    assert_eq!(
+        tool_payload(&no_job_list)["error"],
+        "没有可用任务（先调用 analyze）"
+    );
+    let no_job_get =
+        call_tool_response(&mut empty_server, "get_artifact", json!({"path": "flag.txt"}));
+    assert_eq!(no_job_get["isError"], true);
+    assert_eq!(
+        tool_payload(&no_job_get)["error"],
+        "没有可用任务（先调用 analyze）"
+    );
+    // Non-string job_id is rejected by both tools.
+    let bad_job_list =
+        call_tool_response(&mut server, "list_artifacts", json!({"job_id": 123}));
+    assert_eq!(bad_job_list["isError"], true);
+    assert_eq!(tool_payload(&bad_job_list)["error"], "job_id 必须是字符串");
+    let bad_job_get = call_tool_response(
+        &mut server,
+        "get_artifact",
+        json!({"job_id": 123, "path": "flag.txt"}),
+    );
+    assert_eq!(bad_job_get["isError"], true);
+    assert_eq!(tool_payload(&bad_job_get)["error"], "job_id 必须是字符串");
+
+    // Outside file plus symlink escaping the output directory.
+    let outside = dir.path().join("outside_secret.txt");
+    std::fs::write(&outside, "outside secret\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, output.join("escape.txt")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&output.join("flag.txt"), output.join("inside_link.txt")).unwrap();
+
+    let path_cases = [
+        json!({"path": "../outside_secret.txt"}),
+        json!({"path": "sub/../../outside_secret.txt"}),
+        json!({"path": ".."}),
+        json!({"path": "."}),
+        json!({"path": "./flag.txt"}),
+        json!({"path": outside.to_string_lossy()}),
+        json!({"path": "/etc/passwd"}),
+        json!({"path": "sub/../flag.txt"}),
+        json!({"path": "flag.txt\0.txt"}),
+    ];
+    for args in path_cases {
+        let response = call_tool_response(&mut server, "get_artifact", args.clone());
+        assert_eq!(response["isError"], true, "{args}: {response}");
+        let payload = tool_payload(&response);
+        assert_eq!(payload["ok"], false, "{args}: {payload}");
+        let error = payload["error"].as_str().unwrap();
+        assert!(error.contains("路径非法"), "{args}: {payload}");
+    }
+    #[cfg(unix)]
+    {
+        let response =
+            call_tool_response(&mut server, "get_artifact", json!({"path": "escape.txt"}));
+        assert_eq!(response["isError"], true, "{response}");
+        let payload = tool_payload(&response);
+        assert_eq!(payload["ok"], false);
+        assert!(
+            payload["error"].as_str().unwrap().contains("路径非法"),
+            "{payload}"
+        );
+        // A symlink that stays inside the output directory is still readable.
+        let inside = call_tool(&mut server, "get_artifact", json!({"path": "inside_link.txt"}));
+        assert_eq!(inside["ok"], true, "{inside}");
+        assert_eq!(inside["content"], "secret flag\n");
+    }
+
+    // Missing / invalid path arguments.
+    let missing_path = call_tool_response(&mut server, "get_artifact", json!({}));
+    assert_eq!(missing_path["isError"], true);
+    assert_eq!(tool_payload(&missing_path)["error"], "缺少 path 参数");
+    let bad_path_type = call_tool_response(&mut server, "get_artifact", json!({"path": 123}));
+    assert_eq!(bad_path_type["isError"], true);
+    assert_eq!(tool_payload(&bad_path_type)["error"], "path 必须是字符串");
+    let empty_path = call_tool_response(&mut server, "get_artifact", json!({"path": "   "}));
+    assert_eq!(empty_path["isError"], true);
+    assert_eq!(tool_payload(&empty_path)["error"], "path 不能为空");
+
+    // Nonexistent file and directory path.
+    let missing_file =
+        call_tool_response(&mut server, "get_artifact", json!({"path": "nope.txt"}));
+    assert_eq!(missing_file["isError"], true, "{missing_file}");
+    assert_eq!(
+        tool_payload(&missing_file)["error"],
+        "产出文件不存在: nope.txt"
+    );
+    let dir_path = call_tool_response(&mut server, "get_artifact", json!({"path": "sub"}));
+    assert_eq!(dir_path["isError"], true, "{dir_path}");
+    assert_eq!(tool_payload(&dir_path)["error"], "产出文件不存在: sub");
+
+    // Invalid encoding values.
+    for (encoding, expected_part) in [
+        (json!("hex"), "不支持的 encoding: hex"),
+        (json!("utf8"), "不支持的 encoding: utf8"),
+        (json!(123), "不支持的 encoding: 123"),
+        (json!(["text"]), "不支持的 encoding"),
+    ] {
+        let response = call_tool_response(
+            &mut server,
+            "get_artifact",
+            json!({"path": "flag.txt", "encoding": encoding}),
+        );
+        assert_eq!(response["isError"], true, "{encoding}: {response}");
+        let payload = tool_payload(&response);
+        assert_eq!(payload["ok"], false);
+        let error = payload["error"].as_str().unwrap();
+        assert!(error.contains(expected_part), "{encoding}: {payload}");
+        assert!(error.contains("auto / text / base64"), "{encoding}: {payload}");
+    }
+    // Empty/null encoding defaults to auto; case-insensitive names work.
+    for encoding in [json!(""), json!(null), json!("TEXT"), json!("Base64")] {
+        let result = call_tool(
+            &mut server,
+            "get_artifact",
+            json!({"path": "flag.txt", "encoding": encoding}),
+        );
+        assert_eq!(result["ok"], true, "{encoding}: {result}");
+    }
+
+    // max_bytes validation and hard limit.
+    let limit_error = format!(
+        "max_bytes 必须是 1 到 {MCP_ARTIFACT_HARD_MAX_BYTES} 之间的整数（默认 {MCP_ARTIFACT_MAX_BYTES}，最大 8 MiB）"
+    );
+    for max_bytes in [
+        json!(0),
+        json!(-1),
+        json!(1.5),
+        json!("abc"),
+        json!(true),
+        json!(["10"]),
+        json!(MCP_ARTIFACT_HARD_MAX_BYTES + 1),
+    ] {
+        let response = call_tool_response(
+            &mut server,
+            "get_artifact",
+            json!({"path": "flag.txt", "max_bytes": max_bytes}),
+        );
+        assert_eq!(response["isError"], true, "{max_bytes}: {response}");
+        let payload = tool_payload(&response);
+        assert_eq!(payload["ok"], false);
+        assert_eq!(payload["error"], limit_error, "{max_bytes}: {payload}");
+    }
+    // Boundary max_bytes values are accepted.
+    for max_bytes in [json!(1), json!(MCP_ARTIFACT_HARD_MAX_BYTES)] {
+        let result = call_tool(
+            &mut server,
+            "get_artifact",
+            json!({"path": "flag.txt", "encoding": "base64", "max_bytes": max_bytes}),
+        );
+        assert_eq!(result["ok"], true, "{max_bytes}: {result}");
+        assert_eq!(result["max_bytes"], max_bytes);
+    }
 }
