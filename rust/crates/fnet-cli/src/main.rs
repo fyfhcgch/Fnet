@@ -26,7 +26,7 @@ use serde_json::{json, Map, Value};
 #[command(
     name = "fnet",
     disable_version_flag = true,
-    about = "Fnet - CTF 流量分析工具箱 2.21.3"
+    about = concat!("Fnet - CTF 流量分析工具箱 ", env!("CARGO_PKG_VERSION"))
 )]
 struct Args {
     /// 要分析的 pcap/pcapng 流量包或 .log/.txt/.jsonl/.csv 日志
