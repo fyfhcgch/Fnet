@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::extract::{OriginalUri, Path as AxumPath, Query, State};
+use axum::extract::{DefaultBodyLimit, OriginalUri, Path as AxumPath, Query, State};
 use axum::http::header::{
     CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, ETAG, HOST, IF_NONE_MATCH,
     ORIGIN,
@@ -57,6 +57,7 @@ use crate::crack::{CrackManager, NtlmCrackManager};
 use crate::live::LiveCapture;
 
 pub const MAX_JSON: usize = 4 * 1024 * 1024;
+pub const MAX_DECODE_TEXT: usize = 2 * 1024 * 1024;
 
 const SMB_HINT_FIELDS: &[&str] = &["password", "nt_hash", "session_key", "user", "domain", "stream"];
 const SMB_HINT_LABELS: &[(&str, &str)] = &[
@@ -366,6 +367,18 @@ fn apply_security_headers(headers: &mut HeaderMap) {
     headers.insert(
         "permissions-policy",
         HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
+    );
+    headers.insert(
+        "cross-origin-resource-policy",
+        HeaderValue::from_static("same-origin"),
+    );
+    headers.insert(
+        "cross-origin-opener-policy",
+        HeaderValue::from_static("same-origin"),
+    );
+    headers.insert(
+        "x-permitted-cross-domain-policies",
+        HeaderValue::from_static("none"),
     );
 }
 
@@ -3029,15 +3042,15 @@ async fn read_json_body(headers: &HeaderMap, body: Body) -> Result<Map<String, V
         .and_then(|value| value.trim().parse::<u64>().ok())
     {
         if length > MAX_JSON as u64 {
-            return Err(error_response(StatusCode::BAD_REQUEST, "请求体过大"));
+            return Err(error_response(StatusCode::PAYLOAD_TOO_LARGE, "请求体过大"));
         }
     }
     let bytes = match axum::body::to_bytes(body, MAX_JSON + 1).await {
         Ok(bytes) => bytes,
-        Err(_) => return Err(error_response(StatusCode::BAD_REQUEST, "请求体过大")),
+        Err(_) => return Err(error_response(StatusCode::PAYLOAD_TOO_LARGE, "请求体过大")),
     };
     if bytes.len() > MAX_JSON {
-        return Err(error_response(StatusCode::BAD_REQUEST, "请求体过大"));
+        return Err(error_response(StatusCode::PAYLOAD_TOO_LARGE, "请求体过大"));
     }
     if bytes.is_empty() {
         return Ok(Map::new());
@@ -3552,8 +3565,8 @@ async fn decode_endpoint(
         Err(resp) => return resp,
     };
     let text = value_text(data.get("text"));
-    if text.chars().count() > 2_000_000 {
-        return error_response(StatusCode::BAD_REQUEST, "文本过长");
+    if text.len() > MAX_DECODE_TEXT {
+        return error_response(StatusCode::BAD_REQUEST, "文本过长（上限 2 MiB）");
     }
     run_blocking(move || json_reply(services::decode_text(&text))).await
 }
@@ -5388,6 +5401,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/replay", post(replay_endpoint))
         .fallback(fallback)
         .method_not_allowed_fallback(fallback)
+        .layer(DefaultBodyLimit::max(MAX_JSON))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             security_headers,
@@ -5703,6 +5717,30 @@ mod tests {
         assert_eq!(
             headers.get("permissions-policy").unwrap().to_str().unwrap(),
             "camera=(), microphone=(), geolocation=()"
+        );
+        assert_eq!(
+            headers
+                .get("cross-origin-resource-policy")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "same-origin"
+        );
+        assert_eq!(
+            headers
+                .get("cross-origin-opener-policy")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "same-origin"
+        );
+        assert_eq!(
+            headers
+                .get("x-permitted-cross-domain-policies")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "none"
         );
     }
 
