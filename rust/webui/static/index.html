@@ -607,6 +607,31 @@
             <button id="history-refresh" class="ghost small" type="button" data-i18n="refresh">刷新</button>
           </div>
         </div>
+        <div id="history-toolbar" class="history-toolbar" role="search" aria-label="搜索与筛选历史任务" data-i18n-aria-label="history_toolbar_label">
+          <div class="search-field history-search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                 stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
+            <input id="history-search" type="text" placeholder="搜索任务名 / ID / 功能 / 参数" spellcheck="false" autocomplete="off"
+                   data-i18n-placeholder="history_search_ph" aria-label="搜索历史任务" data-i18n-aria-label="history_search_label">
+            <button id="history-search-clear" class="history-search-clear hidden" type="button"
+                    aria-label="清除搜索" data-i18n-aria-label="history_search_clear"
+                    title="清除搜索" data-i18n-title="history_search_clear">×</button>
+          </div>
+          <select id="history-feature" aria-label="按功能过滤" data-i18n-aria-label="history_filter_feature_label">
+            <option value="all" data-i18n="history_filter_feature_all">全部功能</option>
+          </select>
+          <select id="history-status" aria-label="按状态过滤" data-i18n-aria-label="history_filter_status_label">
+            <option value="all" data-i18n="history_filter_status_all">全部状态</option>
+          </select>
+          <select id="history-sort" aria-label="排序方式" data-i18n-aria-label="history_sort_label">
+            <option value="newest" selected data-i18n="history_sort_newest">最新优先</option>
+            <option value="oldest" data-i18n="history_sort_oldest">最早优先</option>
+            <option value="name" data-i18n="history_sort_name">按名称</option>
+            <option value="findings" data-i18n="history_sort_findings">按结果数</option>
+          </select>
+          <button id="history-clear" class="ghost small" type="button" data-i18n="history_clear_filters">清除筛选</button>
+          <span id="history-visible" class="muted small toolbar-hint" aria-live="polite" aria-atomic="true" data-i18n="history_count">显示 0 / 0 条</span>
+        </div>
         <div id="history" class="history" role="region" tabindex="0" aria-label="任务历史" data-i18n-aria-label="tab_history">
           <div class="muted" data-i18n="loading">加载中…</div>
         </div>

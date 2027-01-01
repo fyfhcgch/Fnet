@@ -1619,6 +1619,42 @@ select:focus-visible, textarea:focus-visible { outline: none; }
 .entity-table tbody tr:hover { background: var(--accent-soft); }
 
 /* --------------------------------------------------------------- history */
+.history-toolbar {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 7px 9px;
+  margin-bottom: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.history-toolbar .search-field { flex: 1 1 220px; min-width: 150px; }
+.history-toolbar select { max-width: 170px; height: 32px; font-size: 11.5px; min-width: 0; }
+.history-toolbar button.small { height: 32px; }
+.history-toolbar .toolbar-hint { margin-left: auto; }
+.history-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.history-search-clear:hover { color: var(--text); background: var(--surface-2); }
+.history-search-clear:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.history-empty-clear { margin-top: 8px; }
 .history { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 7px; }
 .history-item {
   display: flex;
@@ -2323,8 +2359,10 @@ button.ghost.stream-format-btn[aria-pressed="true"] {
   .panel-head { flex-wrap: wrap; }
   .panel-head h3 { width: 100%; }
   .findings-actions { width: 100%; justify-content: flex-start; }
-  .findings-toolbar .search-field, .log-toolbar .search-field { flex-basis: 100%; }
-  .findings-toolbar select, .log-toolbar select { flex: 1 1 auto; max-width: none; }
+  .findings-toolbar .search-field, .log-toolbar .search-field,
+  .history-toolbar .search-field { flex-basis: 100%; }
+  .findings-toolbar select, .log-toolbar select,
+  .history-toolbar select { flex: 1 1 auto; max-width: none; }
   .toolbar-hint { margin-left: 0; }
   .artifacts { grid-template-columns: 1fr; }
   .log-toolbar select { max-width: none; }
@@ -2345,6 +2383,8 @@ button.ghost.stream-format-btn[aria-pressed="true"] {
   .tab-icon { width: 14px; height: 14px; }
   .findings-actions button.small, .findings-actions a.small { flex: 1 1 auto; }
   .findings-actions select { flex: 1 1 40%; max-width: none; }
+  .history-toolbar select { flex: 1 1 40%; }
+  .history-toolbar button.small { flex: 1 1 auto; }
   .findings-toolbar .frame-input { flex: 1 1 80px; width: auto; }
   .modal-foot { padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px)); }
   .modal-foot button { flex: 1; }
