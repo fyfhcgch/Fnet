@@ -98,10 +98,12 @@
       compare_truncated_note: "部分分组条目超过上限，已截断",
       compare_none: "（无）",
       compare_copy: "复制摘要", compare_csv: "下载 CSV", compare_html: "下载 HTML",
+      compare_markdown: "下载 Markdown",
       compare_copied: "对比摘要已复制",
       compare_copy_failed: "复制失败，请手动选择文本",
       compare_csv_downloaded: "对比 CSV 已下载",
       compare_html_downloaded: "对比 HTML 已下载",
+      compare_markdown_downloaded: "对比 Markdown 已下载",
       compare_download_failed: "下载失败：{error}",
       settings_webshell: "Webshell 解密设置", settings_shiro: "Shiro 解密设置",
       settings_winrm: "WinRM 解密设置", settings_sql: "SQL 盲注设置",
@@ -702,10 +704,12 @@
       compare_truncated_note: "Some groups exceeded the limit and were truncated",
       compare_none: "(none)",
       compare_copy: "Copy summary", compare_csv: "Download CSV", compare_html: "Download HTML",
+      compare_markdown: "Download Markdown",
       compare_copied: "Comparison summary copied",
       compare_copy_failed: "Copy failed; select the text manually",
       compare_csv_downloaded: "Comparison CSV downloaded",
       compare_html_downloaded: "Comparison HTML downloaded",
+      compare_markdown_downloaded: "Comparison Markdown downloaded",
       compare_download_failed: "Download failed: {error}",
       settings_webshell: "Webshell decryption", settings_shiro: "Shiro decryption",
       settings_winrm: "WinRM decryption", settings_sql: "Blind SQL injection",
@@ -7334,7 +7338,8 @@
   }
 
   function compareDownloadFilename(header, base, target, format) {
-    return dispositionFilename(header, `fnet-compare-${base}-${target}.${format}`);
+    const suffix = format === "markdown" || format === "md" ? "md" : format;
+    return dispositionFilename(header, `fnet-compare-${base}-${target}.${suffix}`);
   }
 
   function downloadBlob(filename, blob) {
@@ -7363,6 +7368,7 @@
 
   async function downloadCompareExport(base, target, format, button) {
     if (button && button.disabled) return;
+    const restoreFocus = !!button && document.activeElement === button;
     if (button) {
       button.disabled = true;
       button.setAttribute("aria-busy", "true");
@@ -7375,8 +7381,10 @@
       if (!response.ok) {
         let message = `HTTP ${response.status}`;
         if (type.includes("application/json")) {
-          const data = await response.json();
-          message = data.error || message;
+          try {
+            const data = await response.json();
+            message = data.error || message;
+          } catch (error) {}
         }
         throw new Error(message);
       }
@@ -7384,8 +7392,12 @@
       const filename = compareDownloadFilename(
         response.headers.get("content-disposition"), base, target, format);
       downloadBlob(filename, blob);
-      toast(t(format === "csv" ? "compare_csv_downloaded" : "compare_html_downloaded"),
-        "good", 2000);
+      const toastKey = format === "csv"
+        ? "compare_csv_downloaded"
+        : (format === "markdown" || format === "md")
+          ? "compare_markdown_downloaded"
+          : "compare_html_downloaded";
+      toast(t(toastKey), "good", 2000);
     } catch (error) {
       const detail = (error && error.message) || String(error);
       toast(t("compare_download_failed").replace("{error}", () => detail), "error", 7000);
@@ -7393,6 +7405,10 @@
       if (button) {
         button.disabled = false;
         button.removeAttribute("aria-busy");
+        if (restoreFocus
+            && (document.activeElement === document.body || document.activeElement === null)) {
+          button.focus({ preventScroll: true });
+        }
       }
     }
   }
@@ -7447,18 +7463,27 @@
         extraButtons: [
           {
             name: "compare-copy", id: "compare-copy", i18n: "compare_copy",
-            ariaLabelI18n: "compare_copy", className: "compare-export-btn",
+            ariaLabelI18n: "compare_copy", titleI18n: "compare_copy",
+            className: "compare-export-btn",
             onClick: () => copyCompareSummary(summary),
           },
           {
             name: "compare-csv", id: "compare-csv", i18n: "compare_csv",
-            ariaLabelI18n: "compare_csv", className: "compare-export-btn",
+            ariaLabelI18n: "compare_csv", titleI18n: "compare_csv",
+            className: "compare-export-btn",
             onClick: (button) => downloadCompareExport(base, target, "csv", button),
           },
           {
             name: "compare-html", id: "compare-html", i18n: "compare_html",
-            ariaLabelI18n: "compare_html", className: "compare-export-btn",
+            ariaLabelI18n: "compare_html", titleI18n: "compare_html",
+            className: "compare-export-btn",
             onClick: (button) => downloadCompareExport(base, target, "html", button),
+          },
+          {
+            name: "compare-markdown", id: "compare-markdown", i18n: "compare_markdown",
+            ariaLabelI18n: "compare_markdown", titleI18n: "compare_markdown",
+            className: "compare-export-btn",
+            onClick: (button) => downloadCompareExport(base, target, "markdown", button),
           },
         ],
       });

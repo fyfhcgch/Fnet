@@ -551,15 +551,22 @@ fn compare_export_controls_i18n_and_modal_a11y_contract() {
         "compare-copy",
         "compare-csv",
         "compare-html",
+        "compare-markdown",
         "compare-export-btn",
         "compare_copy",
         "compare_csv",
         "compare_html",
+        "compare_markdown",
         "compare_copied",
         "compare_copy_failed",
         "compare_csv_downloaded",
         "compare_html_downloaded",
+        "compare_markdown_downloaded",
         "compare_download_failed",
+        "titleI18n: \"compare_markdown\"",
+        "downloadCompareExport(base, target, \"markdown\", button)",
+        "format === \"markdown\" || format === \"md\"",
+        "button.focus({ preventScroll: true })",
         "compare_base",
         "compare_target",
         "compare_added",
@@ -623,15 +630,25 @@ fn compare_export_controls_i18n_and_modal_a11y_contract() {
         "compare_copy",
         "compare_csv",
         "compare_html",
+        "compare_markdown",
         "compare_copied",
         "compare_copy_failed",
         "compare_csv_downloaded",
         "compare_html_downloaded",
+        "compare_markdown_downloaded",
         "compare_download_failed",
     ] {
         assert!(zh.contains(key), "missing zh key {key}");
         assert!(en.contains(key), "missing en key {key}");
     }
+    assert!(
+        APP_JS.matches("className: \"compare-export-btn\"").count() >= 4,
+        "compare modal should expose copy, CSV, HTML and Markdown export buttons"
+    );
+    assert!(
+        APP_JS.contains("const suffix = format === \"markdown\" || format === \"md\" ? \"md\" : format;"),
+        "compare markdown downloads should fall back to the .md filename suffix"
+    );
 }
 
 #[test]
