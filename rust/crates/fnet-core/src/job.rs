@@ -46,6 +46,23 @@ pub const CAPTURE_MAGIC: &[&[u8]] = &[
 
 pub const WARN_PREFIX: &str = "WARN:";
 
+/// Fast native validation for trusted capture files: accept a capture when
+/// the first frame is a complete Ethernet frame.  Anything else falls back to
+/// the tshark probe so damaged/odd captures keep their exact diagnostics.
+fn native_capture_valid(source: &Path) -> bool {
+    let Ok(mut reader) = pcap::PcapReader::open(source) else {
+        return false;
+    };
+    match reader.next_packet() {
+        Some(Ok(packet)) => {
+            packet.linktype == 1
+                && packet.data.len() >= 14
+                && !pcap::decode_packet(&packet).protocol.is_empty()
+        }
+        _ => false,
+    }
+}
+
 /// Handlers that bypass the query layer entirely and are gated per protocol.
 const FEATURE_PROTOCOL_GATES: &[(&str, &str, &[&str])] = &[
     ("flows.udp", "UDP", &["udp"]),
@@ -1184,10 +1201,12 @@ impl JobManager {
     // -- lifecycle ---------------------------------------------------------
 
     fn capture_problem(&self, source: &Path, tshark_path: Option<&str>) -> String {
-        let head = match fs::read(source) {
-            Ok(bytes) => bytes.into_iter().take(8).collect::<Vec<u8>>(),
+        let mut head_buf = [0u8; 8];
+        let head_len = match fs::File::open(source).and_then(|mut file| file.read(&mut head_buf)) {
+            Ok(read) => read,
             Err(err) => return format!("无法读取输入文件: {err}"),
         };
+        let head = &head_buf[..head_len];
         let trusted = head.len() >= 4 && CAPTURE_MAGIC.iter().any(|magic| head.starts_with(magic));
         let Some(tshark_path) = tshark_path else {
             if trusted {
@@ -1198,6 +1217,9 @@ impl JobManager {
                 Err(_) => "无法识别链路层协议（可能不是抓包文件）".to_string(),
             };
         };
+        if trusted && native_capture_valid(source) {
+            return String::new();
+        }
         let (code, out) = crate::tshark::run(
             &[
                 tshark_path.to_string(),
@@ -3364,6 +3386,73 @@ mod tests {
         registry.register("demo.fail", failing_handler as HandlerFn);
         JobManager::with_handlers(config, toolbox, Arc::new(registry))
             .with_cache_dir(dir.join("cache"))
+    }
+
+    fn write_classic_pcap(path: &Path, linktype: u32, packet: &[u8]) {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&0xa1b2c3d4u32.to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&4u16.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&65535u32.to_le_bytes());
+        bytes.extend_from_slice(&linktype.to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&(packet.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&(packet.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(packet);
+        fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn native_capture_validation_accepts_ethernet_and_falls_back_otherwise() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut frame = vec![0xffu8; 6];
+        frame.extend_from_slice(&[0x00, 0x11, 0x22, 0x33, 0x44, 0x55]);
+        frame.extend_from_slice(&[0x08, 0x00]);
+        frame.extend_from_slice(&[0x45, 0x00, 0x00, 0x14]);
+        let valid = dir.path().join("valid.pcap");
+        write_classic_pcap(&valid, 1, &frame);
+        assert!(native_capture_valid(&valid));
+
+        let runt = dir.path().join("runt.pcap");
+        write_classic_pcap(&runt, 1, &frame[..10]);
+        assert!(!native_capture_valid(&runt));
+
+        let raw_ip = dir.path().join("raw.pcap");
+        write_classic_pcap(&raw_ip, 101, &frame[14..]);
+        assert!(!native_capture_valid(&raw_ip));
+
+        let empty = dir.path().join("empty.pcap");
+        write_classic_pcap(&empty, 1, &[]);
+        assert!(!native_capture_valid(&empty));
+
+        let truncated = dir.path().join("truncated.pcap");
+        fs::write(&truncated, b"\xd4\xc3\xb2\xa1rest").unwrap();
+        assert!(!native_capture_valid(&truncated));
+    }
+
+    #[test]
+    fn capture_problem_skips_tshark_for_valid_native_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_manager(dir.path());
+        let mut frame = vec![0xffu8; 6];
+        frame.extend_from_slice(&[0x00, 0x11, 0x22, 0x33, 0x44, 0x55]);
+        frame.extend_from_slice(&[0x08, 0x06]);
+        frame.resize(14 + 28, 0);
+        let valid = dir.path().join("valid.pcap");
+        write_classic_pcap(&valid, 1, &frame);
+        let missing_tool = dir.path().join("no-such-tshark");
+        assert_eq!(
+            manager.capture_problem(&valid, Some(&missing_tool.to_string_lossy())),
+            ""
+        );
+
+        let corrupt = dir.path().join("corrupt.pcap");
+        fs::write(&corrupt, b"\xd4\xc3\xb2\xa1rest").unwrap();
+        let problem = manager.capture_problem(&corrupt, Some(&missing_tool.to_string_lossy()));
+        assert!(problem.starts_with(WARN_PREFIX), "{problem}");
     }
 
     #[test]

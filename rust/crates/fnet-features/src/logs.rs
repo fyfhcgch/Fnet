@@ -333,6 +333,50 @@ fn load(ctx: &FeatureContext) -> Option<Arc<LogFile>> {
     Some(log)
 }
 
+fn worker_count() -> usize {
+    std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(1)
+        .clamp(1, 8)
+}
+
+fn parallel_bool_map<T, F>(items: &[T], threshold: usize, predicate: F) -> Vec<bool>
+where
+    T: Sync,
+    F: Fn(&T) -> bool + Sync,
+{
+    if items.is_empty() || items.len() < threshold {
+        return items.iter().map(predicate).collect();
+    }
+    let threads = worker_count();
+    if threads <= 1 {
+        return items.iter().map(predicate).collect();
+    }
+    let chunk_size = (items.len() + threads - 1) / threads;
+    let chunks: Vec<&[T]> = items.chunks(chunk_size).collect();
+    let parts: Vec<Vec<bool>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = chunks
+            .into_iter()
+            .map(|chunk| {
+                let predicate = &predicate;
+                scope.spawn(move || chunk.iter().map(predicate).collect::<Vec<bool>>())
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| match handle.join() {
+                Ok(result) => result,
+                Err(payload) => std::panic::resume_unwind(payload),
+            })
+            .collect()
+    });
+    let mut out = Vec::with_capacity(items.len());
+    for part in parts {
+        out.extend(part);
+    }
+    out
+}
+
 fn fmt_size(size: u64) -> String {
     let mut value = size as f64;
     for unit in ["B", "KB", "MB", "GB"] {
@@ -726,10 +770,9 @@ fn aggregate_with_flags(
 
 fn default_failed_flags(log: &LogFile) -> Vec<bool> {
     let pattern = default_fail_re();
-    log.records
-        .iter()
-        .map(|record| pattern.is_match(&record.raw))
-        .collect()
+    parallel_bool_map(&log.records, 4_000, |record| {
+        pattern.is_match(&record.raw)
+    })
 }
 
 fn aggregate(
@@ -842,23 +885,21 @@ pub fn entity_stats(
 }
 
 fn buckets(log: &LogFile, max_buckets: usize) -> Vec<(f64, usize)> {
-    let stamped: Vec<f64> = log
-        .records
-        .iter()
-        .filter_map(|record| record.epoch)
-        .collect();
-    if stamped.len() < 2 {
-        return Vec::new();
-    }
+    let mut stamped = 0usize;
     let mut start = f64::INFINITY;
     let mut end = f64::NEG_INFINITY;
-    for epoch in &stamped {
-        if *epoch < start {
-            start = *epoch;
+    for record in &log.records {
+        let Some(epoch) = record.epoch else { continue };
+        stamped += 1;
+        if epoch < start {
+            start = epoch;
         }
-        if *epoch > end {
-            end = *epoch;
+        if epoch > end {
+            end = epoch;
         }
+    }
+    if stamped < 2 {
+        return Vec::new();
     }
     let span = (end - start).max(0.0);
     let widths = [
@@ -870,9 +911,31 @@ fn buckets(log: &LogFile, max_buckets: usize) -> Vec<(f64, usize)> {
         .copied()
         .find(|width| span / width <= max_buckets as f64)
         .unwrap_or(widths[widths.len() - 1]);
+    if start.is_finite() && end.is_finite() && span / width <= max_buckets as f64 {
+        let mut counts = vec![0usize; max_buckets + 2];
+        let mut overflow = false;
+        for record in &log.records {
+            let Some(epoch) = record.epoch else { continue };
+            let index = ((epoch - start) / width).floor() as i64;
+            if index < 0 || index as usize >= counts.len() {
+                overflow = true;
+                break;
+            }
+            counts[index as usize] += 1;
+        }
+        if !overflow {
+            return counts
+                .into_iter()
+                .enumerate()
+                .filter(|(_, count)| *count > 0)
+                .map(|(index, count)| (start + index as f64 * width, count))
+                .collect();
+        }
+    }
     let mut counts: std::collections::BTreeMap<i64, usize> = std::collections::BTreeMap::new();
-    for epoch in &stamped {
-        let index = ((*epoch - start) / width).floor() as i64;
+    for record in &log.records {
+        let Some(epoch) = record.epoch else { continue };
+        let index = ((epoch - start) / width).floor() as i64;
         *counts.entry(index).or_insert(0) += 1;
     }
     counts
@@ -1033,6 +1096,190 @@ fn entity_label(record: &LogRecord) -> String {
 // checkBox_61 — overview and timeline
 // ---------------------------------------------------------------------------
 
+struct SummaryData<'a> {
+    first: Option<(&'a str, f64)>,
+    last: Option<(&'a str, f64)>,
+    levels: Vec<(String, usize)>,
+    sources: Vec<(String, usize)>,
+    first_source_time: FxHashMap<&'a str, &'a str>,
+    fields: Vec<String>,
+    field_rows: Vec<Vec<String>>,
+}
+
+fn collect_summary_data<'a>(log: &'a LogFile) -> SummaryData<'a> {
+    let mut first: Option<(&'a str, f64)> = None;
+    let mut last: Option<(&'a str, f64)> = None;
+    let mut levels: Vec<(String, usize)> = Vec::new();
+    let mut level_index: FxHashMap<&'a str, usize> = FxHashMap::default();
+    let mut sources: Vec<(String, usize)> = Vec::new();
+    let mut source_index: FxHashMap<&'a str, usize> = FxHashMap::default();
+    let mut first_source_time: FxHashMap<&'a str, &'a str> = FxHashMap::default();
+    let mut fields: Vec<String> = Vec::new();
+    let mut known_fields: FxHashSet<&'a str> = FxHashSet::default();
+    for record in &log.records {
+        if let Some(epoch) = record.epoch {
+            match first {
+                Some((_, current)) if epoch < current => {
+                    first = Some((record.time.as_str(), epoch))
+                }
+                None => first = Some((record.time.as_str(), epoch)),
+                _ => {}
+            }
+            match last {
+                Some((_, current)) if epoch >= current => {
+                    last = Some((record.time.as_str(), epoch))
+                }
+                None => last = Some((record.time.as_str(), epoch)),
+                _ => {}
+            }
+        }
+        let level_name = if record.level.is_empty() {
+            "info"
+        } else {
+            record.level.as_str()
+        };
+        if let Some(position) = level_index.get(level_name) {
+            levels[*position].1 += 1;
+        } else {
+            level_index.insert(level_name, levels.len());
+            levels.push((level_name.to_string(), 1));
+        }
+        let source_name = if !record.source.is_empty() {
+            record.source.as_str()
+        } else {
+            record.value_ref(SOURCE_KEYS).unwrap_or("unknown")
+        };
+        if let Some(position) = source_index.get(source_name) {
+            sources[*position].1 += 1;
+        } else {
+            source_index.insert(source_name, sources.len());
+            sources.push((source_name.to_string(), 1));
+        }
+        first_source_time
+            .entry(source_name)
+            .or_insert(record.time.as_str());
+        for (field_name, _) in record.fields.iter() {
+            if known_fields.insert(field_name) {
+                fields.push(field_name.to_string());
+            }
+        }
+    }
+    let top_fields: Vec<&str> = fields.iter().take(40).map(String::as_str).collect();
+    let mut field_rows: Vec<Vec<String>> = Vec::new();
+    if !top_fields.is_empty() {
+        let mut key_indices: FxHashMap<String, Vec<usize>> = FxHashMap::default();
+        for (index, name) in top_fields.iter().enumerate() {
+            key_indices
+                .entry(logfile::norm_key(name))
+                .or_default()
+                .push(index);
+        }
+        let mut values_per_field: Vec<Vec<&'a str>> =
+            (0..top_fields.len()).map(|_| Vec::new()).collect();
+        for record in &log.records {
+            for (field_name, raw_value) in record.fields.iter() {
+                let trimmed = raw_value.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Some(indices) = key_indices.get(field_name) {
+                    for &index in indices {
+                        values_per_field[index].push(trimmed);
+                    }
+                }
+            }
+        }
+        let summarize = |values: Vec<&'a str>| -> (usize, usize, &'a str, u32) {
+            let nonempty = values.len();
+            let mut unique: FxHashMap<&'a str, (u32, u32)> = FxHashMap::default();
+            let mut sequence = 0u32;
+            for value in values {
+                if let Some(entry) = unique.get_mut(value) {
+                    entry.0 += 1;
+                } else {
+                    unique.insert(value, (1, sequence));
+                    sequence += 1;
+                }
+            }
+            let mut best_value = "";
+            let mut best_count = 0u32;
+            let mut best_seq = u32::MAX;
+            for (value, (count, seq)) in &unique {
+                if *count > best_count || (*count == best_count && *seq < best_seq) {
+                    best_value = *value;
+                    best_count = *count;
+                    best_seq = *seq;
+                }
+            }
+            (nonempty, unique.len(), best_value, best_count)
+        };
+        let mut summaries: Vec<Option<(usize, usize, &'a str, u32)>> =
+            vec![None; top_fields.len()];
+        let threads = worker_count().min(top_fields.len());
+        if threads <= 1 || log.records.len() < 4_000 {
+            for (index, values) in values_per_field.into_iter().enumerate() {
+                summaries[index] = Some(summarize(values));
+            }
+        } else {
+            let mut buckets: Vec<Vec<(usize, Vec<&'a str>)>> =
+                (0..threads).map(|_| Vec::new()).collect();
+            for (index, values) in values_per_field.into_iter().enumerate() {
+                buckets[index % threads].push((index, values));
+            }
+            let summarize_ref = &summarize;
+            let parts: Vec<Vec<(usize, (usize, usize, &'a str, u32))>> =
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = buckets
+                        .into_iter()
+                        .map(|bucket| {
+                            scope.spawn(move || {
+                                bucket
+                                    .into_iter()
+                                    .map(|(index, values)| (index, summarize_ref(values)))
+                                    .collect::<Vec<_>>()
+                            })
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|handle| match handle.join() {
+                            Ok(result) => result,
+                            Err(payload) => std::panic::resume_unwind(payload),
+                        })
+                        .collect()
+                });
+            for part in parts {
+                for (index, summary) in part {
+                    summaries[index] = Some(summary);
+                }
+            }
+        }
+        for (index, name) in top_fields.iter().enumerate() {
+            let Some((nonempty, unique, best_value, best_count)) = summaries[index] else {
+                continue;
+            };
+            if nonempty == 0 {
+                continue;
+            }
+            field_rows.push(vec![
+                (*name).to_string(),
+                nonempty.to_string(),
+                unique.to_string(),
+                format!("{} ×{}", clean_cell(best_value, 80), best_count),
+            ]);
+        }
+    }
+    SummaryData {
+        first,
+        last,
+        levels,
+        sources,
+        first_source_time,
+        fields,
+        field_rows,
+    }
+}
+
 pub fn summary(ctx: &mut FeatureContext) {
     let Some(log) = load(ctx) else { return };
     ctx.report(&format!("日志文件: {}", log.path), "info");
@@ -1056,7 +1303,15 @@ pub fn summary(ctx: &mut FeatureContext) {
             "warn",
         );
     }
-    let (first, last, duration) = log.timespan();
+    let data = collect_summary_data(&log);
+    let (first, last, duration) = match (data.first, data.last) {
+        (Some((first, first_epoch)), Some((last, last_epoch))) => (
+            first.to_string(),
+            last.to_string(),
+            (last_epoch - first_epoch).max(0.0),
+        ),
+        _ => (String::new(), String::new(), 0.0),
+    };
     if !first.is_empty() {
         ctx.report(
             &format!(
@@ -1072,7 +1327,7 @@ pub fn summary(ctx: &mut FeatureContext) {
         return;
     }
     let total = log.records.len();
-    let levels = log.levels_ordered();
+    let levels = data.levels;
     let level_rows: Vec<Vec<String>> = {
         let mut sorted = levels.clone();
         sorted.sort_by(|a, b| b.1.cmp(&a.1));
@@ -1095,16 +1350,8 @@ pub fn summary(ctx: &mut FeatureContext) {
         20,
     );
 
-    let sources = log.sources_ordered();
-    let mut first_source_time: FxHashMap<&str, &str> = FxHashMap::default();
-    for record in &log.records {
-        let name = if !record.source.is_empty() {
-            record.source.as_str()
-        } else {
-            record.value_ref(SOURCE_KEYS).unwrap_or("unknown")
-        };
-        first_source_time.entry(name).or_insert(record.time.as_str());
-    }
+    let sources = data.sources;
+    let first_source_time = data.first_source_time;
     let source_rows: Vec<Vec<String>> = {
         let mut sorted = sources.clone();
         sorted.sort_by(|a, b| b.1.cmp(&a.1));
@@ -1134,74 +1381,8 @@ pub fn summary(ctx: &mut FeatureContext) {
         20,
     );
 
-    let fields = log.fields_ref();
-    let top_fields: Vec<&str> = fields.iter().take(40).map(String::as_str).collect();
-    let mut field_rows: Vec<Vec<String>> = Vec::new();
-    if !top_fields.is_empty() {
-        let mut key_indices: FxHashMap<String, Vec<usize>> = FxHashMap::default();
-        for (index, name) in top_fields.iter().enumerate() {
-            key_indices
-                .entry(logfile::norm_key(name))
-                .or_default()
-                .push(index);
-        }
-        struct FieldAcc<'a> {
-            nonempty: usize,
-            unique: FxHashMap<&'a str, (usize, usize)>,
-            sequence: usize,
-        }
-        let mut accs: Vec<FieldAcc<'_>> = top_fields
-            .iter()
-            .map(|_| FieldAcc {
-                nonempty: 0,
-                unique: FxHashMap::default(),
-                sequence: 0,
-            })
-            .collect();
-        for record in &log.records {
-            for (field_name, raw_value) in record.fields.iter() {
-                let trimmed = raw_value.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                if let Some(indices) = key_indices.get(field_name) {
-                    for index in indices {
-                        let acc = &mut accs[*index];
-                        acc.nonempty += 1;
-                        if let Some(entry) = acc.unique.get_mut(trimmed) {
-                            entry.0 += 1;
-                        } else {
-                            let seq = acc.sequence;
-                            acc.sequence += 1;
-                            acc.unique.insert(trimmed, (1, seq));
-                        }
-                    }
-                }
-            }
-        }
-        for (index, name) in top_fields.iter().enumerate() {
-            let acc = &accs[index];
-            if acc.nonempty == 0 {
-                continue;
-            }
-            let mut best_value = "";
-            let mut best_count = 0usize;
-            let mut best_seq = usize::MAX;
-            for (value, (count, seq)) in &acc.unique {
-                if *count > best_count || (*count == best_count && *seq < best_seq) {
-                    best_value = *value;
-                    best_count = *count;
-                    best_seq = *seq;
-                }
-            }
-            field_rows.push(vec![
-                (*name).to_string(),
-                acc.nonempty.to_string(),
-                acc.unique.len().to_string(),
-                format!("{} ×{}", clean_cell(best_value, 80), best_count),
-            ]);
-        }
-    }
+    let fields = data.fields;
+    let field_rows = data.field_rows;
     log_table(
         ctx,
         "字段覆盖率（Top 40）",
@@ -1213,6 +1394,7 @@ pub fn summary(ctx: &mut FeatureContext) {
         let shown: Vec<&str> = fields.iter().take(60).map(String::as_str).collect();
         ctx.report(&format!("可用字段: {}", shown.join("、")), "debug");
     }
+    log.seed_fields_cache(fields);
     if !field_rows.is_empty() {
         let detail: String = field_rows
             .iter()
@@ -1378,27 +1560,70 @@ pub fn entities(ctx: &mut FeatureContext) {
     let total = log.records.len();
     let failed = log.cached_failed_flags(default_failed_flags);
     let succeeded_storage: Vec<bool> = match success.as_ref() {
-        Some(regex) => log
-            .records
-            .iter()
-            .map(|record| regex.is_match(&record.raw))
-            .collect(),
+        Some(regex) => parallel_bool_map(&log.records, 4_000, |record| {
+            regex.is_match(&record.raw)
+        }),
         None => failed.iter().map(|value| !*value).collect(),
+    };
+    let computed_entries: Vec<Vec<ShapedEntry>> = {
+        let threads = worker_count().min(dimensions.len());
+        if threads <= 1 {
+            dimensions
+                .iter()
+                .map(|dimension| {
+                    entity_stats_with_flags(
+                        &log,
+                        dimension,
+                        failed,
+                        &succeeded_storage,
+                        prefix,
+                        None,
+                    )
+                })
+                .collect()
+        } else {
+            let chunk_size = (dimensions.len() + threads - 1) / threads;
+            let log_ref: &LogFile = &log;
+            let failed_ref = failed;
+            let succeeded_ref = &succeeded_storage;
+            let parts: Vec<Vec<Vec<ShapedEntry>>> = std::thread::scope(|scope| {
+                let handles: Vec<_> = dimensions
+                    .chunks(chunk_size)
+                    .map(|chunk| {
+                        scope.spawn(move || {
+                            chunk
+                                .iter()
+                                .map(|dimension| {
+                                    entity_stats_with_flags(
+                                        log_ref,
+                                        dimension,
+                                        failed_ref,
+                                        succeeded_ref,
+                                        prefix,
+                                        None,
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|handle| match handle.join() {
+                        Ok(result) => result,
+                        Err(payload) => std::panic::resume_unwind(payload),
+                    })
+                    .collect()
+            });
+            parts.into_iter().flatten().collect()
+        }
     };
     let mut aggregated: FxHashMap<String, Vec<ShapedEntry>> = FxHashMap::default();
     let mut artifact_rows: Vec<Vec<String>> = Vec::new();
-    for dimension in &dimensions {
+    for (dimension, entries) in dimensions.iter().zip(computed_entries.into_iter()) {
         if ctx.check_cancel().is_err() {
             return;
         }
-        let entries = entity_stats_with_flags(
-            &log,
-            dimension,
-            failed,
-            &succeeded_storage,
-            prefix,
-            None,
-        );
         let rows: Vec<Vec<String>> = entries
             .iter()
             .take(15)
@@ -1570,11 +1795,9 @@ pub fn anomalies(ctx: &mut FeatureContext) {
     let custom_failed: Vec<bool>;
     let failed: &[bool] = match custom_fail.as_ref() {
         Some(regex) => {
-            custom_failed = log
-                .records
-                .iter()
-                .map(|record| regex.is_match(&record.raw))
-                .collect();
+            custom_failed = parallel_bool_map(&log.records, 4_000, |record| {
+                regex.is_match(&record.raw)
+            });
             &custom_failed
         }
         None => log.cached_failed_flags(default_failed_flags),
@@ -1586,10 +1809,13 @@ pub fn anomalies(ctx: &mut FeatureContext) {
         .filter(|(index, _)| failed[*index])
         .map(|(_, record)| record)
         .collect();
+    let auth_flags = parallel_bool_map(&failures, 2_000, |record: &&LogRecord| {
+        auth_fail_re().is_match(&record.raw)
+    });
     let auth_failures: Vec<&LogRecord> = failures
         .iter()
-        .copied()
-        .filter(|record| auth_fail_re().is_match(&record.raw))
+        .zip(auth_flags)
+        .filter_map(|(record, matched)| matched.then_some(*record))
         .collect();
     ctx.report(
         &format!(
@@ -1848,36 +2074,69 @@ pub fn anomalies(ctx: &mut FeatureContext) {
 
     let mut rare_rows: Vec<Vec<String>> = Vec::new();
     let all_fields = log.fields_ref();
-    for name in all_fields.iter() {
-        if ctx.check_cancel().is_err() {
-            return;
+    if !all_fields.is_empty() {
+        struct RareAcc<'a> {
+            counts: FxHashMap<&'a str, usize>,
+            order: Vec<&'a str>,
+            total: usize,
+            overflow: bool,
         }
-        let key = logfile::norm_key(name);
-        let mut counts: FxHashMap<&str, usize> = FxHashMap::default();
-        let mut order: Vec<&str> = Vec::new();
-        let mut total = 0usize;
-        for record in &log.records {
-            if let Some(value) = record.value_for_key(&key) {
-                total += 1;
-                if let Some(count) = counts.get_mut(value) {
-                    *count += 1;
-                } else {
-                    counts.insert(value, 1);
-                    order.push(value);
-                    if counts.len() > 40 {
-                        break;
+        let keys: Vec<String> = all_fields
+            .iter()
+            .map(|name| logfile::norm_key(name))
+            .collect();
+        let mut key_indices: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
+        for (index, key) in keys.iter().enumerate() {
+            key_indices.entry(key.as_str()).or_default().push(index);
+        }
+        let mut accs: Vec<RareAcc<'_>> = (0..keys.len())
+            .map(|_| RareAcc {
+                counts: FxHashMap::default(),
+                order: Vec::new(),
+                total: 0,
+                overflow: false,
+            })
+            .collect();
+        for (record_index, record) in log.records.iter().enumerate() {
+            if record_index % 4096 == 0 && ctx.check_cancel().is_err() {
+                return;
+            }
+            for (field_name, raw_value) in record.fields.iter() {
+                let Some(indices) = key_indices.get(field_name) else {
+                    continue;
+                };
+                let value = raw_value.trim();
+                if value.is_empty() {
+                    continue;
+                }
+                for &index in indices {
+                    let acc = &mut accs[index];
+                    if acc.overflow {
+                        continue;
+                    }
+                    acc.total += 1;
+                    if let Some(count) = acc.counts.get_mut(value) {
+                        *count += 1;
+                    } else {
+                        acc.counts.insert(value, 1);
+                        acc.order.push(value);
+                        if acc.counts.len() > 40 {
+                            acc.overflow = true;
+                        }
                     }
                 }
             }
         }
-        if total < 20 || counts.len() < 2 || counts.len() > 40 {
-            continue;
-        }
-        let limit = ((total as f64 * 0.005) as i64).max(1) as usize;
-        for value in order {
-            let count = counts[value];
-            if count <= limit {
-                rare_rows.push(vec![name.clone(), value.to_string(), count.to_string()]);
+        for (name, acc) in all_fields.iter().zip(accs.into_iter()) {
+            if acc.overflow || acc.total < 20 || acc.counts.len() < 2 || acc.counts.len() > 40 {
+                continue;
+            }
+            let limit = ((acc.total as f64 * 0.005) as i64).max(1) as usize;
+            for value in acc.order {
+                let count = acc.counts[value];
+                if count <= limit {
+                    rare_rows.push(vec![name.clone(), value.to_string(), count.to_string()]);
+                }
             }
         }
     }
@@ -2056,18 +2315,30 @@ struct IocEntry {
     raw: String,
 }
 
-pub fn iocs(ctx: &mut FeatureContext) {
-    let Some(log) = load(ctx) else { return };
-    let patterns = ioc_patterns();
-    let set = ioc_set();
-    let mut hits: Vec<FxHashMap<String, IocEntry>> = vec![FxHashMap::default(); patterns.len()];
-    let mut hit_order: Vec<Vec<String>> = vec![Vec::new(); patterns.len()];
+struct IocChunkResult {
+    hits: Vec<FxHashMap<String, IocEntry>>,
+    hit_order: Vec<Vec<String>>,
+    overflow: Vec<bool>,
+    public_counts: Vec<(String, usize)>,
+    private_counts: Vec<(String, usize)>,
+}
+
+fn scan_ioc_chunk(
+    records: &[LogRecord],
+    patterns: &[IocPattern],
+    set: &RegexSet,
+    cancel: &fnet_core::context::CancelToken,
+) -> IocChunkResult {
+    let pattern_count = patterns.len();
+    let mut hits: Vec<FxHashMap<String, IocEntry>> = vec![FxHashMap::default(); pattern_count];
+    let mut hit_order: Vec<Vec<String>> = vec![Vec::new(); pattern_count];
+    let mut overflow = vec![false; pattern_count];
     let mut public_counts: Vec<(String, usize)> = Vec::new();
     let mut private_counts: Vec<(String, usize)> = Vec::new();
     let mut ip_index: FxHashMap<String, (bool, usize)> = FxHashMap::default();
-    for record in &log.records {
-        if ctx.check_cancel().is_err() {
-            return;
+    for record in records {
+        if cancel.is_set() {
+            break;
         }
         for address in &record.ips {
             if let Some(&(is_public, position)) = ip_index.get(address) {
@@ -2093,6 +2364,7 @@ pub fn iocs(ctx: &mut FeatureContext) {
             let pattern = &patterns[index];
             let bucket = &mut hits[index];
             let order = &mut hit_order[index];
+            let overflow_flag = &mut overflow[index];
             let mut accept = |matched: &str| {
                 let value = matched.trim();
                 if value.is_empty() {
@@ -2102,6 +2374,7 @@ pub fn iocs(ctx: &mut FeatureContext) {
                     entry.count += 1;
                 } else {
                     if bucket.len() >= MAX_IOC_VALUES {
+                        *overflow_flag = true;
                         return;
                     }
                     bucket.insert(
@@ -2127,6 +2400,218 @@ pub fn iocs(ctx: &mut FeatureContext) {
             }
         }
     }
+    IocChunkResult {
+        hits,
+        hit_order,
+        overflow,
+        public_counts,
+        private_counts,
+    }
+}
+
+fn scan_ioc_pattern_sequential(
+    log: &LogFile,
+    index: usize,
+    patterns: &[IocPattern],
+    hits: &mut Vec<FxHashMap<String, IocEntry>>,
+    hit_order: &mut Vec<Vec<String>>,
+    cancel: &fnet_core::context::CancelToken,
+) {
+    hits[index].clear();
+    hit_order[index].clear();
+    let pattern = &patterns[index];
+    for record in &log.records {
+        if cancel.is_set() {
+            break;
+        }
+        let bucket = &mut hits[index];
+        let order = &mut hit_order[index];
+        let mut accept = |matched: &str| {
+            let value = matched.trim();
+            if value.is_empty() {
+                return;
+            }
+            if let Some(entry) = bucket.get_mut(value) {
+                entry.count += 1;
+            } else {
+                if bucket.len() >= MAX_IOC_VALUES {
+                    return;
+                }
+                bucket.insert(
+                    value.to_string(),
+                    IocEntry {
+                        count: 1,
+                        line: record.line,
+                        time: record.time.clone(),
+                        raw: record.raw.clone(),
+                    },
+                );
+                order.push(value.to_string());
+            }
+        };
+        if pattern.group1 {
+            for captures in pattern.regex.captures_iter(&record.raw) {
+                accept(captures.get(1).map(|item| item.as_str()).unwrap_or(""));
+            }
+        } else {
+            for matched in pattern.regex.find_iter(&record.raw) {
+                accept(matched.as_str());
+            }
+        }
+    }
+}
+
+struct IocData {
+    hits: Vec<FxHashMap<String, IocEntry>>,
+    hit_order: Vec<Vec<String>>,
+    public_counts: Vec<(String, usize)>,
+    private_counts: Vec<(String, usize)>,
+}
+
+fn merge_ioc_parts(
+    parts: Vec<IocChunkResult>,
+    log: &LogFile,
+    patterns: &[IocPattern],
+    cancel: &fnet_core::context::CancelToken,
+) -> IocData {
+    let pattern_count = patterns.len();
+    let mut hits: Vec<FxHashMap<String, IocEntry>> = vec![FxHashMap::default(); pattern_count];
+    let mut hit_order: Vec<Vec<String>> = vec![Vec::new(); pattern_count];
+    let mut public_counts: Vec<(String, usize)> = Vec::new();
+    let mut private_counts: Vec<(String, usize)> = Vec::new();
+    let mut ip_index: FxHashMap<String, (bool, usize)> = FxHashMap::default();
+    let mut redo = vec![false; pattern_count];
+    for mut part in parts {
+        for (value, count) in part.public_counts.drain(..) {
+            if let Some(&(is_public, position)) = ip_index.get(&value) {
+                if is_public {
+                    public_counts[position].1 += count;
+                } else {
+                    private_counts[position].1 += count;
+                }
+            } else {
+                let position = public_counts.len();
+                public_counts.push((value.clone(), count));
+                ip_index.insert(value, (true, position));
+            }
+        }
+        for (value, count) in part.private_counts.drain(..) {
+            if let Some(&(is_public, position)) = ip_index.get(&value) {
+                if is_public {
+                    public_counts[position].1 += count;
+                } else {
+                    private_counts[position].1 += count;
+                }
+            } else {
+                let position = private_counts.len();
+                private_counts.push((value.clone(), count));
+                ip_index.insert(value, (false, position));
+            }
+        }
+        for index in 0..pattern_count {
+            if part.overflow[index] {
+                redo[index] = true;
+                continue;
+            }
+            let local_order = std::mem::take(&mut part.hit_order[index]);
+            let mut local_map = std::mem::take(&mut part.hits[index]);
+            let global_map = &mut hits[index];
+            let global_order = &mut hit_order[index];
+            for value in local_order {
+                if let Some(local_entry) = local_map.remove(&value) {
+                    if let Some(entry) = global_map.get_mut(&value) {
+                        entry.count += local_entry.count;
+                    } else if global_map.len() < MAX_IOC_VALUES {
+                        global_map.insert(value.clone(), local_entry);
+                        global_order.push(value);
+                    }
+                }
+            }
+        }
+    }
+    for (index, needs_redo) in redo.iter().copied().enumerate() {
+        if needs_redo {
+            scan_ioc_pattern_sequential(
+                log,
+                index,
+                patterns,
+                &mut hits,
+                &mut hit_order,
+                cancel,
+            );
+        }
+    }
+    IocData {
+        hits,
+        hit_order,
+        public_counts,
+        private_counts,
+    }
+}
+
+fn collect_ioc_data(
+    log: &LogFile,
+    cancel: &fnet_core::context::CancelToken,
+    threads: usize,
+    min_records: usize,
+) -> Option<IocData> {
+    let patterns = ioc_patterns();
+    let set = ioc_set();
+    let threads = threads.clamp(1, 8);
+    let parts: Vec<IocChunkResult> = if threads > 1 && log.records.len() >= min_records {
+        let chunk_size = (log.records.len() + threads - 1) / threads;
+        let patterns_ref = patterns.as_slice();
+        let records_ref: &[LogRecord] = &log.records;
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = records_ref
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    scope.spawn(move || scan_ioc_chunk(chunk, patterns_ref, set, cancel))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| match handle.join() {
+                    Ok(result) => result,
+                    Err(payload) => std::panic::resume_unwind(payload),
+                })
+                .collect()
+        })
+    } else {
+        vec![scan_ioc_chunk(&log.records, patterns, set, cancel)]
+    };
+    if cancel.is_set() {
+        return None;
+    }
+    let data = if parts.len() == 1 {
+        let part = parts.into_iter().next().unwrap();
+        IocData {
+            hits: part.hits,
+            hit_order: part.hit_order,
+            public_counts: part.public_counts,
+            private_counts: part.private_counts,
+        }
+    } else {
+        merge_ioc_parts(parts, log, patterns, cancel)
+    };
+    if cancel.is_set() {
+        return None;
+    }
+    Some(data)
+}
+
+pub fn iocs(ctx: &mut FeatureContext) {
+    let Some(log) = load(ctx) else { return };
+    let patterns = ioc_patterns();
+    let Some(IocData {
+        hits,
+        hit_order,
+        public_counts,
+        private_counts,
+    }) = collect_ioc_data(&log, &ctx.cancel, worker_count(), 2_000)
+    else {
+        return;
+    };
     let mut counts: Vec<(String, usize, usize)> = Vec::new();
     for (index, pattern) in patterns.iter().enumerate() {
         if hits[index].is_empty() {
@@ -2547,4 +3032,316 @@ mod tests {
         let reused = log.cached_failed_flags(|_| panic!("failed flag cache should be reused"));
         assert_eq!(reused, failed);
     }
+    #[test]
+    fn parallel_bool_map_preserves_order_and_values() {
+        let items: Vec<usize> = (0..5000).collect();
+        let predicate = |value: &usize| value % 7 == 0 || value % 13 == 0;
+        let expected: Vec<bool> = items.iter().map(predicate).collect();
+        assert_eq!(parallel_bool_map(&items, 0, predicate), expected);
+        assert_eq!(parallel_bool_map(&items, 4000, predicate), expected);
+        let empty: Vec<usize> = Vec::new();
+        assert!(parallel_bool_map(&empty, 0, predicate).is_empty());
+    }
+
+    #[test]
+    fn default_failed_flags_parallel_matches_sequential() {
+        let mut content = String::new();
+        for index in 0..4200usize {
+            let tag = match index % 7 {
+                0 => "Failed password for root",
+                1 => "error connection refused",
+                2 => "denied access",
+                _ => "ok request completed",
+            };
+            content.push_str(&format!(
+                "2026-01-02T03:04:{:02}Z user=u{} {}\n",
+                index % 60,
+                index % 11,
+                tag
+            ));
+        }
+        let log = fnet_core::logfile::parse_text(&content, "auth.log");
+        let pattern = default_fail_re();
+        let expected: Vec<bool> = log
+            .records
+            .iter()
+            .map(|record| pattern.is_match(&record.raw))
+            .collect();
+        assert!(expected.iter().any(|flag| *flag));
+        assert!(expected.iter().any(|flag| !*flag));
+        assert_eq!(default_failed_flags(&log), expected);
+    }
+
+    #[test]
+    fn summary_parallel_matches_reference_on_large_log() {
+        let mut content = String::new();
+        for index in 0..4100usize {
+            let user = if index % 2 == 0 { "alice" } else { "bob" };
+            let code = index % 3;
+            let region = match index % 5 {
+                0 => "east",
+                1 => "west",
+                2 => "north",
+                3 => "south",
+                _ => "center",
+            };
+            let second = (index * 7 + 13) % 500;
+            content.push_str(&format!(
+                "2026-01-02T03:{:02}:{:02}Z user={} code={} region={} source=svc{} level={}\n",
+                second / 60,
+                second % 60,
+                user,
+                code,
+                region,
+                index % 3,
+                if index % 11 == 0 { "warn" } else { "info" },
+            ));
+        }
+        let log = fnet_core::logfile::parse_text(&content, "bench.log");
+        assert_eq!(log.records.len(), 4100);
+        let data = collect_summary_data(&log);
+        let (first, last, span) = log.timespan();
+        assert_eq!(data.first.map(|item| item.0), Some(first.as_str()));
+        assert_eq!(data.last.map(|item| item.0), Some(last.as_str()));
+        assert!((data.last.unwrap().1 - data.first.unwrap().1 - span).abs() < 1e-6);
+        assert_eq!(data.levels, log.levels_ordered());
+        assert_eq!(data.sources, log.sources_ordered());
+        assert_eq!(data.fields, log.fields_ref());
+
+        let mut expected_first_source: FxHashMap<&str, &str> = FxHashMap::default();
+        for record in &log.records {
+            let name = if !record.source.is_empty() {
+                record.source.as_str()
+            } else {
+                record.value_ref(SOURCE_KEYS).unwrap_or("unknown")
+            };
+            expected_first_source.entry(name).or_insert(record.time.as_str());
+        }
+        assert_eq!(data.first_source_time, expected_first_source);
+
+        let top_fields: Vec<&str> = log
+            .fields_ref()
+            .iter()
+            .take(40)
+            .map(String::as_str)
+            .collect();
+        let mut expected_rows: Vec<Vec<String>> = Vec::new();
+        for name in &top_fields {
+            let key = logfile::norm_key(name);
+            let mut nonempty = 0usize;
+            let mut counts: FxHashMap<&str, (usize, usize)> = FxHashMap::default();
+            let mut sequence = 0usize;
+            for record in &log.records {
+                let Some(value) = record.value_for_key(&key) else {
+                    continue;
+                };
+                nonempty += 1;
+                if let Some(entry) = counts.get_mut(value) {
+                    entry.0 += 1;
+                } else {
+                    counts.insert(value, (1, sequence));
+                    sequence += 1;
+                }
+            }
+            if nonempty == 0 {
+                continue;
+            }
+            let mut best_value = "";
+            let mut best_count = 0usize;
+            let mut best_seq = usize::MAX;
+            for (value, (count, seq)) in &counts {
+                if *count > best_count || (*count == best_count && *seq < best_seq) {
+                    best_value = *value;
+                    best_count = *count;
+                    best_seq = *seq;
+                }
+            }
+            expected_rows.push(vec![
+                (*name).to_string(),
+                nonempty.to_string(),
+                counts.len().to_string(),
+                format!("{} ×{}", clean_cell(best_value, 80), best_count),
+            ]);
+        }
+        assert_eq!(data.field_rows, expected_rows);
+        let user_row = data
+            .field_rows
+            .iter()
+            .find(|row| row[0] == "user")
+            .expect("user field row");
+        assert_eq!(user_row[3], "alice ×2050");
+    }
+
+    #[test]
+    fn buckets_fast_path_matches_reference() {
+        fn reference(log: &LogFile, max_buckets: usize) -> Vec<(f64, usize)> {
+            let mut stamped = 0usize;
+            let mut start = f64::INFINITY;
+            let mut end = f64::NEG_INFINITY;
+            for record in &log.records {
+                let Some(epoch) = record.epoch else { continue };
+                stamped += 1;
+                if epoch < start {
+                    start = epoch;
+                }
+                if epoch > end {
+                    end = epoch;
+                }
+            }
+            if stamped < 2 {
+                return Vec::new();
+            }
+            let span = (end - start).max(0.0);
+            let widths = [
+                1.0, 5.0, 10.0, 30.0, 60.0, 300.0, 600.0, 900.0, 1800.0, 3600.0, 10800.0,
+                21600.0, 43200.0, 86400.0, 604800.0,
+            ];
+            let width = widths
+                .iter()
+                .copied()
+                .find(|width| span / width <= max_buckets as f64)
+                .unwrap_or(widths[widths.len() - 1]);
+            let mut counts: std::collections::BTreeMap<i64, usize> =
+                std::collections::BTreeMap::new();
+            for record in &log.records {
+                let Some(epoch) = record.epoch else { continue };
+                let index = ((epoch - start) / width).floor() as i64;
+                *counts.entry(index).or_insert(0) += 1;
+            }
+            counts
+                .into_iter()
+                .map(|(index, count)| (start + index as f64 * width, count))
+                .collect()
+        }
+
+        let mut content = String::new();
+        for index in 0..240usize {
+            let second = (index * 13 + (index % 5) * 7) % 1800;
+            content.push_str(&format!(
+                "2026-01-02T{:02}:{:02}:{:02}Z event {}\n",
+                second / 3600,
+                (second / 60) % 60,
+                second % 60,
+                index
+            ));
+        }
+        let log = fnet_core::logfile::parse_text(&content, "timeline.log");
+        for max_buckets in [5usize, 60] {
+            assert_eq!(buckets(&log, max_buckets), reference(&log, max_buckets));
+        }
+        let wide = fnet_core::logfile::parse_text(
+            "2026-01-02T03:04:05Z old\n2028-06-07T08:09:10Z new\n",
+            "wide.log",
+        );
+        assert_eq!(buckets(&wide, 60), reference(&wide, 60));
+        let single = fnet_core::logfile::parse_text("2026-01-02T03:04:05Z only\n", "one.log");
+        assert!(buckets(&single, 60).is_empty());
+    }
+
+    fn assert_ioc_data_eq(left: &IocData, right: &IocData) {
+        assert_eq!(left.hits.len(), right.hits.len());
+        for (index, (left_map, right_map)) in left.hits.iter().zip(right.hits.iter()).enumerate() {
+            assert_eq!(left_map.len(), right_map.len(), "pattern {index} map len");
+            for (value, left_entry) in left_map {
+                let right_entry = right_map
+                    .get(value)
+                    .unwrap_or_else(|| panic!("pattern {index} missing {value}"));
+                assert_eq!(left_entry.count, right_entry.count, "pattern {index} {value} count");
+                assert_eq!(left_entry.line, right_entry.line, "pattern {index} {value} line");
+                assert_eq!(left_entry.time, right_entry.time, "pattern {index} {value} time");
+                assert_eq!(left_entry.raw, right_entry.raw, "pattern {index} {value} raw");
+            }
+            assert_eq!(left.hit_order[index], right.hit_order[index], "pattern {index} order");
+        }
+        assert_eq!(left.public_counts, right.public_counts);
+        assert_eq!(left.private_counts, right.private_counts);
+    }
+
+    #[test]
+    fn ioc_parallel_matches_sequential() {
+        let mut content = String::new();
+        for index in 0..1200usize {
+            let host = index % 7;
+            let line = match index % 5 {
+                0 => format!(
+                    "2026-01-02T03:04:{:02}Z user=u{} visit http://site{}.example.com/path/{}?q=flag{{v{}}}",
+                    index % 60,
+                    index % 11,
+                    host,
+                    index % 9,
+                    index % 17
+                ),
+                1 => format!(
+                    "2026-01-02T03:04:{:02}Z login password=secret{} from 8.8.8.{}",
+                    index % 60,
+                    index % 13,
+                    host
+                ),
+                2 => format!(
+                    "2026-01-02T03:04:{:02}Z mail user{}@example{}.com token=abc{}",
+                    index % 60,
+                    index % 11,
+                    host,
+                    index % 7
+                ),
+                3 => format!(
+                    "2026-01-02T03:04:{:02}Z key_{:04} ip 10.0.{}.{} failed",
+                    index % 60,
+                    index % 23,
+                    host,
+                    index % 19
+                ),
+                _ => format!(
+                    "2026-01-02T03:04:{:02}Z flag{{shared{}}} user=u{} from 192.168.1.{}",
+                    index % 60,
+                    index % 5,
+                    index % 11,
+                    host
+                ),
+            };
+            content.push_str(&line);
+            content.push('\n');
+        }
+        let log = fnet_core::logfile::parse_text(&content, "ioc.log");
+        assert_eq!(log.records.len(), 1200);
+        let cancel = fnet_core::context::CancelToken::new();
+        let sequential = collect_ioc_data(&log, &cancel, 1, 0).unwrap();
+        let parallel = collect_ioc_data(&log, &cancel, 4, 0).unwrap();
+        assert_ioc_data_eq(&parallel, &sequential);
+        assert!(sequential.hits.iter().any(|map| !map.is_empty()));
+        assert!(!sequential.public_counts.is_empty());
+        assert!(!sequential.private_counts.is_empty());
+    }
+
+    #[test]
+    fn ioc_parallel_cap_and_overflow_redo_match_sequential() {
+        let mut content = String::new();
+        for index in 0..5200usize {
+            content.push_str(&format!(
+                "2026-01-02T03:04:05Z marker flag{{u{:05}}} item {}\n",
+                index, index
+            ));
+        }
+        let log = fnet_core::logfile::parse_text(&content, "flags.log");
+        assert_eq!(log.records.len(), 5200);
+        let cancel = fnet_core::context::CancelToken::new();
+        let patterns = ioc_patterns();
+        let set = ioc_set();
+        let sequential = collect_ioc_data(&log, &cancel, 1, 0).unwrap();
+        let parallel = collect_ioc_data(&log, &cancel, 4, 0).unwrap();
+        assert_ioc_data_eq(&parallel, &sequential);
+        let flag_index = patterns
+            .iter()
+            .position(|pattern| pattern.name == "Flag")
+            .unwrap();
+        assert_eq!(sequential.hits[flag_index].len(), MAX_IOC_VALUES);
+        assert_eq!(sequential.hit_order[flag_index].len(), MAX_IOC_VALUES);
+        assert_eq!(sequential.hit_order[flag_index][0], "flag{u00000}");
+
+        let overflow_part = scan_ioc_chunk(&log.records, patterns, set, &cancel);
+        assert!(overflow_part.overflow[flag_index]);
+        let redone = merge_ioc_parts(vec![overflow_part], &log, patterns, &cancel);
+        assert_ioc_data_eq(&redone, &sequential);
+    }
+
 }

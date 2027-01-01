@@ -184,10 +184,33 @@ pub fn is_log_input<P: AsRef<Path>>(path: P) -> bool {
 // Ordered field map
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct FieldMap {
-    entries: Vec<(String, String)>,
+#[derive(Debug, Clone, Copy)]
+struct FieldSpan {
+    key_start: u32,
+    key_len: u32,
+    value_start: u32,
+    value_len: u32,
 }
+
+#[derive(Clone, Default)]
+pub struct FieldMap {
+    data: String,
+    spans: Vec<FieldSpan>,
+}
+
+impl std::fmt::Debug for FieldMap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_map().entries(self.iter()).finish()
+    }
+}
+
+impl PartialEq for FieldMap {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.iter().eq(other.iter())
+    }
+}
+
+impl Eq for FieldMap {}
 
 impl FieldMap {
     pub fn new() -> Self {
@@ -195,44 +218,87 @@ impl FieldMap {
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.entries
-            .iter()
-            .find(|(name, _)| name == key)
-            .map(|(_, value)| value.as_str())
+        for span in &self.spans {
+            let start = span.key_start as usize;
+            let end = start + span.key_len as usize;
+            if &self.data[start..end] == key {
+                let value_start = span.value_start as usize;
+                return Some(&self.data[value_start..value_start + span.value_len as usize]);
+            }
+        }
+        None
     }
 
     pub fn contains_key(&self, key: &str) -> bool {
-        self.entries.iter().any(|(name, _)| name == key)
+        self.get(key).is_some()
+    }
+
+    fn push_entry(&mut self, key: &str, value: &str) {
+        let key_start = self.data.len() as u32;
+        self.data.push_str(key);
+        let key_len = key.len() as u32;
+        let value_start = self.data.len() as u32;
+        self.data.push_str(value);
+        let value_len = value.len() as u32;
+        push_compact(
+            &mut self.spans,
+            FieldSpan {
+                key_start,
+                key_len,
+                value_start,
+                value_len,
+            },
+        );
     }
 
     pub fn insert(&mut self, key: &str, value: &str) {
-        if let Some((_, existing)) = self.entries.iter_mut().find(|(name, _)| name == key) {
-            *existing = value.to_string();
-        } else {
-            self.entries.push((key.to_string(), value.to_string()));
+        for span in &mut self.spans {
+            let start = span.key_start as usize;
+            let end = start + span.key_len as usize;
+            if &self.data[start..end] == key {
+                let old_len = span.value_len as usize;
+                if value.len() == old_len {
+                    let value_start = span.value_start as usize;
+                    self.data.replace_range(value_start..value_start + old_len, value);
+                } else {
+                    let value_start = self.data.len() as u32;
+                    self.data.push_str(value);
+                    span.value_start = value_start;
+                    span.value_len = value.len() as u32;
+                }
+                return;
+            }
         }
+        self.push_entry(key, value);
     }
 
     pub fn setdefault(&mut self, key: &str, value: &str) {
         if !self.contains_key(key) {
-            self.entries.push((key.to_string(), value.to_string()));
+            self.push_entry(key, value);
         }
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.entries.iter().map(|(k, v)| (k.as_str(), v.as_str()))
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
+        self.spans.iter().map(move |span| {
+            let key_start = span.key_start as usize;
+            let value_start = span.value_start as usize;
+            (
+                &self.data[key_start..key_start + span.key_len as usize],
+                &self.data[value_start..value_start + span.value_len as usize],
+            )
+        })
     }
 
     pub fn keys(&self) -> Vec<String> {
-        self.entries.iter().map(|(k, _)| k.clone()).collect()
+        self.iter().map(|(key, _)| key.to_string()).collect()
     }
 
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.spans.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.spans.is_empty()
     }
 }
 
@@ -343,6 +409,11 @@ impl LogFile {
 
     pub fn fields(&self) -> Vec<String> {
         self.fields_ref().to_vec()
+    }
+
+    /// Populate the field list cache from an equivalent scan.
+    pub fn seed_fields_cache(&self, fields: Vec<String>) {
+        let _ = self.fields_cache.set(fields);
     }
 
     /// Cached failure flags shared between the log feature handlers.
@@ -602,6 +673,35 @@ const IP_KEYS: &[&str] = &[
 // Small helpers
 // ---------------------------------------------------------------------------
 
+fn push_compact<T>(vec: &mut Vec<T>, value: T) {
+    if vec.len() == vec.capacity() {
+        let target = if vec.capacity() == 0 {
+            1
+        } else {
+            vec.capacity() * 2
+        };
+        vec.reserve_exact(target - vec.len());
+    }
+    vec.push(value);
+}
+
+fn trim_owned(mut text: String) -> String {
+    let trimmed = text.trim();
+    if trimmed.len() == text.len() {
+        return text;
+    }
+    let start = text.len() - text.trim_start().len();
+    let end = text.trim_end().len();
+    if start >= end {
+        return String::new();
+    }
+    text.truncate(end);
+    if start > 0 {
+        text.drain(..start);
+    }
+    text
+}
+
 fn is_normalized_key(key: &str) -> bool {
     !key.is_empty()
         && !key.starts_with('_')
@@ -706,7 +806,7 @@ fn extract_ips_regex(text: &str) -> Vec<String> {
                 continue;
             }
             if value.parse::<Ipv4Addr>().is_ok() && seen.insert(value) {
-                found.push(value.to_string());
+                push_compact(&mut found, value.to_string());
             }
         }
     }
@@ -722,7 +822,7 @@ fn extract_ips_regex(text: &str) -> Vec<String> {
                 continue;
             }
             if value.parse::<Ipv6Addr>().is_ok() && seen.insert(value) {
-                found.push(value.to_string());
+                push_compact(&mut found, value.to_string());
             }
         }
     }
@@ -762,7 +862,7 @@ pub fn extract_ips(text: &str) -> Vec<String> {
                     if value.parse::<Ipv4Addr>().is_ok()
                         && !found.iter().any(|existing| existing.as_str() == value)
                     {
-                        found.push(value.to_string());
+                        push_compact(&mut found, value.to_string());
                     }
                 }
                 i = end;
@@ -784,7 +884,7 @@ pub fn extract_ips(text: &str) -> Vec<String> {
             if value.parse::<Ipv6Addr>().is_ok()
                 && !found.iter().any(|existing| existing.as_str() == value)
             {
-                found.push(value.to_string());
+                push_compact(&mut found, value.to_string());
             }
         }
     }
@@ -1369,9 +1469,9 @@ fn eq_fields_ascii(text: &str, fields: &mut FieldMap, spans: &mut Vec<(usize, us
                     let key = norm_key(label);
                     if !key.is_empty() && !key.bytes().all(|b| b.is_ascii_digit()) {
                         if !fields.contains_key(&key) {
-                            fields.entries.push((key, value.to_string()));
+                            fields.push_entry(&key, value);
                         }
-                        spans.push((start, match_end));
+                        push_compact(spans, (start, match_end));
                     }
                 }
             }
@@ -1410,9 +1510,9 @@ pub fn kv_fields(text: &str) -> (FieldMap, String) {
                     let key = norm_key(label);
                     if !key.is_empty() && !key.bytes().all(|b| b.is_ascii_digit()) {
                         if !fields.contains_key(&key) {
-                            fields.entries.push((key, value.to_string()));
+                            fields.push_entry(&key, value);
                         }
-                        spans.push((start, value_end));
+                        push_compact(&mut spans, (start, value_end));
                     }
                 }
                 pos = if value_end > start { value_end } else { start + 1 };
@@ -1443,9 +1543,9 @@ pub fn kv_fields(text: &str) -> (FieldMap, String) {
             let key = norm_key(label);
             if !key.is_empty() && !key.bytes().all(|b| b.is_ascii_digit()) {
                 if !fields.contains_key(&key) {
-                    fields.entries.push((key, value.to_string()));
+                    fields.push_entry(&key, value);
                 }
-                spans.push((start, whole.end()));
+                push_compact(&mut spans, (start, whole.end()));
             }
         }
     }
@@ -1531,12 +1631,7 @@ fn finish(mut record: LogRecord, message: String) -> LogRecord {
                 trimmed.to_string()
             };
         } else {
-            let trimmed = message.trim();
-            record.message = if trimmed.len() == message.len() {
-                message
-            } else {
-                trimmed.to_string()
-            };
+            record.message = trim_owned(message);
         }
     }
     if record.level.is_empty() {
@@ -1673,12 +1768,14 @@ fn parse_ceph(raw: String, lineno: usize) -> LogRecord {
     };
     if !fields.contains_key("ip") {
         if let Some(value) = fields.get("client_ip") {
-            fields.entries.push(("ip".to_string(), value.to_string()));
+            let value = value.to_string();
+            fields.push_entry("ip", &value);
         }
     }
     if !fields.contains_key("user") {
         if let Some(value) = fields.get("client_id") {
-            fields.entries.push(("user".to_string(), value.to_string()));
+            let value = value.to_string();
+            fields.push_entry("user", &value);
         }
     }
     let record = LogRecord {
@@ -1877,7 +1974,8 @@ fn parse_apache(raw: String, lineno: usize) -> LogRecord {
     };
     if !fields.contains_key("client_ip") {
         if let Some(value) = fields.get("ip") {
-            fields.entries.push(("client_ip".to_string(), value.to_string()));
+            let value = value.to_string();
+            fields.push_entry("client_ip", &value);
         }
     }
     let record = LogRecord {
@@ -2161,16 +2259,112 @@ fn clean_line_in_place(raw: &mut String) {
     }
 }
 
+const PARALLEL_PARSE_MIN_LINES: usize = 4_000;
+
+fn parse_thread_count() -> usize {
+    std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(1)
+        .clamp(1, 8)
+}
+
+fn parse_plain_line(fmt: &str, mut raw: String, lineno: usize) -> Option<LogRecord> {
+    clean_line_in_place(&mut raw);
+    if raw.trim().is_empty() {
+        return None;
+    }
+    Some(match fmt {
+        "ceph" => parse_ceph(raw, lineno),
+        "syslog" => parse_syslog(raw, lineno),
+        "sshd" => parse_sshd(raw, lineno),
+        "apache" => parse_apache(raw, lineno),
+        _ => parse_generic(raw, lineno),
+    })
+}
+
 fn parse_lines(
     lines: Vec<String>,
     name: &str,
     fmt: &str,
     size: u64,
     limit: usize,
+    truncated: bool,
+) -> LogFile {
+    parse_lines_mode(lines, name, fmt, size, limit, truncated, true)
+}
+
+fn parse_lines_mode(
+    lines: Vec<String>,
+    name: &str,
+    fmt: &str,
+    size: u64,
+    limit: usize,
     mut truncated: bool,
+    allow_parallel: bool,
 ) -> LogFile {
     let total_lines = lines.len();
-    let mut records: Vec<LogRecord> = Vec::new();
+    if allow_parallel
+        && fmt != "csv"
+        && fmt != "jsonl"
+        && total_lines <= limit
+        && total_lines >= PARALLEL_PARSE_MIN_LINES
+    {
+        let threads = parse_thread_count();
+        if threads > 1 {
+            let chunk_size = (total_lines + threads - 1) / threads;
+            let mut chunks: Vec<(usize, Vec<String>)> = Vec::with_capacity(threads);
+            let mut iter = lines.into_iter();
+            let mut base = 0usize;
+            while base < total_lines {
+                let take = chunk_size.min(total_lines - base);
+                let chunk: Vec<String> = iter.by_ref().take(take).collect();
+                chunks.push((base, chunk));
+                base += take;
+            }
+            let results: Vec<(Vec<LogRecord>, usize)> = std::thread::scope(|scope| {
+                let handles: Vec<_> = chunks
+                    .into_iter()
+                    .map(|(base, chunk)| {
+                        scope.spawn(move || {
+                            let mut records = Vec::with_capacity(chunk.len());
+                            let mut skipped = 0usize;
+                            for (offset, raw) in chunk.into_iter().enumerate() {
+                                match parse_plain_line(fmt, raw, base + offset + 1) {
+                                    Some(record) => records.push(record),
+                                    None => skipped += 1,
+                                }
+                            }
+                            (records, skipped)
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|handle| match handle.join() {
+                        Ok(result) => result,
+                        Err(payload) => std::panic::resume_unwind(payload),
+                    })
+                    .collect()
+            });
+            let mut records: Vec<LogRecord> = Vec::with_capacity(total_lines);
+            let mut skipped = 0usize;
+            for (mut chunk_records, chunk_skipped) in results {
+                records.append(&mut chunk_records);
+                skipped += chunk_skipped;
+            }
+            return LogFile {
+                path: name.to_string(),
+                format: fmt.to_string(),
+                records,
+                total_lines,
+                skipped,
+                truncated,
+                size,
+                ..Default::default()
+            };
+        }
+    }
+    let mut records: Vec<LogRecord> = Vec::with_capacity(lines.len().min(limit));
     let mut skipped = 0usize;
     let mut header: Option<Vec<String>> = None;
     let delimiter = if Path::new(name)
@@ -2767,9 +2961,9 @@ mod tests {
                     let key = reference_norm_key(label);
                     if !key.is_empty() && !key.bytes().all(|b| b.is_ascii_digit()) {
                         if !fields.contains_key(&key) {
-                            fields.entries.push((key, value.to_string()));
+                            fields.push_entry(&key, value);
                         }
-                        spans.push((start, value_end));
+                        push_compact(&mut spans, (start, value_end));
                     }
                 }
                 pos = if value_end > start { value_end } else { start + 1 };
@@ -2797,7 +2991,7 @@ mod tests {
                 let key = reference_norm_key(label);
                 if !key.is_empty() && !key.bytes().all(|b| b.is_ascii_digit()) {
                     if !fields.contains_key(&key) {
-                        fields.entries.push((key, value.to_string()));
+                        fields.push_entry(&key, value);
                     }
                     spans.push((start, whole.end()));
                 }
@@ -3041,6 +3235,180 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn parallel_parse_matches_sequential_across_formats() {
+        let formats = ["ceph", "sshd", "syslog", "apache", "plain"];
+        for fmt in formats {
+            let mut lines: Vec<String> = Vec::new();
+            for index in 0..4500usize {
+                if index % 17 == 5 {
+                    lines.push(if index % 34 == 5 {
+                        "   \r".to_string()
+                    } else {
+                        String::new()
+                    });
+                    continue;
+                }
+                let line = match fmt {
+                    "ceph" => format!(
+                        "2026-01-15T09:00:{:02}.{:06}+0000 ceph: {index} client.admin {} : cluster [WRN] auth: user user{} failed from 203.0.113.{}",
+                        index % 60,
+                        index % 1_000_000,
+                        index % 7,
+                        index % 97,
+                        index % 251
+                    ),
+                    "sshd" => format!(
+                        "2026-01-15 09:{:02}:{:02} sshd[{}]: Failed password for invalid user admin{} from 192.168.{}.{} port {} ssh2",
+                        (index / 60) % 60,
+                        index % 60,
+                        index + 1000,
+                        index % 53,
+                        index % 7,
+                        index % 251,
+                        40000 + index
+                    ),
+                    "syslog" => format!(
+                        "Jan 15 09:{:02}:{:02} host{} app[{}]: event={} user=u{} ok",
+                        (index / 60) % 60,
+                        index % 60,
+                        index % 3,
+                        index,
+                        index % 11,
+                        index % 37
+                    ),
+                    "apache" => format!(
+                        "10.0.{}.{} - - [15/Jan/2026:09:{:02}:{:02} +0000] \"GET /item/{}?q=flag%7Bx{}%7D HTTP/1.1\" 200 {} \"-\" \"curl/8.0\"",
+                        index % 7,
+                        index % 251,
+                        (index / 60) % 60,
+                        index % 60,
+                        index,
+                        index % 5,
+                        100 + index % 500
+                    ),
+                    _ => format!(
+                        "2026-01-15 09:{:02}:{:02} worker{} plain message {} key={} level=info",
+                        (index / 60) % 60,
+                        index % 60,
+                        index % 4,
+                        index,
+                        index % 13
+                    ),
+                };
+                if index == 0 {
+                    lines.push(format!("\u{feff}{line}"));
+                } else if index % 23 == 0 {
+                    lines.push(format!("{line}\r"));
+                } else {
+                    lines.push(line);
+                }
+            }
+            let total = lines.len();
+            let sequential = parse_lines_mode(
+                lines.clone(),
+                "bench.log",
+                fmt,
+                123456,
+                MAX_RECORDS,
+                false,
+                false,
+            );
+            let parallel = parse_lines_mode(
+                lines,
+                "bench.log",
+                fmt,
+                123456,
+                MAX_RECORDS,
+                false,
+                true,
+            );
+            assert_eq!(sequential.total_lines, total);
+            assert_eq!(parallel.total_lines, total);
+            assert_eq!(parallel.skipped, sequential.skipped, "format={fmt}");
+            assert_eq!(parallel.truncated, sequential.truncated);
+            assert_eq!(parallel.records.len(), sequential.records.len(), "format={fmt}");
+            for (left, right) in sequential.records.iter().zip(parallel.records.iter()) {
+                assert_eq!(left.line, right.line, "format={fmt}");
+                assert_eq!(left.raw, right.raw, "format={fmt}");
+                assert_eq!(left.time, right.time, "format={fmt}");
+                assert_eq!(left.epoch, right.epoch, "format={fmt}");
+                assert_eq!(left.level, right.level, "format={fmt}");
+                assert_eq!(left.source, right.source, "format={fmt}");
+                assert_eq!(left.message, right.message, "format={fmt}");
+                assert_eq!(left.fields, right.fields, "format={fmt}");
+                assert_eq!(left.ips, right.ips, "format={fmt}");
+            }
+            assert_eq!(sequential.fields_ref(), parallel.fields_ref());
+        }
+    }
+
+    #[test]
+    fn field_map_compact_arena_semantics() {
+        let mut map = FieldMap::new();
+        assert!(map.is_empty());
+        assert_eq!(map.len(), 0);
+        map.insert("user", "alice");
+        map.insert("ip", "10.0.0.1");
+        map.setdefault("user", "ignored");
+        map.setdefault("event", "login ok");
+        assert_eq!(map.len(), 3);
+        assert_eq!(map.get("user"), Some("alice"));
+        assert_eq!(map.get("event"), Some("login ok"));
+        assert_eq!(map.get("missing"), None);
+        assert!(map.contains_key("ip"));
+        assert_eq!(map.keys(), vec!["user", "ip", "event"]);
+        map.insert("user", "bobby");
+        assert_eq!(map.get("user"), Some("bobby"));
+        map.insert("user", "al");
+        assert_eq!(map.get("user"), Some("al"));
+        assert_eq!(
+            map.iter().collect::<Vec<_>>(),
+            vec![("user", "al"), ("ip", "10.0.0.1"), ("event", "login ok")]
+        );
+        let mut other = FieldMap::new();
+        other.insert("user", "al");
+        other.insert("ip", "10.0.0.1");
+        other.insert("event", "login ok");
+        assert_eq!(map, other);
+        other.insert("event", "logout");
+        assert_ne!(map, other);
+        assert_eq!(format!("{:?}", map).contains("user"), true);
+    }
+
+    #[test]
+    fn trim_owned_matches_str_trim() {
+        let cases = [
+            "plain",
+            "  leading",
+            "trailing  ",
+            " \tboth\r\n ",
+            "\u{3000}unicode\u{3000}",
+            "   ",
+            "",
+            "\n\t mid space \n",
+        ];
+        for case in cases {
+            let owned = trim_owned(case.to_string());
+            assert_eq!(owned, case.trim(), "case={case:?}");
+        }
+    }
+
+    #[test]
+    fn push_compact_allocates_only_what_is_needed() {
+        let mut values: Vec<u32> = Vec::new();
+        push_compact(&mut values, 1);
+        assert_eq!(values.capacity(), 1);
+        push_compact(&mut values, 2);
+        assert_eq!(values.capacity(), 2);
+        push_compact(&mut values, 3);
+        assert_eq!(values.capacity(), 4);
+        for value in 4..20 {
+            push_compact(&mut values, value);
+        }
+        assert_eq!(values, (1..20).collect::<Vec<_>>());
     }
 
     #[test]

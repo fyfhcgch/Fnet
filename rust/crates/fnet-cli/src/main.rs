@@ -340,6 +340,30 @@ fn install_interrupt_handler() {
 }
 
 fn wait_for_job(job: &Arc<PlMutex<Job>>, manager: &JobManager, json_mode: bool) -> i32 {
+    if json_mode {
+        loop {
+            let generation = manager.completion_generation();
+            let status = job.lock().status.clone();
+            if matches!(status.as_str(), "done" | "error" | "cancelled" | "paused") {
+                return 0;
+            }
+            if INTERRUPTED.load(Ordering::SeqCst) {
+                errln!("\n收到中断，正在取消任务…");
+                let job_id = job.lock().id.clone();
+                manager.cancel(&job_id);
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while Instant::now() < deadline {
+                    let status = job.lock().status.clone();
+                    if matches!(status.as_str(), "done" | "error" | "cancelled" | "paused") {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                }
+                return 130;
+            }
+            manager.wait_for_completion(generation);
+        }
+    }
     let mut cursor = 0u64;
     loop {
         let (records, status) = {
@@ -347,17 +371,13 @@ fn wait_for_job(job: &Arc<PlMutex<Job>>, manager: &JobManager, json_mode: bool) 
             (guard.log.records_since(cursor, None), guard.status.clone())
         };
         for record in &records {
-            if !json_mode {
-                outln!("{}", record.line());
-            }
+            outln!("{}", record.line());
             cursor = record.seq;
         }
         if matches!(status.as_str(), "done" | "error" | "cancelled" | "paused") {
             let remaining = job.lock().log.records_since(cursor, None);
             for record in remaining {
-                if !json_mode {
-                    outln!("{}", record.line());
-                }
+                outln!("{}", record.line());
             }
             return 0;
         }
@@ -375,7 +395,7 @@ fn wait_for_job(job: &Arc<PlMutex<Job>>, manager: &JobManager, json_mode: bool) 
             }
             return 130;
         }
-        thread::sleep(Duration::from_millis(120));
+        thread::sleep(Duration::from_millis(5));
     }
 }
 

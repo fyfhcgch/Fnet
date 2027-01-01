@@ -975,7 +975,12 @@ pub fn hex_to_bytes(value: &str) -> Vec<u8> {
 }
 
 fn latin1(data: &[u8]) -> String {
-    data.iter().map(|&byte| byte as char).collect()
+    let extra = data.iter().filter(|&&byte| byte >= 0x80).count();
+    let mut out = String::with_capacity(data.len() + extra);
+    for &byte in data {
+        out.push(byte as char);
+    }
+    out
 }
 
 fn gbk_strict_valid(data: &[u8]) -> bool {
