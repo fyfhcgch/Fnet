@@ -183,6 +183,111 @@ fn version_list_features_list_tools_doctor_and_clean_cache() {
     assert!(cleaned.contains("上限 512 MB / 14 天"), "{cleaned}");
 }
 
+#[cfg(unix)]
+#[test]
+fn broken_stdout_pipe_exits_quietly() {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+
+    let home = tempfile::tempdir().unwrap();
+    for args in [
+        vec!["--version"],
+        vec!["--list-features"],
+        vec!["--list-tools"],
+    ] {
+        let (reader, writer) = UnixStream::pair().expect("unix socket pair");
+        drop(reader);
+        let stdout: OwnedFd = writer.into();
+        let output = Command::new(env!("CARGO_BIN_EXE_fnet"))
+            .current_dir(repo_root())
+            .env("FNET_HOME", home.path())
+            .env_remove("FNET_ASSETS")
+            .args(&args)
+            .stdout(Stdio::from(stdout))
+            .stderr(Stdio::piped())
+            .output()
+            .expect("fnet binary runs");
+        let stderr = stderr_text(&output);
+        assert!(
+            !stderr.contains("panicked"),
+            "{args:?} panicked on closed stdout: {stderr}"
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{args:?} should exit quietly on broken stdout pipe: {:?} (stderr: {stderr})",
+            output.status
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn headless_json_with_closed_stdout_exits_quietly() {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+
+    let home = tempfile::tempdir().unwrap();
+    let log = home.path().join("pipe.log");
+    std::fs::write(&log, "2026-01-02T03:04:05Z info flag{pipe_test}\n").unwrap();
+    let log_arg = log.to_string_lossy().to_string();
+    let (reader, writer) = UnixStream::pair().expect("unix socket pair");
+    drop(reader);
+    let stdout: OwnedFd = writer.into();
+    let output = Command::new(env!("CARGO_BIN_EXE_fnet"))
+        .current_dir(repo_root())
+        .env("FNET_HOME", home.path())
+        .env_remove("FNET_ASSETS")
+        .args(["-C", &log_arg, "--features", "checkBox_61", "--json"])
+        .stdout(Stdio::from(stdout))
+        .stderr(Stdio::piped())
+        .output()
+        .expect("fnet binary runs");
+    let stderr = stderr_text(&output);
+    assert!(!stderr.contains("panicked"), "unexpected panic: {stderr}");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "broken stdout pipe should exit quietly: {:?} (stderr: {stderr})",
+        output.status
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn list_features_survives_reader_closing_pipe_early() {
+    use std::io::{BufRead, BufReader};
+
+    let home = tempfile::tempdir().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fnet"))
+        .current_dir(repo_root())
+        .env("FNET_HOME", home.path())
+        .env_remove("FNET_ASSETS")
+        .args(["--list-features"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("fnet binary spawns");
+    {
+        let stdout = child.stdout.take().expect("piped stdout");
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        for _ in 0..3 {
+            line.clear();
+            let _ = reader.read_line(&mut line);
+        }
+    }
+    let output = child.wait_with_output().expect("fnet exits");
+    let stderr = stderr_text(&output);
+    assert!(!stderr.contains("panicked"), "unexpected panic: {stderr}");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "fnet should finish cleanly after the reader closes the pipe: {:?} (stderr: {stderr})",
+        output.status
+    );
+}
+
 #[test]
 fn config_errors_are_reported_on_stderr() {
     let home = tempfile::tempdir().unwrap();
