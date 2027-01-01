@@ -2492,18 +2492,35 @@ fn base64_decode_py(value: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn b64decode_text(value: &str) -> String {
+fn b64_padded(value: &str) -> String {
     let cleaned: String = value.chars().filter(|ch| !ch.is_whitespace()).collect();
     let mut padded = cleaned;
     let pad = (4 - padded.chars().count() % 4) % 4;
     padded.push_str(&"=".repeat(pad));
+    padded
+}
+
+fn b64decode_bytes(value: &str) -> Option<Vec<u8>> {
+    base64_decode_py(&b64_padded(value))
+}
+
+fn b64decode_text(value: &str) -> String {
+    let padded = b64_padded(value);
     match base64_decode_py(&padded) {
         Some(raw) => best_effort(&raw),
         None => padded,
     }
 }
 
-fn b32decode_text(value: &str) -> String {
+fn b64decode_strict(value: &str) -> Option<String> {
+    let raw = b64decode_bytes(value)?;
+    if raw.is_empty() {
+        return None;
+    }
+    Some(best_effort(&raw))
+}
+
+fn b32_padded(value: &str) -> String {
     let cleaned: String = value
         .chars()
         .filter(|ch| !ch.is_whitespace())
@@ -2512,11 +2529,17 @@ fn b32decode_text(value: &str) -> String {
     let mut padded = cleaned;
     let pad = (8 - padded.chars().count() % 8) % 8;
     padded.push_str(&"=".repeat(pad));
+    padded
+}
+
+fn b32decode_strict(value: &str) -> Option<String> {
+    let padded = b32_padded(value);
     let body = padded.trim_end_matches('=');
-    if body.chars().count() % 8 == 1
+    if body.is_empty()
+        || body.chars().count() % 8 == 1
         || body.chars().any(|ch| !matches!(ch, 'A'..='Z' | '2'..='7'))
     {
-        return padded;
+        return None;
     }
     let mut bits: u64 = 0;
     let mut count = 0u32;
@@ -2525,7 +2548,7 @@ fn b32decode_text(value: &str) -> String {
         let index = match ch {
             'A'..='Z' => (ch as u8 - b'A') as u64,
             '2'..='7' => (ch as u8 - b'2' + 26) as u64,
-            _ => return padded,
+            _ => return None,
         };
         bits = (bits << 5) | index;
         count += 5;
@@ -2535,13 +2558,17 @@ fn b32decode_text(value: &str) -> String {
         }
     }
     if out.is_empty() {
-        padded
+        None
     } else {
-        best_effort(&out)
+        Some(best_effort(&out))
     }
 }
 
-fn hexdecode_text(value: &str) -> String {
+fn b32decode_text(value: &str) -> String {
+    b32decode_strict(value).unwrap_or_else(|| b32_padded(value))
+}
+
+fn hex_cleaned(value: &str) -> String {
     let chars: Vec<char> = value.chars().collect();
     let mut cleaned = String::new();
     let mut index = 0usize;
@@ -2562,8 +2589,13 @@ fn hexdecode_text(value: &str) -> String {
     if cleaned.chars().count() % 2 == 1 {
         cleaned.pop();
     }
+    cleaned
+}
+
+fn hexdecode_strict(value: &str) -> Option<String> {
+    let cleaned = hex_cleaned(value);
     if cleaned.is_empty() || !cleaned.chars().all(|ch| ch.is_ascii_hexdigit()) {
-        return cleaned;
+        return None;
     }
     let mut out = Vec::new();
     let bytes = cleaned.as_bytes();
@@ -2572,20 +2604,25 @@ fn hexdecode_text(value: &str) -> String {
         let pair = std::str::from_utf8(&bytes[position..position + 2]).unwrap_or("");
         match u8::from_str_radix(pair, 16) {
             Ok(byte) => out.push(byte),
-            Err(_) => return cleaned,
+            Err(_) => return None,
         }
         position += 2;
     }
     if out.is_empty() {
-        cleaned
+        None
     } else {
-        best_effort(&out)
+        Some(best_effort(&out))
     }
 }
 
-fn urldecode_text(value: &str) -> String {
+fn hexdecode_text(value: &str) -> String {
+    hexdecode_strict(value).unwrap_or_else(|| hex_cleaned(value))
+}
+
+fn urldecode_strict(value: &str) -> Option<String> {
     let bytes = value.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut changed = false;
     let mut index = 0usize;
     while index < bytes.len() {
         if bytes[index] == b'%' && index + 2 < bytes.len() {
@@ -2593,6 +2630,7 @@ fn urldecode_text(value: &str) -> String {
                 if let Ok(byte) = u8::from_str_radix(hex, 16) {
                     out.push(byte);
                     index += 3;
+                    changed = true;
                     continue;
                 }
             }
@@ -2600,7 +2638,19 @@ fn urldecode_text(value: &str) -> String {
         out.push(bytes[index]);
         index += 1;
     }
-    String::from_utf8_lossy(&out).to_string()
+    if !changed {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out).to_string();
+    if text == value {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+fn urldecode_text(value: &str) -> String {
+    urldecode_strict(value).unwrap_or_else(|| value.to_string())
 }
 
 fn rot13(value: &str) -> String {
@@ -2708,56 +2758,107 @@ fn zlib_text(raw: &[u8]) -> Option<String> {
     read_decompressed(flate2::read::ZlibDecoder::new(raw))
 }
 
-pub fn decode_text(text: &str) -> Value {
-    let mut candidates: Vec<Value> = Vec::new();
-    let mut seen: Vec<String> = Vec::new();
-    let add = |label: &str,
-               value: String,
-               threshold: f64,
-               candidates: &mut Vec<Value>,
-               seen: &mut Vec<String>| {
-        if value.is_empty() || value == text || seen.contains(&value) {
-            return;
+pub const DECODE_MAX_CHARS: usize = 2_000_000;
+pub const DECODE_MODES: &[&str] = &[
+    "auto", "base64", "base32", "hex", "url", "rot13", "gbk", "gzip", "zlib",
+];
+
+pub fn decode_text_exceeds_limit(text: &str) -> bool {
+    text.chars().count() > DECODE_MAX_CHARS
+}
+
+struct DecodeCandidates<'a> {
+    input: &'a str,
+    candidates: Vec<Value>,
+    seen: Vec<String>,
+}
+
+impl<'a> DecodeCandidates<'a> {
+    fn new(input: &'a str) -> Self {
+        Self {
+            input,
+            candidates: Vec::new(),
+            seen: Vec::new(),
+        }
+    }
+
+    fn add(&mut self, label: &str, value: String, threshold: f64) -> bool {
+        if value.is_empty() || value == self.input || self.seen.contains(&value) {
+            return false;
         }
         let flags = flag::find_flags(&value);
         if printable_ratio(&value) < threshold && flags.is_empty() {
-            return;
+            return false;
         }
-        seen.push(value.clone());
+        self.seen.push(value.clone());
         let clipped: String = value.chars().take(8000).collect();
-        candidates.push(json!({"label": label, "value": clipped}));
-    };
-    add("Base64", b64decode_text(text), 0.75, &mut candidates, &mut seen);
-    add("Base32", b32decode_text(text), 0.75, &mut candidates, &mut seen);
-    add("Hex", hexdecode_text(text), 0.75, &mut candidates, &mut seen);
-    add("URL", urldecode_text(text), 0.75, &mut candidates, &mut seen);
-    add("ROT13", rot13(text), 0.75, &mut candidates, &mut seen);
-    add("GBK", gbk_text(text), 0.75, &mut candidates, &mut seen);
+        self.candidates
+            .push(json!({"label": label, "value": clipped}));
+        true
+    }
 
-    let compact: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+    fn finish(self) -> Value {
+        let mut flags: Vec<String> = flag::find_flags(self.input);
+        for candidate in &self.candidates {
+            if let Some(value) = candidate.get("value").and_then(Value::as_str) {
+                for item in flag::find_flags(value) {
+                    if !flags.contains(&item) {
+                        flags.push(item);
+                    }
+                }
+            }
+        }
+        flags.sort();
+        let text_out = self
+            .candidates
+            .iter()
+            .map(|candidate| {
+                format!(
+                    "[{}]\n{}",
+                    candidate.get("label").and_then(Value::as_str).unwrap_or(""),
+                    candidate.get("value").and_then(Value::as_str).unwrap_or("")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut extra = Map::new();
+        extra.insert("candidates".into(), Value::Array(self.candidates));
+        extra.insert("flags".into(), json!(flags));
+        result(true, text_out, extra)
+    }
+}
+
+fn base64_compact_raw(value: &str) -> Option<Vec<u8>> {
+    let compact: String = value.chars().filter(|ch| !ch.is_whitespace()).collect();
     let mut padded = compact;
     while padded.len() % 4 != 0 {
         padded.push('=');
     }
-    if let Some(raw) = base64_decode_py(&padded) {
+    base64_decode_py(&padded)
+}
+
+fn decode_auto(text: &str) -> Value {
+    let mut out = DecodeCandidates::new(text);
+    out.add("Base64", b64decode_text(text), 0.75);
+    out.add("Base32", b32decode_text(text), 0.75);
+    out.add("Hex", hexdecode_text(text), 0.75);
+    out.add("URL", urldecode_text(text), 0.75);
+    out.add("ROT13", rot13(text), 0.75);
+    out.add("GBK", gbk_text(text), 0.75);
+
+    if let Some(raw) = base64_compact_raw(text) {
         if !raw.is_empty() {
             if let Some(decoded) = gzip_text(&raw) {
-                add("Gzip", decoded, 0.75, &mut candidates, &mut seen);
+                out.add("Gzip", decoded, 0.75);
             }
             if let Some(decoded) = zlib_text(&raw) {
-                add("Zlib", decoded, 0.75, &mut candidates, &mut seen);
+                out.add("Zlib", decoded, 0.75);
             }
-            for (key, out) in xor_candidates(&raw, 3) {
-                let decoded: String = out.iter().map(|byte| *byte as char).collect();
+            for (key, xor_out) in xor_candidates(&raw, 3) {
+                let decoded: String = xor_out.iter().map(|byte| *byte as char).collect();
                 let alpha = decoded.chars().filter(|ch| ch.is_alphabetic()).count();
                 if alpha >= 4 {
-                    add(
-                        &format!("XOR 0x{key:02x}"),
-                        decoded,
-                        0.95,
-                        &mut candidates,
-                        &mut seen,
-                    );
+                    out.add(&format!("XOR 0x{key:02x}"), decoded, 0.95);
                 }
             }
         }
@@ -2770,45 +2871,125 @@ pub fn decode_text(text: &str) -> Value {
                 .all(|ch| ch.is_ascii_graphic() || ch == ' ')
             && item.chars().any(|ch| ch.is_ascii_alphabetic());
         if !flags.is_empty() || printable {
-            add(
-                &format!("解码链 #{}", index + 1),
-                item,
-                0.75,
-                &mut candidates,
-                &mut seen,
-            );
+            out.add(&format!("解码链 #{}", index + 1), item, 0.75);
         }
     }
-    if candidates.is_empty() {
+    if out.candidates.is_empty() {
         let clipped: String = text.chars().take(8000).collect();
-        candidates.push(json!({"label": "原始文本（未识别编码）", "value": clipped}));
+        out.candidates
+            .push(json!({"label": "原始文本（未识别编码）", "value": clipped}));
     }
-    let mut flags: Vec<String> = flag::find_flags(text);
-    for candidate in &candidates {
-        if let Some(value) = candidate.get("value").and_then(Value::as_str) {
-            for item in flag::find_flags(value) {
-                if !flags.contains(&item) {
-                    flags.push(item);
-                }
+    out.finish()
+}
+
+pub fn decode_text(text: &str) -> Value {
+    decode_auto(text)
+}
+
+fn decode_failed(label: &str, reason: &str) -> String {
+    format!("{label} 解码失败：{reason}")
+}
+
+fn decode_specific_mode(text: &str, mode: &str) -> Result<Value, String> {
+    let mut out = DecodeCandidates::new(text);
+    match mode {
+        "base64" => {
+            let value = b64decode_strict(text)
+                .ok_or_else(|| decode_failed("Base64", "输入不是有效的 Base64"))?;
+            if !out.add("Base64", value, 0.75) {
+                return Err(decode_failed("Base64", "解码结果不是可读文本"));
             }
         }
+        "base32" => {
+            let value = b32decode_strict(text)
+                .ok_or_else(|| decode_failed("Base32", "输入不是有效的 Base32"))?;
+            if !out.add("Base32", value, 0.75) {
+                return Err(decode_failed("Base32", "解码结果不是可读文本"));
+            }
+        }
+        "hex" => {
+            let value = hexdecode_strict(text)
+                .ok_or_else(|| decode_failed("Hex", "输入不是有效的十六进制"))?;
+            if !out.add("Hex", value, 0.75) {
+                return Err(decode_failed("Hex", "解码结果不是可读文本"));
+            }
+        }
+        "url" => {
+            let value = urldecode_strict(text)
+                .ok_or_else(|| decode_failed("URL", "输入不包含 %XX 转义序列"))?;
+            if !out.add("URL", value, 0.75) {
+                return Err(decode_failed("URL", "解码结果不是可读文本"));
+            }
+        }
+        "rot13" => {
+            if !out.add("ROT13", rot13(text), 0.75) {
+                return Err(decode_failed("ROT13", "输入不包含可转换的字母"));
+            }
+        }
+        "gbk" => {
+            if !out.add("GBK", gbk_text(text), 0.75) {
+                return Err(decode_failed("GBK", "无法得到可读文本"));
+            }
+        }
+        "gzip" => {
+            let raw = base64_compact_raw(text)
+                .filter(|raw| !raw.is_empty())
+                .ok_or_else(|| decode_failed("Gzip", "输入需为 Base64 编码的 Gzip 数据"))?;
+            let value = gzip_text(&raw)
+                .ok_or_else(|| decode_failed("Gzip", "输入需为 Base64 编码的 Gzip 数据"))?;
+            if !out.add("Gzip", value, 0.75) {
+                return Err(decode_failed("Gzip", "解压结果不是可读文本"));
+            }
+        }
+        "zlib" => {
+            let raw = base64_compact_raw(text)
+                .filter(|raw| !raw.is_empty())
+                .ok_or_else(|| decode_failed("Zlib", "输入需为 Base64 编码的 Zlib 数据"))?;
+            let value = zlib_text(&raw)
+                .ok_or_else(|| decode_failed("Zlib", "输入需为 Base64 编码的 Zlib 数据"))?;
+            if !out.add("Zlib", value, 0.75) {
+                return Err(decode_failed("Zlib", "解压结果不是可读文本"));
+            }
+        }
+        _ => {
+            return Err(format!(
+                "不支持的 mode: {mode}（支持 {}）",
+                DECODE_MODES.join(" / ")
+            ));
+        }
     }
-    flags.sort();
-    let text_out = candidates
-        .iter()
-        .map(|candidate| {
-            format!(
-                "[{}]\n{}",
-                candidate.get("label").and_then(Value::as_str).unwrap_or(""),
-                candidate.get("value").and_then(Value::as_str).unwrap_or("")
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let mut extra = Map::new();
-    extra.insert("candidates".into(), Value::Array(candidates));
-    extra.insert("flags".into(), json!(flags));
-    result(true, text_out, extra)
+    if out.candidates.is_empty() {
+        return Err(decode_failed(mode, "无法得到可读文本"));
+    }
+    Ok(out.finish())
+}
+
+pub fn decode_text_with_mode(text: &str, mode: Option<&str>) -> Result<Value, String> {
+    let normalized = match mode {
+        None => "auto".to_string(),
+        Some(raw) => {
+            let lower = raw.trim().to_lowercase();
+            if lower.is_empty() {
+                "auto".to_string()
+            } else {
+                lower
+            }
+        }
+    };
+    if !DECODE_MODES.contains(&normalized.as_str()) {
+        return Err(format!(
+            "不支持的 mode: {}（支持 {}）",
+            mode.unwrap_or("").trim(),
+            DECODE_MODES.join(" / ")
+        ));
+    }
+    if decode_text_exceeds_limit(text) {
+        return Err("文本过长".to_string());
+    }
+    if normalized == "auto" {
+        return Ok(decode_auto(text));
+    }
+    decode_specific_mode(text, &normalized)
 }
 
 // ---------------------------------------------------------------------------
@@ -3569,5 +3750,104 @@ esac
         );
         assert_eq!(missing_pcap["ok"], false);
         assert!(missing_pcap["text"].as_str().unwrap().contains("抓包文件不存在"));
+    }
+
+    #[test]
+    fn decode_text_with_mode_supports_explicit_modes_and_errors() {
+        use base64::Engine;
+        use std::io::Write;
+
+        let base64_input = base64::engine::general_purpose::STANDARD.encode("flag{mode_base64}");
+        let decoded = decode_text_with_mode(&base64_input, Some("base64")).unwrap();
+        assert_eq!(decoded["ok"], true);
+        assert_eq!(decoded["candidates"].as_array().unwrap().len(), 1);
+        assert_eq!(decoded["candidates"][0]["label"], "Base64");
+        assert!(decoded["candidates"][0]["value"]
+            .as_str()
+            .unwrap()
+            .contains("flag{mode_base64}"));
+        assert!(decoded["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|flag| flag == "flag{mode_base64}"));
+
+        let hex_input = hex::encode("flag{mode_hex}");
+        let decoded = decode_text_with_mode(&hex_input, Some("HEX")).unwrap();
+        assert_eq!(decoded["candidates"][0]["label"], "Hex");
+        assert!(decoded["candidates"][0]["value"]
+            .as_str()
+            .unwrap()
+            .contains("flag{mode_hex}"));
+
+        let decoded = decode_text_with_mode("flag%7Bmode_url%7D", Some("url")).unwrap();
+        assert_eq!(decoded["candidates"][0]["label"], "URL");
+        assert!(decoded["candidates"][0]["value"]
+            .as_str()
+            .unwrap()
+            .contains("flag{mode_url}"));
+
+        let decoded = decode_text_with_mode("synt{zbqr_ebg13}", Some("rot13")).unwrap();
+        assert_eq!(decoded["candidates"][0]["label"], "ROT13");
+        assert!(decoded["candidates"][0]["value"]
+            .as_str()
+            .unwrap()
+            .contains("flag{mode_rot13}"));
+
+        let decoded = decode_text_with_mode("MZXW6YTBOI======", Some("base32")).unwrap();
+        assert_eq!(decoded["candidates"][0]["label"], "Base32");
+        assert_eq!(decoded["candidates"][0]["value"], "foobar");
+
+        let decoded = decode_text_with_mode("\u{ba}\u{c3}", Some("gbk")).unwrap();
+        assert_eq!(decoded["candidates"][0]["label"], "GBK");
+        assert_eq!(decoded["candidates"][0]["value"], "好");
+
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(b"flag{mode_gzip}").unwrap();
+        let gzip_b64 = base64::engine::general_purpose::STANDARD.encode(gz.finish().unwrap());
+        let decoded = decode_text_with_mode(&gzip_b64, Some("gzip")).unwrap();
+        assert_eq!(decoded["candidates"][0]["label"], "Gzip");
+        assert!(decoded["candidates"][0]["value"]
+            .as_str()
+            .unwrap()
+            .contains("flag{mode_gzip}"));
+
+        let mut zl = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        zl.write_all(b"flag{mode_zlib}").unwrap();
+        let zlib_b64 = base64::engine::general_purpose::STANDARD.encode(zl.finish().unwrap());
+        let decoded = decode_text_with_mode(&zlib_b64, Some("zlib")).unwrap();
+        assert_eq!(decoded["candidates"][0]["label"], "Zlib");
+        assert!(decoded["candidates"][0]["value"]
+            .as_str()
+            .unwrap()
+            .contains("flag{mode_zlib}"));
+
+        let auto = decode_text_with_mode("ZmxhZ3ttb2RlX2F1dG99", None).unwrap();
+        assert_eq!(auto, decode_text("ZmxhZ3ttb2RlX2F1dG99"));
+        let explicit_auto = decode_text_with_mode("ZmxhZ3ttb2RlX2F1dG99", Some("auto")).unwrap();
+        assert_eq!(explicit_auto, auto);
+        let empty_mode = decode_text_with_mode("ZmxhZ3ttb2RlX2F1dG99", Some("  ")).unwrap();
+        assert_eq!(empty_mode, auto);
+
+        for (input, mode, needle) in [
+            ("zz", "hex", "Hex 解码失败"),
+            ("hello", "base64", "Base64 解码失败"),
+            ("plain", "url", "URL 解码失败"),
+            ("12345", "rot13", "ROT13 解码失败"),
+            ("Zm9v", "gzip", "Gzip 解码失败"),
+            ("Zm9v", "zlib", "Zlib 解码失败"),
+        ] {
+            let error = decode_text_with_mode(input, Some(mode)).unwrap_err();
+            assert!(
+                error.contains(needle) && error.contains("解码失败"),
+                "{mode}: {error}"
+            );
+        }
+        let error = decode_text_with_mode("Zm9v", Some("rot47")).unwrap_err();
+        assert!(error.contains("不支持的 mode: rot47"), "{error}");
+        let huge = "a".repeat(DECODE_MAX_CHARS + 1);
+        assert!(decode_text_exceeds_limit(&huge));
+        assert!(!decode_text_exceeds_limit(&"a".repeat(DECODE_MAX_CHARS)));
+        assert_eq!(decode_text_with_mode(&huge, None).unwrap_err(), "文本过长");
     }
 }
