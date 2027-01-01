@@ -40,7 +40,7 @@ description: Rust 重写的 CTF 与流量取证工具箱：把 pcap 或文本日
   （`FieldMap` 紧凑存储与 summary 单趟在线聚合）把峰值 RSS 从 187 MB 降到
   168 / 170 MB（-10.1% / -8.9%）；静态资源 gzip 有界缓存把 `app.js` 压缩响应从
   10 ms 降到 0.12 ms。
-- **可验证**：`cargo test --workspace --locked` 715 项测试通过；CI 在 Linux 运行
+- **可验证**：`cargo test --workspace --locked` 721 项测试通过；CI 在 Linux 运行
   全量测试、release 构建、CLI 冒烟与 Docker 镜像冒烟，macOS arm64 / Windows
   x86_64 做跨平台构建冒烟；标签或手动触发发布多平台归档与 GitHub Release。
 - **怎么用**：见 [Rust 加速版]({{ '/manual/rust/' | relative_url }}) 与
@@ -62,7 +62,7 @@ description: Rust 重写的 CTF 与流量取证工具箱：把 pcap 或文本日
 - **结果可交付**：findings 支持人工标注、误报标记与批量标注，报告三格式同步渲染，任务可暂停/
   续跑与对比；`--json`、`--rules`、`--compare`、`--mcp`、`--pcap-over-ip` 便于自动化；
   WebUI 支持完整中英文界面、五套高对比配色、键盘操作与快捷键帮助、findings 虚拟滚动、
-  标注筛选与批量标注、配置导入导出、文本工具文件读写与纯前端 JWT 解码、日志分页窗口与全量导出、gzip 压缩与安全
+  标注筛选与批量标注、配置导入导出、文本工具文件读写、纯前端 JWT 解码与 HS*/RS* 签名校验、日志分页窗口与全量导出、gzip 压缩与安全
   响应头/ETag 缓存、实时抓包与批量队列；CLI `--compare` 与 WebUI 对比弹窗均支持 text/json/csv/html/markdown 输出与下载，
   对比弹窗还支持互换基准/目标与全部/仅新增/仅消失/共有筛选，
   `--list-features`/`--list-tools`/`--doctor` 支持 `--json` 机器可读输出。
