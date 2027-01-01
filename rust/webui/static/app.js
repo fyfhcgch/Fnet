@@ -77,6 +77,7 @@
     liveTimer: null,
     crack: { timer: null, id: "", password: "" },
     ntlm: { timer: null, id: "", password: "" },
+    commandPalette: { query: "", activeIndex: 0, shown: [], recent: [] },
   };
 
   const TERMINAL = new Set(["done", "error", "cancelled", "paused"]);
@@ -580,7 +581,7 @@
       live_not_started: "尚未开始",
       modal_title: "设置", modal_cancel: "取消", modal_ok: "确定", close: "关闭",
       shortcuts_title: "键盘快捷键",
-      shortcuts_body: "Ctrl / Cmd + K\t聚焦功能搜索\n/\t聚焦功能搜索\nCtrl / Cmd + Enter\t开始分析\n?\t显示快捷键\nEsc\t关闭弹窗 / 菜单 / 侧栏\n时间线：滚轮缩放，拖拽框选，双击重置；方向键选择时间桶，Enter/空格下钻，+/- 缩放，0/Home 重置，Esc 取消缩放",
+      shortcuts_body: "Ctrl / Cmd + K\t聚焦功能搜索\n/\t聚焦功能搜索\nCtrl / Cmd + Shift + P\t打开命令面板\nCtrl / Cmd + Enter\t开始分析\n?\t显示快捷键\nEsc\t关闭弹窗 / 菜单 / 侧栏\n时间线：滚轮缩放，拖拽框选，双击重置；方向键选择时间桶，Enter/空格下钻，+/- 缩放，0/Home 重置，Esc 取消缩放",
       shortcuts_group_global: "全局",
       shortcuts_group_findings: "分析结果",
       shortcuts_group_timeline: "时间线",
@@ -743,6 +744,38 @@
       config_import_failure_item: "{section}：{error}",
       config_import_failure_sep: "；",
       config_refresh_failed: "配置已保存，但刷新界面失败：{error}",
+      command_palette_title: "命令面板",
+      command_palette_button: "命令面板 (Ctrl+Shift+P)",
+      command_palette_hint: "输入关键词筛选命令，使用上下方向键选择，Enter 执行，Esc 关闭",
+      command_placeholder: "搜索命令、标签页、场景预设或功能…",
+      command_input_label: "搜索命令",
+      command_close: "关闭命令面板",
+      command_list_label: "命令列表",
+      command_empty_title: "没有匹配的命令",
+      command_empty_hint: "试试其他关键词，或按 Esc 关闭",
+      command_foot_navigate: "选择",
+      command_foot_run: "执行",
+      command_foot_close: "关闭",
+      command_group_recent: "最近使用",
+      command_group_actions: "操作",
+      command_group_nav: "导航",
+      command_group_presets: "场景预设",
+      command_group_features: "功能",
+      command_current: "当前",
+      command_theme_item: "切换主题：{name}",
+      command_lang_item: "切换语言：{name}",
+      command_lang_zh: "中文",
+      command_lang_en: "English",
+      command_nav_item: "切换到「{name}」",
+      command_preset_item: "应用预设：{title}",
+      command_resume: "继续",
+      command_feature_checked: "已勾选",
+      command_result_count: "共 {count} 条结果",
+      command_overflow: "还有 {count} 项未显示，请输入关键词缩小范围",
+      command_start_unavailable: "请先选择文件并至少勾选一个功能",
+      command_no_active_job: "当前没有正在运行的任务",
+      menu_help_command_palette: "命令面板…",
+      shortcuts_global_command_palette: "打开命令面板",
       maintenance_title: "存储与清理",
       maintenance_total: "总占用",
       maintenance_loading: "正在统计存储占用…",
@@ -1273,7 +1306,7 @@
       live_not_started: "Not started",
       modal_title: "Settings", modal_cancel: "Cancel", modal_ok: "OK", close: "Close",
       shortcuts_title: "Keyboard shortcuts",
-      shortcuts_body: "Ctrl / Cmd + K\tFocus feature search\n/\tFocus feature search\nCtrl / Cmd + Enter\tStart analysis\n?\tShow shortcuts\nEsc\tClose dialogs / menus / sidebar\nTimeline: scroll to zoom, drag to select, double-click to reset; arrows select a bucket, Enter/Space drills down, +/- zoom, 0/Home reset, Esc clears zoom",
+      shortcuts_body: "Ctrl / Cmd + K\tFocus feature search\n/\tFocus feature search\nCtrl / Cmd + Shift + P\tOpen command palette\nCtrl / Cmd + Enter\tStart analysis\n?\tShow shortcuts\nEsc\tClose dialogs / menus / sidebar\nTimeline: scroll to zoom, drag to select, double-click to reset; arrows select a bucket, Enter/Space drills down, +/- zoom, 0/Home reset, Esc clears zoom",
       shortcuts_group_global: "Global",
       shortcuts_group_findings: "Findings",
       shortcuts_group_timeline: "Timeline",
@@ -1438,6 +1471,38 @@
       config_import_failure_item: "{section}: {error}",
       config_import_failure_sep: "; ",
       config_refresh_failed: "Configuration saved, but refreshing the UI failed: {error}",
+      command_palette_title: "Command palette",
+      command_palette_button: "Command palette (Ctrl+Shift+P)",
+      command_palette_hint: "Type to filter commands, use the arrow keys to select, Enter to run, Esc to close",
+      command_placeholder: "Search commands, tabs, scene presets or features…",
+      command_input_label: "Search commands",
+      command_close: "Close command palette",
+      command_list_label: "Command list",
+      command_empty_title: "No matching commands",
+      command_empty_hint: "Try another keyword, or press Esc to close",
+      command_foot_navigate: "Select",
+      command_foot_run: "Run",
+      command_foot_close: "Close",
+      command_group_recent: "Recently used",
+      command_group_actions: "Actions",
+      command_group_nav: "Navigation",
+      command_group_presets: "Scene presets",
+      command_group_features: "Features",
+      command_current: "Current",
+      command_theme_item: "Switch theme: {name}",
+      command_lang_item: "Switch language: {name}",
+      command_lang_zh: "Chinese",
+      command_lang_en: "English",
+      command_nav_item: "Switch to {name}",
+      command_preset_item: "Apply preset: {title}",
+      command_resume: "Resume",
+      command_feature_checked: "Selected",
+      command_result_count: "{count} results",
+      command_overflow: "{count} more results — type to narrow the list",
+      command_start_unavailable: "Choose a file and select at least one feature first",
+      command_no_active_job: "No active job is running",
+      menu_help_command_palette: "Command palette…",
+      shortcuts_global_command_palette: "Open the command palette",
       maintenance_title: "Storage & cleanup",
       maintenance_total: "Total usage",
       maintenance_loading: "Calculating storage usage…",
@@ -1700,6 +1765,16 @@
     search: '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>',
     history: '<circle cx="12" cy="12" r="8"/><path d="M12 8v5l3 2"/>',
     folder: '<path d="M3.5 7A1.5 1.5 0 0 1 5 5.5h4l2 2h8A1.5 1.5 0 0 1 20.5 9v8A1.5 1.5 0 0 1 19 18.5H5A1.5 1.5 0 0 1 3.5 17z"/>',
+    upload: '<path d="M12 16V4m0 0L7 9m5-5 5 5"/><path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/>',
+    play: '<path d="m8 5 11 7-11 7z"/>',
+    pause: '<path d="M9 5v14M15 5v14"/>',
+    stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="2"/>',
+    theme: '<path d="M12 3.5a8.5 8.5 0 1 0 0 17c1.4 0 2.2-.8 2.2-1.8 0-.7-.3-1.2-.3-1.9 0-1 .8-1.8 1.9-1.8h1.7a2.5 2.5 0 0 0 2.5-2.5c0-4.9-3.7-9-8-9z"/><circle cx="8" cy="10" r="1"/><circle cx="12" cy="7.5" r="1"/><circle cx="16" cy="10" r="1"/>',
+    language: '<circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c2.2 2.3 3.3 5 3.3 8S14.2 17.7 12 20M12 4c-2.2 2.3-3.3 5-3.3 8S9.8 17.7 12 20"/>',
+    chart: '<path d="M4 19V9M10 19V4.5M16 19v-6.5M22 19H2"/>',
+    code: '<path d="m9 8.5-4 3.5 4 3.5M15 8.5l4 3.5-4 3.5"/>',
+    keyboard: '<rect x="3.5" y="6" width="17" height="12" rx="2"/><path d="M7 10h.01M10.5 10h.01M14 10h.01M17.5 10h.01M7.5 14h9"/>',
+    broadcast: '<circle cx="12" cy="12" r="2"/><path d="M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.8 4.8a10 10 0 0 0 0 14.4M19.2 4.8a10 10 0 0 1 0 14.4"/>',
   };
 
   function icon(name, cls = "") {
@@ -1727,6 +1802,7 @@
     const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || "");
     setText("#search-kbd", isMac ? "⌘ K" : "Ctrl K");
     restoreRecentFeatures();
+    restoreRecentCommands();
     restoreReportSections();
     applyMeta(state.meta);
     applyLanguage(state.meta.language
@@ -2049,6 +2125,12 @@
     pink1: "Dusk Rose", pink2blue: "Berry",
   };
 
+  function themeLabel(theme) {
+    if (!theme) return "";
+    return state.language === "en"
+      ? (THEME_NAMES_EN[theme.key] || theme.name) : theme.name;
+  }
+
   function renderThemeOptions() {
     const select = $("#theme-select");
     if (!select || !state.meta) return;
@@ -2058,8 +2140,7 @@
     (state.meta.themes || []).forEach((theme) => {
       const option = document.createElement("option");
       option.value = theme.key;
-      option.textContent = state.language === "en"
-        ? (THEME_NAMES_EN[theme.key] || theme.name) : theme.name;
+      option.textContent = themeLabel(theme);
       select.appendChild(option);
     });
     select.value = current;
@@ -8624,6 +8705,7 @@
 
   function bindEvents() {
     bindMenus();
+    bindCommandPalette();
     $("#theme-select").addEventListener("change", (event) => {
       applyTheme(event.target.value, true);
       toast(`${msg("主题已切换", "Theme changed")}${msg("：", ": ")}${event.target.selectedOptions[0].textContent}`, "info", 1800);
@@ -9291,12 +9373,24 @@
           if (activeModal.id === "modal") closeModal();
           else if (activeModal.id === "packet-modal") closePacket();
           else if (activeModal.id === "live-modal") closeLiveDialog();
+          else if (activeModal.id === "command-palette") closeCommandPalette();
           return;
         }
         if (state.viz.cancelDrag) { state.viz.cancelDrag(); return; }
         if ($(".menu.open")) { closeMenus(true); return; }
         if (isMobileLayout() && $("#sidebar")?.classList.contains("open")) {
           closeSidebarDrawer();
+        }
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey
+          && !event.isComposing
+          && (event.key.toLowerCase() === "p" || event.code === "KeyP")) {
+        event.preventDefault();
+        if (!activeModal) openCommandPalette();
+        else if (activeModal.id === "command-palette") {
+          const input = $("#command-input");
+          if (input) { input.focus(); input.select?.(); }
         }
         return;
       }
@@ -9423,6 +9517,7 @@
         return;
       }
       if (action === "about") { switchTab("about"); return; }
+      if (action === "command-palette") { openCommandPalette(); return; }
       if (action === "shortcuts") { openShortcutsHelp(); return; }
       if (action === "open-source") { switchTab("about"); return; }
       if (action === "github" || action === "open-url") {
@@ -9985,7 +10080,7 @@
   let modalBusy = false;
 
   function visibleModal() {
-    return ["#modal", "#packet-modal", "#live-modal"]
+    return ["#modal", "#packet-modal", "#live-modal", "#command-palette"]
       .map((selector) => $(selector))
       .find((node) => node && !node.classList.contains("hidden")) || null;
   }
@@ -10038,6 +10133,7 @@
       rows: [
         { keys: "Ctrl / Cmd + K", descKey: "shortcuts_global_search" },
         { keys: "/", descKey: "shortcuts_global_search_slash" },
+        { keys: "Ctrl / Cmd + Shift + P", descKey: "shortcuts_global_command_palette" },
         { keys: "Ctrl / Cmd + Enter", descKey: "shortcuts_global_run" },
         { keys: "?", descKey: "shortcuts_global_help" },
         { keys: "Esc", descKey: "shortcuts_global_escape" },
@@ -10396,6 +10492,618 @@
         if (sidebar && sidebar.classList.contains("open")) trapFocus(sidebar, event);
       }
     });
+  }
+
+  /* ------------------------------------------------------ command palette */
+  const COMMAND_MAX_RESULTS = 60;
+  const COMMAND_RECENT_KEY = "fnet.commands.recent";
+  const COMMAND_RECENT_LIMIT = 5;
+  let commandPaletteReturnFocus = null;
+
+  function prefersReducedMotion() {
+    return !!(window.matchMedia
+      && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  }
+
+  function restoreRecentCommands() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(COMMAND_RECENT_KEY) || "[]");
+      state.commandPalette.recent = Array.isArray(raw)
+        ? raw.filter((item) => typeof item === "string" && item)
+          .slice(0, COMMAND_RECENT_LIMIT)
+        : [];
+    } catch (error) {
+      state.commandPalette.recent = [];
+    }
+  }
+
+  function rememberCommand(id) {
+    if (!id) return;
+    const recent = state.commandPalette.recent || [];
+    state.commandPalette.recent = [id, ...recent.filter((item) => item !== id)]
+      .slice(0, COMMAND_RECENT_LIMIT);
+    try {
+      localStorage.setItem(COMMAND_RECENT_KEY,
+        JSON.stringify(state.commandPalette.recent));
+    } catch (error) {}
+  }
+
+  function currentThemeKey() {
+    return document.documentElement.dataset.theme
+      || ($("#theme-select") && $("#theme-select").value)
+      || (state.meta && state.meta.theme) || "dark";
+  }
+
+  function commandIconHtml(item) {
+    const body = item.group === "features"
+      ? (CATEGORY_ICONS[item.category] || CATEGORY_ICONS.misc)
+      : (UI_ICONS[item.icon] || UI_ICONS.info);
+    return `<span class="command-icon" aria-hidden="true"><svg viewBox="0 0 24 24"
+      fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+      stroke-linejoin="round">${body}</svg></span>`;
+  }
+
+  function buildCommandGroups() {
+    const english = state.language === "en";
+    const actions = [];
+    const addAction = (id, label, iconName, run, options = {}) => {
+      actions.push({
+        id: `action:${id}`,
+        group: "actions",
+        label,
+        meta: options.meta || "",
+        icon: iconName,
+        shortcut: options.shortcut || "",
+        keywords: options.keywords || "",
+        current: !!options.current,
+        checked: false,
+        run,
+      });
+    };
+
+    addAction("pick-file", t("menu_open_file"), "upload", () => {
+      const input = $("#file-input");
+      if (input) input.click();
+    }, { keywords: "open file upload choose pcap 打开 文件 上传 选择" });
+
+    addAction("start", t("start"), "play", () => {
+      const button = $("#start-btn");
+      if (!button || button.disabled) {
+        toast(t("command_start_unavailable"), "warn");
+        return;
+      }
+      button.click();
+    }, {
+      shortcut: "Ctrl+Enter",
+      keywords: "start run analyze analysis 开始 分析 运行",
+    });
+
+    const paused = state.paused || state.jobStatus === "paused";
+    addAction("pause", paused ? t("command_resume") : t("pause"),
+      "pause", () => {
+        const button = $("#pause-btn");
+        if (!button || button.disabled) {
+          toast(t("command_no_active_job"), "warn");
+          return;
+        }
+        button.click();
+      }, { keywords: "pause resume continue 暂停 继续 恢复" });
+
+    addAction("cancel", t("cancel"), "stop", () => {
+      const button = $("#cancel-btn");
+      if (!button || button.disabled) {
+        toast(t("command_no_active_job"), "warn");
+        return;
+      }
+      button.click();
+    }, { keywords: "cancel stop abort 取消 停止" });
+
+    addAction("report-view", t("menu_view_report"), "file",
+      () => handleAction("report-view"),
+      { keywords: "view open html report 查看 报告" });
+
+    addAction("report-export", t("menu_export_report"), "download",
+      () => handleAction("report-export"),
+      { keywords: "export download analysis report markdown 导出 报告" });
+
+    addAction("export-objects", t("menu_export_objects"), "download",
+      () => handleAction("export_objects"),
+      { keywords: "export all files objects artifacts 导出 所有 文件" });
+
+    addAction("rules", t("menu_rules_settings"), "note",
+      () => handleAction("rules_settings"),
+      { keywords: "custom rules yara 自定义 规则" });
+
+    addAction("live", t("live"), "broadcast", () => {
+      const button = $("#live-btn");
+      if (button) button.click();
+      else openLiveDialog().catch((error) => toast(error.message, "error", 8000));
+    }, { keywords: "live capture tshark interface 实时 抓包" });
+
+    addAction("shortcuts", t("menu_help_shortcuts"), "keyboard",
+      () => openShortcutsHelp(),
+      { shortcut: "?", keywords: "shortcuts keyboard help 快捷键 帮助" });
+
+    addAction("about", t("menu_help_about"), "info",
+      () => handleAction("about"),
+      { keywords: "about fnet version 关于 版本" });
+
+    addAction("open-source", t("menu_help_oss"), "note",
+      () => handleAction("open-source"),
+      { keywords: "open source oss license 开源 说明 许可" });
+
+    addAction("update-check", t("menu_help_update"), "refresh",
+      () => handleAction("update_check"),
+      { keywords: "check update updates version 检查 更新" });
+
+    const activeTheme = currentThemeKey();
+    ((state.meta && state.meta.themes) || []).forEach((theme) => {
+      const name = themeLabel(theme);
+      addAction(`theme-${theme.key}`,
+        t("command_theme_item").replace("{name}", name), "theme", () => {
+          const select = $("#theme-select");
+          if (select) {
+            select.value = theme.key;
+            select.dispatchEvent(new Event("change"));
+          } else {
+            applyTheme(theme.key, true);
+          }
+        }, {
+          current: theme.key === activeTheme,
+          keywords: `${theme.key} ${theme.name || ""} ${
+            THEME_NAMES_EN[theme.key] || ""} theme 主题 外观 配色`,
+        });
+    });
+
+    [["zh", t("command_lang_zh")], ["en", t("command_lang_en")]]
+      .forEach(([code, name]) => {
+        addAction(`lang-${code}`,
+          t("command_lang_item").replace("{name}", name), "language", () => {
+            const select = $("#lang-select");
+            if (select) {
+              select.value = code;
+              select.dispatchEvent(new Event("change"));
+            } else {
+              applyLanguage(code, true);
+            }
+          }, {
+            current: state.language === code,
+            keywords: `${code} language lang ${
+              code === "zh" ? "chinese 中文 汉语" : "english 英文"} 语言`,
+          });
+      });
+
+    addAction("config-export", t("menu_export_config"), "download",
+      () => handleAction("export_config"),
+      { keywords: "export config configuration json 导出 配置" });
+
+    addAction("config-import", t("menu_import_config"), "upload",
+      () => handleAction("import_config"),
+      { keywords: "import config configuration json 导入 配置" });
+
+    const tabIcons = {
+      log: "file", findings: "search", artifacts: "folder", batch: "inbox",
+      viz: "chart", history: "history", text: "code", about: "info",
+    };
+    const nav = ["log", "findings", "artifacts", "batch", "viz", "history",
+      "text", "about"].map((name) => {
+      const tabName = t(`tab_${name}`);
+      const zhTab = I18N.zh[`tab_${name}`] || "";
+      const enTab = I18N.en[`tab_${name}`] || "";
+      return {
+        id: `nav:${name}`,
+        group: "nav",
+        label: t("command_nav_item").replace("{name}", tabName),
+        meta: "",
+        icon: tabIcons[name] || "info",
+        shortcut: "",
+        keywords: `${zhTab} ${enTab} tab panel ${name} 标签页 面板`,
+        current: false,
+        checked: false,
+        run: () => {
+          const tab = $(`.tab[data-tab="${name}"]`);
+          if (tab) activateTab(tab);
+          else switchTab(name);
+        },
+      };
+    });
+
+    const presets = (state.meta && state.meta.presets) || state.presets || [];
+    const presetItems = presets.map((preset) => {
+      const title = presetTitle(preset);
+      const description = presetDescription(preset);
+      return {
+        id: `preset:${preset.id}`,
+        group: "presets",
+        label: t("command_preset_item").replace("{title}", title),
+        meta: description,
+        icon: "star",
+        shortcut: "",
+        keywords: [preset.id, preset.title, preset.title_en || "",
+          preset.description || "", preset.description_en || "",
+          "preset scene 预设 场景"].join(" "),
+        current: false,
+        checked: false,
+        run: () => applyPreset(preset.id),
+      };
+    });
+
+    const categories = new Map(((state.meta && state.meta.categories) || [])
+      .map((category) => [category.key, category]));
+    const features = state.features || ((state.meta && state.meta.features) || []);
+    const featureItems = features.map((feature) => {
+      const category = categories.get(feature.category) || {};
+      const categoryLabel = english
+        ? (category.name_en || category.name || "")
+        : (category.name || category.name_en || "");
+      const title = english && feature.title_en ? feature.title_en : feature.title;
+      const description = english && feature.description_en
+        ? feature.description_en : (feature.description || feature.title || "");
+      const input = state.featureInputs.get(feature.checkbox);
+      return {
+        id: `feature:${feature.checkbox}`,
+        group: "features",
+        label: title,
+        meta: [categoryLabel, feature.checkbox].filter(Boolean).join(" · "),
+        title: description,
+        icon: "",
+        category: feature.category,
+        shortcut: "",
+        keywords: [feature.title, feature.title_en || "",
+          feature.description || "", feature.description_en || "",
+          feature.handler || "", feature.checkbox || "",
+          category.name || "", category.name_en || "", "feature 功能"].join(" "),
+        current: false,
+        checked: !!(input && input.checked),
+        run: () => toggleFeatureFromCommand(feature.checkbox),
+      };
+    });
+
+    const groups = [
+      { key: "actions", title: t("command_group_actions"), items: actions },
+      { key: "nav", title: t("command_group_nav"), items: nav },
+      { key: "presets", title: t("command_group_presets"), items: presetItems },
+      { key: "features", title: t("command_group_features"), items: featureItems },
+    ];
+    groups.forEach((group) => {
+      group.items.forEach((item) => {
+        item.searchText = [item.label, item.meta, item.keywords, item.shortcut]
+          .join(" ").toLowerCase();
+      });
+    });
+    return groups;
+  }
+
+  function commandMatchScore(item, query) {
+    const label = item.label.toLowerCase();
+    if (label === query) return 0;
+    if (label.startsWith(query)) return 1;
+    if (label.split(/\s+/).some((word) => word.startsWith(query))) return 2;
+    if (label.includes(query)) return 3;
+    const text = item.searchText || label;
+    const tokens = query.split(/\s+/).filter(Boolean);
+    if (!tokens.every((token) => text.includes(token))) return -1;
+    if (text.startsWith(query)) return 4;
+    if (text.split(/\s+/).some((word) => word.startsWith(query))) return 5;
+    return 6;
+  }
+
+  function setCommandOverflow(count) {
+    const node = $("#command-overflow");
+    if (!node) return;
+    if (count > 0) {
+      node.textContent = t("command_overflow").replace("{count}", String(count));
+      node.classList.remove("hidden");
+    } else {
+      node.textContent = "";
+      node.classList.add("hidden");
+    }
+  }
+
+  function renderCommandPalette() {
+    const modal = $("#command-palette");
+    const list = $("#command-list");
+    const input = $("#command-input");
+    if (!modal || !list || modal.classList.contains("hidden")) return;
+    const query = (state.commandPalette.query || "").trim().toLowerCase();
+    const catalogGroups = buildCommandGroups();
+    const byId = new Map();
+    catalogGroups.forEach((group) => {
+      group.items.forEach((item) => byId.set(item.id, item));
+    });
+    const groups = [];
+    if (!query) {
+      const recent = [];
+      const recentIds = new Set();
+      (state.commandPalette.recent || []).forEach((id) => {
+        const item = byId.get(id);
+        if (item && !recentIds.has(id)) {
+          recentIds.add(id);
+          recent.push(item);
+        }
+      });
+      if (recent.length) {
+        groups.push({
+          key: "recent",
+          title: t("command_group_recent"),
+          items: recent,
+        });
+      }
+      catalogGroups.forEach((group) => {
+        const items = group.items.filter((item) => !recentIds.has(item.id));
+        if (items.length) groups.push({ ...group, items });
+      });
+    } else {
+      catalogGroups.forEach((group) => {
+        const scored = [];
+        group.items.forEach((item, index) => {
+          const score = commandMatchScore(item, query);
+          if (score >= 0) scored.push({ item, score, index });
+        });
+        scored.sort((a, b) => a.score - b.score || a.index - b.index);
+        if (scored.length) {
+          groups.push({
+            ...group,
+            items: scored.map((entry) => entry.item),
+          });
+        }
+      });
+    }
+    const total = groups.reduce((sum, group) => sum + group.items.length, 0);
+    const shownGroups = [];
+    const shown = [];
+    groups.forEach((group) => {
+      if (shown.length >= COMMAND_MAX_RESULTS) return;
+      const items = group.items.slice(0, COMMAND_MAX_RESULTS - shown.length);
+      if (!items.length) return;
+      shownGroups.push({ ...group, items });
+      items.forEach((item) => shown.push(item));
+    });
+    state.commandPalette.shown = shown;
+    const empty = $("#command-empty");
+    if (!shown.length) {
+      state.commandPalette.activeIndex = -1;
+      list.innerHTML = "";
+      list.classList.add("hidden");
+      if (empty) empty.classList.remove("hidden");
+      if (input) {
+        input.removeAttribute("aria-activedescendant");
+        input.setAttribute("aria-expanded", "false");
+      }
+      setCommandOverflow(0);
+      setText("#command-status",
+        t("command_result_count").replace("{count}", "0"));
+      return;
+    }
+    if (empty) empty.classList.add("hidden");
+    list.classList.remove("hidden");
+    if (state.commandPalette.activeIndex < 0
+        || state.commandPalette.activeIndex >= shown.length) {
+      state.commandPalette.activeIndex = 0;
+    }
+    let index = 0;
+    list.innerHTML = shownGroups.map((group) => {
+      const groupId = `command-group-${group.key}`;
+      const options = group.items.map((item) => {
+        const currentIndex = index++;
+        const active = currentIndex === state.commandPalette.activeIndex;
+        const optionId = `command-option-${currentIndex}`;
+        const trailing = [];
+        if (item.current) {
+          trailing.push(`<span class="command-check" title="${
+            esc(t("command_current"))}">${icon("check")}<span class="sr-only">${
+            esc(t("command_current"))}</span></span>`);
+        } else if (item.checked) {
+          trailing.push(`<span class="command-check">${icon("check")}<span class="sr-only">${
+            esc(t("command_feature_checked"))}</span></span>`);
+        }
+        if (item.shortcut) {
+          trailing.push(`<kbd class="command-shortcut">${esc(item.shortcut)}</kbd>`);
+        }
+        const meta = item.meta
+          ? `<span class="command-meta">${esc(item.meta)}</span>` : "";
+        const titleAttr = item.title ? ` title="${esc(item.title)}"` : "";
+        const currentAttr = item.current ? ' aria-current="true"' : "";
+        return `<div class="command-option${active ? " active" : ""}" id="${optionId}"
+          role="option" aria-selected="${active}"${currentAttr} data-command-index="${currentIndex}"${titleAttr}>
+          ${commandIconHtml(item)}
+          <span class="command-text">
+            <span class="command-label">${esc(item.label)}</span>
+            ${meta}
+          </span>
+          <span class="command-trailing">${trailing.join("")}</span>
+        </div>`;
+      }).join("");
+      return `<div class="command-group" role="group" aria-labelledby="${groupId}">
+        <div class="command-group-title" id="${groupId}">${esc(group.title)}</div>
+        ${options}
+      </div>`;
+    }).join("");
+    if (input) {
+      input.setAttribute("aria-expanded", "true");
+      input.setAttribute("aria-activedescendant",
+        `command-option-${state.commandPalette.activeIndex}`);
+    }
+    const overflow = total - shown.length;
+    setCommandOverflow(overflow);
+    const countText = t("command_result_count").replace("{count}", String(total));
+    const overflowText = overflow > 0
+      ? t("command_overflow").replace("{count}", String(overflow)) : "";
+    setText("#command-status",
+      overflowText ? `${countText} · ${overflowText}` : countText);
+    const activeNode = $(`#command-option-${state.commandPalette.activeIndex}`);
+    if (activeNode) activeNode.scrollIntoView({ block: "nearest" });
+  }
+
+  function setCommandActive(index, scroll = true) {
+    const shown = state.commandPalette.shown || [];
+    if (!shown.length) return;
+    const next = ((index % shown.length) + shown.length) % shown.length;
+    state.commandPalette.activeIndex = next;
+    $$("#command-list .command-option").forEach((node) => {
+      const active = Number(node.dataset.commandIndex) === next;
+      node.classList.toggle("active", active);
+      node.setAttribute("aria-selected", String(active));
+    });
+    const input = $("#command-input");
+    if (input) input.setAttribute("aria-activedescendant", `command-option-${next}`);
+    if (scroll) {
+      const node = $(`#command-option-${next}`);
+      if (node) node.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  function moveCommandSelection(delta) {
+    const shown = state.commandPalette.shown || [];
+    if (!shown.length) return;
+    setCommandActive(state.commandPalette.activeIndex + delta, true);
+  }
+
+  function toggleFeatureFromCommand(checkbox) {
+    const input = state.featureInputs.get(checkbox)
+      || $$("#features input[type=checkbox]").find((box) => box.value === checkbox);
+    if (!input) return;
+    input.checked = !input.checked;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    const group = input.closest(".feature-group");
+    if (group) group.open = true;
+    const app = $("#app");
+    if (app && app.classList.contains("sidebar-collapsed")) {
+      app.classList.remove("sidebar-collapsed");
+      syncSidebarAccessibility();
+    }
+    if (isMobileLayout()) {
+      const sidebar = $("#sidebar");
+      if (sidebar && !sidebar.classList.contains("open")) setSidebarDrawer(true);
+    }
+    rememberFeatures([checkbox]);
+    const item = input.closest(".feature-item");
+    if (!item) return;
+    requestAnimationFrame(() => {
+      item.scrollIntoView({
+        block: "center",
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+      });
+      item.classList.add("command-target");
+      clearTimeout(item._commandTargetTimer);
+      item._commandTargetTimer = setTimeout(
+        () => item.classList.remove("command-target"), 1400);
+    });
+  }
+
+  function executeCommandIndex(index) {
+    const item = (state.commandPalette.shown || [])[index];
+    if (!item) return;
+    rememberCommand(item.id);
+    closeCommandPalette();
+    try {
+      const result = item.run();
+      if (result && typeof result.catch === "function") {
+        result.catch((error) => toast(error.message || String(error), "error", 8000));
+      }
+    } catch (error) {
+      toast(error.message || String(error), "error", 8000);
+    }
+  }
+
+  function openCommandPalette() {
+    const modal = $("#command-palette");
+    if (!modal) return;
+    closeMenus();
+    if (modal.classList.contains("hidden")) {
+      commandPaletteReturnFocus = document.activeElement;
+    }
+    state.commandPalette.query = "";
+    state.commandPalette.activeIndex = 0;
+    const input = $("#command-input");
+    if (input) input.value = "";
+    modal.classList.remove("hidden");
+    syncBackgroundInert();
+    renderCommandPalette();
+    if (input) {
+      input.focus();
+      input.select?.();
+    }
+  }
+
+  function closeCommandPalette({ restoreFocus = true } = {}) {
+    const modal = $("#command-palette");
+    if (!modal || modal.classList.contains("hidden")) return;
+    modal.classList.add("hidden");
+    state.commandPalette.query = "";
+    state.commandPalette.shown = [];
+    state.commandPalette.activeIndex = -1;
+    const input = $("#command-input");
+    if (input) input.removeAttribute("aria-activedescendant");
+    syncBackgroundInert();
+    const restore = commandPaletteReturnFocus;
+    commandPaletteReturnFocus = null;
+    if (!restoreFocus || !restore) return;
+    if (restore.focus && document.contains(restore) && !restore.disabled
+        && restore.getClientRects().length > 0) {
+      restore.focus({ preventScroll: true });
+      return;
+    }
+    const menuButton = restore.closest
+      ? restore.closest(".menu")?.querySelector(".menu-btn") : null;
+    if (menuButton) menuButton.focus({ preventScroll: true });
+  }
+
+  function bindCommandPalette() {
+    const button = $("#command-palette-btn");
+    if (button) button.addEventListener("click", () => openCommandPalette());
+    const close = $("#command-close");
+    if (close) close.addEventListener("click", () => closeCommandPalette());
+    const modal = $("#command-palette");
+    if (modal) {
+      modal.addEventListener("click", (event) => {
+        if (event.target === modal) closeCommandPalette();
+      });
+    }
+    const input = $("#command-input");
+    if (input) {
+      input.addEventListener("input", () => {
+        state.commandPalette.query = input.value;
+        state.commandPalette.activeIndex = 0;
+        renderCommandPalette();
+      });
+      input.addEventListener("keydown", (event) => {
+        if (event.isComposing || event.keyCode === 229) return;
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          moveCommandSelection(1);
+        } else if (event.key === "ArrowUp") {
+          event.preventDefault();
+          moveCommandSelection(-1);
+        } else if (event.key === "Enter") {
+          event.preventDefault();
+          executeCommandIndex(state.commandPalette.activeIndex);
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          closeCommandPalette();
+        }
+      });
+    }
+    const list = $("#command-list");
+    if (list) {
+      list.addEventListener("mousemove", (event) => {
+        const option = event.target && event.target.closest
+          ? event.target.closest(".command-option") : null;
+        if (!option) return;
+        const index = Number(option.dataset.commandIndex);
+        if (Number.isFinite(index) && index !== state.commandPalette.activeIndex) {
+          setCommandActive(index, false);
+        }
+      });
+      list.addEventListener("click", (event) => {
+        const option = event.target && event.target.closest
+          ? event.target.closest(".command-option") : null;
+        if (!option) return;
+        const index = Number(option.dataset.commandIndex);
+        if (Number.isFinite(index)) executeCommandIndex(index);
+      });
+    }
   }
 
   /* ----------------------------------------------------------- maintenance */
