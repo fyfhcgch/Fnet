@@ -170,6 +170,15 @@ pub fn assert_security_headers(headers: &HeaderMap) {
         header(headers, "permissions-policy"),
         "camera=(), microphone=(), geolocation=()"
     );
+    assert_eq!(
+        header(headers, "cross-origin-resource-policy"),
+        "same-origin"
+    );
+    assert_eq!(header(headers, "cross-origin-opener-policy"), "same-origin");
+    assert_eq!(
+        header(headers, "x-permitted-cross-domain-policies"),
+        "none"
+    );
 }
 
 pub fn assert_no_store(headers: &HeaderMap) {

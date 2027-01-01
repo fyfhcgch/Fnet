@@ -2758,13 +2758,13 @@ fn zlib_text(raw: &[u8]) -> Option<String> {
     read_decompressed(flate2::read::ZlibDecoder::new(raw))
 }
 
-pub const DECODE_MAX_CHARS: usize = 2_000_000;
+pub const DECODE_MAX_BYTES: usize = 2 * 1024 * 1024;
 pub const DECODE_MODES: &[&str] = &[
     "auto", "base64", "base32", "hex", "url", "rot13", "gbk", "gzip", "zlib",
 ];
 
 pub fn decode_text_exceeds_limit(text: &str) -> bool {
-    text.chars().count() > DECODE_MAX_CHARS
+    text.len() > DECODE_MAX_BYTES
 }
 
 struct DecodeCandidates<'a> {
@@ -2984,7 +2984,7 @@ pub fn decode_text_with_mode(text: &str, mode: Option<&str>) -> Result<Value, St
         ));
     }
     if decode_text_exceeds_limit(text) {
-        return Err("文本过长".to_string());
+        return Err("文本过长（上限 2 MiB）".to_string());
     }
     if normalized == "auto" {
         return Ok(decode_auto(text));
@@ -3845,9 +3845,9 @@ esac
         }
         let error = decode_text_with_mode("Zm9v", Some("rot47")).unwrap_err();
         assert!(error.contains("不支持的 mode: rot47"), "{error}");
-        let huge = "a".repeat(DECODE_MAX_CHARS + 1);
+        let huge = "a".repeat(DECODE_MAX_BYTES + 1);
         assert!(decode_text_exceeds_limit(&huge));
-        assert!(!decode_text_exceeds_limit(&"a".repeat(DECODE_MAX_CHARS)));
-        assert_eq!(decode_text_with_mode(&huge, None).unwrap_err(), "文本过长");
+        assert!(!decode_text_exceeds_limit(&"a".repeat(DECODE_MAX_BYTES)));
+        assert_eq!(decode_text_with_mode(&huge, None).unwrap_err(), "文本过长（上限 2 MiB）");
     }
 }
