@@ -1,5 +1,6 @@
 # Runtime / user data
 *.log
+!rust/assets/samples/auth_sample.log
 *.pid
 .fnet-home/
 

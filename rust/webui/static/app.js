@@ -92,6 +92,16 @@
       features_title: "自动分析功能",
       drop_title: "拖拽流量包或日志到此处",
       drop_hint: "支持一次拖入多个文件并进入批量队列（pcap / pcapng / cap / dmp / etl，或 log / txt / jsonl / csv）",
+      samples_title: "没有样本？试试内置示例",
+      samples_hint: "一键加载并运行",
+      sample_run_pcap: "运行示例抓包",
+      sample_run_log: "运行示例日志",
+      sample_running: "正在运行示例：{title}",
+      sample_job_label: "示例：{title}",
+      sample_unavailable: "示例文件不可用",
+      sample_busy: "当前有任务正在运行，请等待完成或取消后再试",
+      sample_uploading: "正在上传，请稍候…",
+      sample_no_features: "示例未配置分析功能",
       use_path: "使用", start: "开始分析", pause: "暂停", cancel: "取消",
       live: "实时抓包", compare: "对比两个任务",
       compare_base: "基准任务", compare_target: "对比任务",
@@ -734,6 +744,16 @@
       features_title: "Analysis features",
       drop_title: "Drop a capture or log here",
       drop_hint: "Multiple files are queued for a batch run (pcap / pcapng / cap / dmp / etl, or log / txt / jsonl / csv)",
+      samples_title: "No sample file? Try a built-in sample",
+      samples_hint: "Load and run in one click",
+      sample_run_pcap: "Run sample capture",
+      sample_run_log: "Run sample log",
+      sample_running: "Running sample: {title}",
+      sample_job_label: "Sample: {title}",
+      sample_unavailable: "Sample file is unavailable",
+      sample_busy: "A job is running; wait for it to finish or cancel it first",
+      sample_uploading: "Upload in progress, please wait…",
+      sample_no_features: "Sample has no analysis features configured",
       use_path: "Use", start: "Start", pause: "Pause", cancel: "Cancel",
       live: "Live capture", compare: "Compare jobs",
       compare_base: "Baseline", compare_target: "Target",
@@ -1420,6 +1440,7 @@
       refreshKindLabels();
       renderThemeOptions();
       renderFeatures();
+      renderSamples();
       refreshLanguageDependentUI();
     }
     refreshCompareLanguage();
@@ -1685,6 +1706,7 @@
     // Feature list grouped by category.
     state.features = meta.features || [];
     renderFeatures();
+    renderSamples();
 
     // Config derived defaults.
     const cfg = (meta.config && meta.config.config) || {};
@@ -2617,6 +2639,96 @@
     setText("#feature-total", query
       ? `${visible} / ${state.featureCount} ${english ? "matched" : "匹配"}`
       : `${state.featureCount} ${english ? "features" : "个功能"}`);
+  }
+
+  /* ------------------------------------------------------ built-in samples */
+  function renderSamples() {
+    const section = $("#feature-samples");
+    const container = $("#samples-list");
+    if (!section || !container) return;
+    const samples = ((state.meta && state.meta.samples) || [])
+      .filter((sample) => sample && sample.available);
+    const english = (state.language || "zh") === "en";
+    container.innerHTML = "";
+    section.classList.toggle("hidden", samples.length === 0);
+    samples.forEach((sample) => {
+      const isLog = sample.kind === "log" || sample.id === "log";
+      const title = english
+        ? (sample.title_en || sample.title || sample.id)
+        : (sample.title || sample.title_en || sample.id);
+      const description = english
+        ? (sample.description_en || sample.description || "")
+        : (sample.description || sample.description_en || "");
+      const action = isLog ? t("sample_run_log") : t("sample_run_pcap");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "sample-btn";
+      button.dataset.sampleId = sample.id;
+      button.dataset.sampleKind = sample.kind || "";
+      button.title = description || title;
+      button.innerHTML = `<span class="sample-icon" aria-hidden="true">${
+        icon(isLog ? "note" : "file")
+      }</span><span class="sample-body">`
+        + `<span class="sample-title">${esc(title)}</span>`
+        + `<span class="sample-desc">${esc(description)}</span>`
+        + `<span class="sample-action">${esc(action)}`
+        + `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" `
+        + `stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">`
+        + `<path d="m9 6 6 6-6 6"/></svg></span></span>`;
+      container.appendChild(button);
+    });
+  }
+
+  function applySampleFeatures(features) {
+    const wanted = new Set(Array.isArray(features) ? features : []);
+    const boxes = $$("#features input[type=checkbox]");
+    boxes.forEach((box) => {
+      const next = wanted.has(box.value);
+      if (box.checked !== next) {
+        box.checked = next;
+        box.dispatchEvent(new Event("change"));
+      }
+      const item = box.closest(".feature-item");
+      if (item) item.classList.toggle("checked", next);
+      if (next) {
+        const group = box.closest(".feature-group");
+        if (group) group.open = true;
+      }
+    });
+    refreshSelected();
+    renderRecentFeatures();
+    return boxes.filter((box) => box.checked).map((box) => box.value);
+  }
+
+  async function runSample(sampleId) {
+    const samples = (state.meta && state.meta.samples) || [];
+    const sample = samples.find((item) => item && item.id === sampleId);
+    if (!sample || !sample.available || !sample.path) {
+      toast(t("sample_unavailable"), "warn", 4000);
+      return;
+    }
+    if (state.uploading) {
+      toast(t("sample_uploading"), "info", 2200);
+      return;
+    }
+    if (state.jobId && !TERMINAL.has(state.jobStatus)) {
+      toast(t("sample_busy"), "warn", 4500);
+      return;
+    }
+    const english = (state.language || "zh") === "en";
+    const title = english
+      ? (sample.title_en || sample.title || sample.id)
+      : (sample.title || sample.title_en || sample.id);
+    setPcap(sample.path);
+    const features = applySampleFeatures(sample.features);
+    if (!features.length) {
+      toast(t("sample_no_features"), "warn", 4000);
+      return;
+    }
+    toast(t("sample_running").replace("{title}", title), "info", 3200);
+    await startJob(features, collectParams(),
+      t("sample_job_label").replace("{title}", title));
+    if (isMobileLayout()) closeSidebarDrawer();
   }
 
   function restoreRecentFeatures() {
@@ -8349,6 +8461,15 @@
       setPcap(path);
       toast(msg("已使用本地路径", "Using local path"), "good", 1600);
     });
+    const samplesRoot = $("#feature-samples");
+    if (samplesRoot) {
+      samplesRoot.addEventListener("click", (event) => {
+        const button = event.target.closest("button[data-sample-id]");
+        if (!button) return;
+        runSample(button.dataset.sampleId)
+          .catch((error) => toast(error.message || String(error), "error", 8000));
+      });
+    }
     $("#pcap-path").addEventListener("keydown", (event) => {
       if (event.key === "Enter") $("#use-path").click();
     });

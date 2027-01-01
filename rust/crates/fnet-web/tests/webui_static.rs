@@ -5441,3 +5441,101 @@ fn modern_redesign_responsive_motion_and_focus_contract() {
     assert!(STYLE_CSS.contains("min-width: 0;"));
     assert!(STYLE_CSS.contains(".findings-pager:empty { display: none; }"));
 }
+
+#[test]
+fn builtin_samples_dom_flow_i18n_and_responsive_contract() {
+    for id in ["feature-samples", "samples-title", "samples-list"] {
+        assert!(
+            INDEX_HTML.contains(&format!("id=\"{id}\"")),
+            "index.html is missing #{id}"
+        );
+    }
+    assert!(INDEX_HTML.contains("data-i18n=\"samples_title\""));
+    assert!(INDEX_HTML.contains("data-i18n=\"samples_hint\""));
+    assert!(INDEX_HTML.contains("aria-labelledby=\"samples-title\""));
+
+    for marker in [
+        "renderSamples",
+        "applySampleFeatures",
+        "runSample",
+        "button.dataset.sampleId = sample.id;",
+        "button[data-sample-id]",
+        "state.meta && state.meta.samples",
+        "sample.available",
+        "sample.features",
+        "setPcap(sample.path);",
+        "applySampleFeatures(sample.features);",
+        "group.open = true;",
+        "refreshSelected();",
+        "startJob(features, collectParams(),",
+        "TERMINAL.has(state.jobStatus)",
+        "sample_run_pcap",
+        "sample_run_log",
+        "sample_unavailable",
+        "sample_busy",
+        "sample_no_features",
+        "sample_uploading",
+        "sample_running",
+        "sample_job_label",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "app.js is missing built-in samples contract marker {marker}"
+        );
+    }
+
+    let zh = dictionary_keys(i18n_section(APP_JS, "zh"));
+    let en = dictionary_keys(i18n_section(APP_JS, "en"));
+    for key in [
+        "samples_title",
+        "samples_hint",
+        "sample_run_pcap",
+        "sample_run_log",
+        "sample_running",
+        "sample_job_label",
+        "sample_unavailable",
+        "sample_busy",
+        "sample_uploading",
+        "sample_no_features",
+    ] {
+        assert!(zh.contains(key), "missing zh sample key {key}");
+        assert!(en.contains(key), "missing en sample key {key}");
+    }
+
+    for marker in [
+        ".samples {",
+        ".samples-list {",
+        ".sample-btn {",
+        ".sample-icon {",
+        ".sample-body {",
+        ".sample-action {",
+        "overflow-wrap: anywhere;",
+    ] {
+        assert!(
+            STYLE_CSS.contains(marker),
+            "style.css is missing built-in samples marker {marker}"
+        );
+    }
+    let sample_css = slice_between(STYLE_CSS, ".sample-btn {", ".sample-btn:hover {");
+    for marker in [
+        "display: grid;",
+        "grid-template-columns: 28px minmax(0, 1fr);",
+        "width: 100%;",
+        "min-width: 0;",
+    ] {
+        assert!(
+            sample_css.contains(marker),
+            "sample button should stay within the 390px viewport: missing {marker}"
+        );
+    }
+    let mobile = slice_between(
+        STYLE_CSS,
+        "@media (max-width: 560px)",
+        "@media (prefers-reduced-motion: reduce)",
+    );
+    assert!(mobile.contains(".sample-btn { padding: 8px; gap: 7px; }"));
+    let reduced = &STYLE_CSS[STYLE_CSS
+        .rfind("@media (prefers-reduced-motion: reduce)")
+        .expect("missing reduced motion breakpoint")..];
+    assert!(reduced.contains(".sample-btn:hover { transform: none !important; }"));
+}
