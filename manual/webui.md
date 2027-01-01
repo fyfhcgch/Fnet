@@ -201,21 +201,27 @@ TCP 流与密码。
 浏览器本地完成，不调用后端：
 
 - 支持 Base64、URL、Hex 的编码/解码，ROT13 转换，JSON 格式化/压缩，
-  SHA-1 / SHA-256 哈希，以及 JWT 解码
+  SHA-1 / SHA-256 哈希，JWT 解码与可选签名校验
 - JWT 解码要求标准三段 `header.payload.signature`（忽略空白，允许空签名如
   `alg=none` 并保留末尾点号，拒绝两段/五段 JWE）；base64url 支持有无 `=`
   填充并严格校验字符、填充与长度；Header/Payload 必须为 UTF-8 JSON 对象，
   输出 Header / Payload / 签名摘要（原始值、字节数、十六进制）；`exp`/`iat`/`nbf`
   同时显示浏览器本地时间（带 UTC 偏移与时区名）与 UTC 时间，并给出过期/生效/
-  签发状态；仅解码不校验签名。JWT 结果可复制、下载、清空与文件载入，
-  “交换输入/输出”在 JWT 下禁用并说明原因
+  签发状态。JWT 结果可复制、下载、清空与文件载入，“交换输入/输出”在 JWT 下
+  禁用并说明原因
+- JWT 签名校验为可选面板：按 Header.alg 支持 HS256/HS384/HS512（HMAC 密钥，
+  按 UTF-8 字节）与 RS256/RS384/RS512（SPKI `BEGIN PUBLIC KEY` 或 PKCS#1
+  `BEGIN RSA PUBLIC KEY` PEM 公钥），使用 Web Crypto 校验并显示通过 / 不匹配 /
+  `alg=none` 未签名（不视为通过）/ 缺少密钥 / 算法不支持 / 公钥解析失败 /
+  Web Crypto 不可用等状态；解码时若已填写对应密钥/公钥自动校验，也可点击
+  “校验签名”；密钥/公钥仅保存在页面内存，不写入本地存储，不进入输出/复制/下载内容
 - 选择工具与操作模式后点击按钮或按 `Ctrl/Cmd+Enter` 执行；“交换输入/输出”
   把结果回填为输入，“清空”重置，“复制结果”复制输出，“载入文件”读取不超过
   2 MiB 的 UTF-8 文本文件（严格解码、非 UTF-8/超限给出中文错误），“下载结果”
   导出为 `.txt` 文件（无结果或计算中禁用）
 - 按 UTF-8 处理 Unicode；Base64 解码忽略空白并容忍缺失的 `=` 填充；Hex 解码
   忽略空白、逗号、冒号与 `0x` 前缀；非法输入会给出中文原因，JSON/JWT 错误还带
-  行列位置或段/字符位置；SHA 哈希使用 Web Crypto（需在 localhost/HTTPS 下使用）
+  行列位置或段/字符位置；SHA 哈希与 JWT 签名校验使用 Web Crypto（需在 localhost/HTTPS 下使用）
 
 ## 设置与实时抓包
 
