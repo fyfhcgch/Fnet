@@ -383,6 +383,7 @@ pub struct LogFile {
     fields_cache: OnceLock<Vec<String>>,
     failed_cache: OnceLock<Vec<bool>>,
     dimensions_cache: OnceLock<Vec<String>>,
+    buckets_cache: OnceLock<(usize, Vec<(f64, usize)>)>,
 }
 
 impl LogFile {
@@ -427,6 +428,19 @@ impl LogFile {
         compute: impl FnOnce(&Self) -> Vec<String>,
     ) -> &[String] {
         self.dimensions_cache.get_or_init(|| compute(self))
+    }
+
+    pub fn cached_buckets(&self, max_buckets: usize) -> Option<&[(f64, usize)]> {
+        let (cached_max, values) = self.buckets_cache.get()?;
+        if *cached_max == max_buckets {
+            Some(values.as_slice())
+        } else {
+            None
+        }
+    }
+
+    pub fn cache_buckets(&self, max_buckets: usize, values: Vec<(f64, usize)>) {
+        let _ = self.buckets_cache.set((max_buckets, values));
     }
 
     pub fn timespan(&self) -> (String, String, f64) {
@@ -2267,7 +2281,7 @@ fn parse_thread_count() -> usize {
     std::thread::available_parallelism()
         .map(|count| count.get())
         .unwrap_or(1)
-        .clamp(1, 8)
+        .clamp(1, 16)
 }
 
 fn parse_plain_line(fmt: &str, mut raw: String, lineno: usize) -> Option<LogRecord> {
@@ -2478,6 +2492,37 @@ fn file_meta_key(meta: &fs::Metadata) -> (i128, u64, i128) {
     (mtime_ns, meta.len(), ctime_ns)
 }
 
+fn push_log_line(
+    slice: &[u8],
+    index: &mut usize,
+    limit: usize,
+    head: &mut Vec<String>,
+    lines: &mut Vec<String>,
+    truncated: &mut bool,
+) -> bool {
+    let lossy;
+    let line: &str = match std::str::from_utf8(slice) {
+        Ok(text) => text.trim_end_matches('\r'),
+        Err(_) => {
+            lossy = String::from_utf8_lossy(slice);
+            lossy.trim_end_matches('\r')
+        }
+    };
+    if head.len() < 200 && !line.trim().is_empty() {
+        head.push(line.to_string());
+    }
+    if *index < limit {
+        lines.push(line.to_string());
+    } else {
+        *truncated = true;
+        if head.len() >= 200 {
+            return true;
+        }
+    }
+    *index += 1;
+    false
+}
+
 /// Parse a log file from disk, sharing the parsed result through a
 /// process-level LRU cache (keyed by path + mtime + size + ctime + limit).
 ///
@@ -2526,39 +2571,68 @@ pub fn parse_path_shared<P: AsRef<Path>>(path: P, limit: usize) -> Arc<LogFile> 
     let mut lines: Vec<String> = Vec::new();
     let mut head: Vec<String> = Vec::new();
     let mut truncated = false;
-    let mut buffer: Vec<u8> = Vec::new();
+    let mut carry: Vec<u8> = Vec::new();
     let mut index = 0usize;
-    loop {
-        buffer.clear();
-        let read = match reader.read_until(b'\n', &mut buffer) {
-            Ok(0) => break,
-            Ok(read) => read,
-            Err(_) => break,
-        };
-        let mut slice = &buffer[..read];
-        if slice.last() == Some(&b'\n') {
-            slice = &slice[..slice.len() - 1];
-        }
-        let lossy;
-        let line: &str = match std::str::from_utf8(slice) {
-            Ok(text) => text.trim_end_matches('\r'),
+    let mut stop = false;
+    let mut read_failed = false;
+    'read: loop {
+        let available = match reader.fill_buf() {
+            Ok(buffer) if !buffer.is_empty() => buffer,
+            Ok(_) => break,
             Err(_) => {
-                lossy = String::from_utf8_lossy(slice);
-                lossy.trim_end_matches('\r')
+                read_failed = true;
+                break;
             }
         };
-        if head.len() < 200 && !line.trim().is_empty() {
-            head.push(line.to_string());
-        }
-        if index < limit {
-            lines.push(line.to_string());
-        } else {
-            truncated = true;
-            if head.len() >= 200 {
+        let mut pos = 0usize;
+        while let Some(rel) = memchr::memchr(b'\n', &available[pos..]) {
+            let end = pos + rel;
+            let should_stop = if carry.is_empty() {
+                push_log_line(
+                    &available[pos..end],
+                    &mut index,
+                    limit,
+                    &mut head,
+                    &mut lines,
+                    &mut truncated,
+                )
+            } else {
+                carry.extend_from_slice(&available[pos..end]);
+                let should_stop = push_log_line(
+                    &carry,
+                    &mut index,
+                    limit,
+                    &mut head,
+                    &mut lines,
+                    &mut truncated,
+                );
+                carry.clear();
+                should_stop
+            };
+            pos = end + 1;
+            if should_stop {
+                stop = true;
                 break;
             }
         }
-        index += 1;
+        if !stop && pos < available.len() {
+            carry.extend_from_slice(&available[pos..]);
+        }
+        let consumed = available.len();
+        reader.consume(consumed);
+        if stop {
+            break 'read;
+        }
+    }
+    if !stop && !read_failed && !carry.is_empty() {
+        push_log_line(
+            &carry,
+            &mut index,
+            limit,
+            &mut head,
+            &mut lines,
+            &mut truncated,
+        );
     }
     let fmt = detect_format(&head, &expanded);
     let log = Arc::new(parse_lines(
@@ -3438,5 +3512,119 @@ mod tests {
             let trimmed = sample.trim().trim_matches(|ch| ch == '[' || ch == ']');
             assert_eq!(parse_time(&sample), parse_time_slow(trimmed), "sample={sample}");
         }
+    }
+
+    #[test]
+    fn parse_path_streaming_handles_line_endings_bom_and_empty_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty = dir.path().join("empty.log");
+        fs::write(&empty, b"").unwrap();
+        let parsed = parse_path(&empty, MAX_RECORDS);
+        assert_eq!(parsed.format, "plain");
+        assert_eq!(parsed.records.len(), 0);
+        assert_eq!(parsed.total_lines, 0);
+        assert_eq!(parsed.skipped, 0);
+        assert!(!parsed.truncated);
+
+        let only_newline = dir.path().join("newline.log");
+        fs::write(&only_newline, b"\n").unwrap();
+        let parsed = parse_path(&only_newline, MAX_RECORDS);
+        assert_eq!(parsed.records.len(), 0);
+        assert_eq!(parsed.total_lines, 1);
+        assert_eq!(parsed.skipped, 1);
+
+        let mixed = dir.path().join("mixed.log");
+        let content = "2026-01-02T03:04:05Z first\r\n\
+                       \n\
+                       2026-01-02T03:04:06Z user=alice from 10.0.0.1\n\
+                       \u{feff}2026-01-02T03:04:07Z bom line\n\
+                       no trailing newline";
+        fs::write(&mixed, content.as_bytes()).unwrap();
+        let parsed = parse_path(&mixed, MAX_RECORDS);
+        assert_eq!(parsed.total_lines, 5);
+        assert_eq!(parsed.skipped, 1);
+        assert_eq!(parsed.records.len(), 4);
+        assert_eq!(parsed.records[0].raw, "2026-01-02T03:04:05Z first");
+        assert_eq!(
+            parsed.records[1].raw,
+            "2026-01-02T03:04:06Z user=alice from 10.0.0.1"
+        );
+        assert_eq!(parsed.records[1].fields.get("user"), Some("alice"));
+        assert_eq!(parsed.records[2].raw, "2026-01-02T03:04:07Z bom line");
+        assert_eq!(parsed.records[3].raw, "no trailing newline");
+    }
+
+    #[test]
+    fn parse_path_streaming_handles_invalid_utf8_and_buffer_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chunk.log");
+        let long = "x".repeat(300_000);
+        let mut bytes: Vec<u8> = Vec::new();
+        bytes.extend_from_slice(b"2026-01-02T03:04:05Z start\n");
+        bytes.extend_from_slice(b"\xff\xfe bad bytes\r\n");
+        bytes.extend_from_slice(long.as_bytes());
+        bytes.extend_from_slice(b"\n2026-01-02T03:04:06Z tail\n");
+        fs::write(&path, &bytes).unwrap();
+        let parsed = parse_path(&path, MAX_RECORDS);
+        assert_eq!(parsed.total_lines, 4);
+        assert_eq!(parsed.skipped, 0);
+        assert_eq!(parsed.records.len(), 4);
+        assert_eq!(parsed.records[0].raw, "2026-01-02T03:04:05Z start");
+        assert!(parsed.records[1].raw.contains('\u{fffd}'));
+        assert_eq!(parsed.records[2].raw.chars().count(), MAX_LINE);
+        assert_eq!(parsed.records[3].raw, "2026-01-02T03:04:06Z tail");
+    }
+
+    #[test]
+    fn parse_path_streaming_respects_limit_and_truncation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("limit.log");
+        let mut content = String::new();
+        for index in 0..300usize {
+            content.push_str(&format!(
+                "2026-01-02T03:04:{:02}Z line {}\n",
+                index % 60,
+                index
+            ));
+        }
+        fs::write(&path, &content).unwrap();
+        let parsed = parse_path(&path, 10);
+        assert_eq!(parsed.records.len(), 10);
+        assert_eq!(parsed.total_lines, 10);
+        assert!(parsed.truncated);
+        assert_eq!(parsed.records[9].line, 10);
+        let one = parse_path(&path, 0);
+        assert_eq!(one.records.len(), 1);
+        assert!(one.truncated);
+        let whole = parse_path(&path, MAX_RECORDS);
+        assert_eq!(whole.records.len(), 300);
+        assert!(!whole.truncated);
+    }
+
+    #[test]
+    fn parse_path_streaming_handles_exact_buffer_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("boundary.log");
+        let capacity = 256 * 1024;
+        let mut bytes: Vec<u8> = Vec::new();
+        bytes.extend_from_slice("a".repeat(capacity - 1).as_bytes());
+        bytes.push(b'\n');
+        bytes.extend_from_slice("b".repeat(capacity).as_bytes());
+        bytes.extend_from_slice(b"\r\n");
+        bytes.extend_from_slice(b"2026-01-02T03:04:05Z user=alice ip=10.0.0.1\n");
+        bytes.extend_from_slice(b"\n");
+        fs::write(&path, &bytes).unwrap();
+        let parsed = parse_path(&path, MAX_RECORDS);
+        assert_eq!(parsed.total_lines, 4);
+        assert_eq!(parsed.skipped, 1);
+        assert_eq!(parsed.records.len(), 3);
+        assert_eq!(parsed.records[0].raw.chars().count(), MAX_LINE);
+        assert_eq!(parsed.records[1].raw.chars().count(), MAX_LINE);
+        assert_eq!(
+            parsed.records[2].raw,
+            "2026-01-02T03:04:05Z user=alice ip=10.0.0.1"
+        );
+        assert_eq!(parsed.records[2].fields.get("user"), Some("alice"));
+        assert_eq!(parsed.records[2].fields.get("ip"), Some("10.0.0.1"));
     }
 }
