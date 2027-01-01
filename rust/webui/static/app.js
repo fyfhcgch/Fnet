@@ -1284,7 +1284,7 @@
       progress_label: "Analysis progress",
       winrm_password_label: "Password",
       winrm_port_label: "Port",
-      theme_dark: "Warm Night", theme_light: "Warm Day", theme_pink0: "Blossom",
+      theme_dark: "Graphite", theme_light: "Daylight", theme_pink0: "Blossom",
       theme_pink1: "Dusk Rose", theme_pink2blue: "Berry",
       kind_flag: "Flag", kind_credential: "Credential", kind_hash: "Hash",
       kind_http: "HTTP", kind_webshell: "Webshell", kind_sql: "SQL injection",
@@ -1919,44 +1919,44 @@
   // fall back to the colours returned by /api/meta.
   const THEME_PALETTES = {
     dark: {
-      bg: "#0b0d12", panel: "#11141c", panel2: "#171b25",
-      text: "#e8ebf2", muted: "#8e97ab", border: "#242a38",
-      accent: "#ff8a5c", accent2: "#4ade80", danger: "#ff6b6b",
-      warn: "#fbbf24", input: "#0c0f15", log: "#080a0e",
-      "on-accent": "#1c0d07",
+      bg: "#0a0b0f", panel: "#111318", panel2: "#171a21",
+      text: "#f3f5f9", muted: "#9ba4b4", border: "#272c37",
+      accent: "#6ea8ff", accent2: "#3ddc97", danger: "#ff7b85",
+      warn: "#f6c453", input: "#0c0e13", log: "#08090c",
+      "on-accent": "#081326",
     },
     light: {
-      bg: "#f4f6fa", panel: "#ffffff", panel2: "#edf1f7",
-      text: "#0f172a", muted: "#5b6779", border: "#d8e0ec",
-      accent: "#9f3409", accent2: "#116b35", danger: "#b91c1c",
-      warn: "#9a4106", input: "#ffffff", log: "#f8fafc",
+      bg: "#f5f6f8", panel: "#ffffff", panel2: "#eef0f4",
+      text: "#0d1117", muted: "#57606f", border: "#d4dae3",
+      accent: "#1b47cc", accent2: "#0f766e", danger: "#c81e1e",
+      warn: "#92400e", input: "#ffffff", log: "#f8f9fb",
       "on-accent": "#ffffff",
     },
     pink0: {
-      bg: "#fdf5f7", panel: "#ffffff", panel2: "#fbe9ee",
-      text: "#2a1820", muted: "#7d6470", border: "#eed3dc",
-      accent: "#b01037", accent2: "#116b35", danger: "#b01037",
-      warn: "#854d0e", input: "#ffffff", log: "#fdf9fa",
+      bg: "#fbf5f8", panel: "#ffffff", panel2: "#f8ecf2",
+      text: "#23141c", muted: "#6e5363", border: "#e9cfdc",
+      accent: "#9d174d", accent2: "#0f766e", danger: "#b91c1c",
+      warn: "#92400e", input: "#ffffff", log: "#fdf9fb",
       "on-accent": "#ffffff",
     },
     pink1: {
-      bg: "#140f14", panel: "#1c151c", panel2: "#261c26",
-      text: "#f3e8f0", muted: "#b39caf", border: "#3e2c3e",
-      accent: "#f472b6", accent2: "#6ee7b7", danger: "#fb7185",
-      warn: "#fbbf24", input: "#110c11", log: "#0d090d",
+      bg: "#0d0a10", panel: "#151018", panel2: "#1d1622",
+      text: "#f6eff4", muted: "#b6a3b5", border: "#362b3d",
+      accent: "#f472b6", accent2: "#5eead4", danger: "#fb7185",
+      warn: "#fcd34d", input: "#100c14", log: "#0a070c",
       "on-accent": "#2a0a1a",
     },
     pink2blue: {
-      bg: "#100e1a", panel: "#181525", panel2: "#211d33",
-      text: "#ece9fb", muted: "#a8a0c9", border: "#342d52",
+      bg: "#0a0b16", panel: "#111221", panel2: "#181a2e",
+      text: "#efeffe", muted: "#a6a4ca", border: "#2e2d55",
       accent: "#a78bfa", accent2: "#5eead4", danger: "#fb7185",
-      warn: "#fbbf24", input: "#0d0b15", log: "#0a0811",
+      warn: "#fbbf24", input: "#0c0d19", log: "#080812",
       "on-accent": "#150f2a",
     },
   };
   const LIGHT_THEME_KEYS = new Set(["light", "pink0"]);
   const THEME_NAMES_EN = {
-    dark: "Warm Night", light: "Warm Day", pink0: "Blossom",
+    dark: "Graphite", light: "Daylight", pink0: "Blossom",
     pink1: "Dusk Rose", pink2blue: "Berry",
   };
 
@@ -1988,7 +1988,7 @@
     document.documentElement.dataset.mode =
       LIGHT_THEME_KEYS.has(theme.key) ? "light" : "dark";
     const themeColor = document.querySelector('meta[name="theme-color"]');
-    if (themeColor) themeColor.setAttribute("content", palette.bg || "#0b0d12");
+    if (themeColor) themeColor.setAttribute("content", palette.bg || "#0a0b0f");
     const select = $("#theme-select");
     if (select) select.value = theme.key;
     if (persist) {
