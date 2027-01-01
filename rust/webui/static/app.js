@@ -318,6 +318,7 @@
       packet_stream_loading: "正在读取流内容…",
       packet_stream_failed: "读取流失败", packet_stream_retry: "重试",
       packet_stream_ascii: "ASCII 文本", packet_stream_raw: "Raw（十六进制）",
+      packet_stream_format_label: "流格式",
       packet_stream_number: "流编号", packet_stream_bytes: "共 {bytes} 字节",
       packet_stream_truncated: "流内容过长，已截断（仅显示前 {limit}）。",
       packet_stream_empty: "流中没有数据。",
@@ -686,6 +687,7 @@
       packet_stream_loading: "Loading stream content…",
       packet_stream_failed: "Failed to read stream", packet_stream_retry: "Retry",
       packet_stream_ascii: "ASCII text", packet_stream_raw: "Raw (hex)",
+      packet_stream_format_label: "Stream format",
       packet_stream_number: "Stream", packet_stream_bytes: "{bytes} bytes",
       packet_stream_truncated: "Stream content is too long and was truncated (showing the first {limit}).",
       packet_stream_empty: "The stream contains no data.",
@@ -5458,7 +5460,7 @@
   }
 
   /* ------------------------------------------------------------ packets */
-  const packetState = { job: null, frame: 0, wireshark: false, range: [1, 1], stream: null };
+  const packetState = { job: null, frame: 0, wireshark: false, range: [1, 1], stream: null, streamFormat: "ascii" };
 
   function packetJob() {
     return state.jobId || state.findingsJob || "";
@@ -5473,6 +5475,7 @@
     if (!modal || modal.classList.contains("hidden")) return;
     packetStreamSeq += 1;
     packetState.stream = null;
+    packetState.streamFormat = "ascii";
     renderPacketStream();
     modal.classList.add("hidden");
     syncBackgroundInert();
@@ -5491,6 +5494,7 @@
     const requestSeq = ++packetRequestSeq;
     packetStreamSeq += 1;
     packetState.stream = null;
+    packetState.streamFormat = "ascii";
     renderPacketStream();
     try {
       const data = await api(
@@ -5604,23 +5608,42 @@
     }
   }
 
-  async function followPacketStream() {
+  function packetStreamFormat() {
+    const stream = packetState.stream;
+    if (stream && (stream.format === "raw" || stream.format === "ascii")) {
+      return stream.format;
+    }
+    return packetState.streamFormat === "raw" ? "raw" : "ascii";
+  }
+
+  async function followPacketStream(format) {
     const job = packetState.job || packetJob();
     const frame = packetState.frame;
     if (!job || !frame) return;
+    const chosen = format === "raw" || format === "ascii" ? format : packetStreamFormat();
+    packetState.streamFormat = chosen;
     const seq = ++packetStreamSeq;
-    packetState.stream = { status: "loading" };
+    packetState.stream = { status: "loading", format: chosen };
     renderPacketStream();
     try {
       const data = await api(
-        `/api/stream?job=${encodeURIComponent(job)}&frame=${frame}&format=ascii`);
+        `/api/stream?job=${encodeURIComponent(job)}&frame=${frame}&format=${chosen}`);
       if (seq !== packetStreamSeq) return;
-      packetState.stream = { status: "ready", data };
+      packetState.stream = { status: "ready", format: chosen, data };
     } catch (error) {
       if (seq !== packetStreamSeq) return;
-      packetState.stream = { status: "error", message: error.message || "" };
+      packetState.stream = { status: "error", format: chosen, message: error.message || "" };
     }
     renderPacketStream();
+  }
+
+  function streamFormatToggle(current) {
+    const option = (value, key) =>
+      `<button type="button" class="ghost small stream-format-btn" data-stream-format="${value}" aria-pressed="${current === value ? "true" : "false"}">${esc(t(key))}</button>`;
+    return `<div class="stream-formats" role="group" aria-label="${esc(t("packet_stream_format_label"))}">`
+      + option("ascii", "packet_stream_ascii")
+      + option("raw", "packet_stream_raw")
+      + `</div>`;
   }
 
   function renderPacketStream() {
@@ -5632,7 +5655,11 @@
       if (panel) panel.remove();
       return;
     }
-    const hadFocus = !!(panel && panel.contains(document.activeElement));
+    const active = document.activeElement;
+    const hadFocus = !!(panel && active && panel.contains(active));
+    const focusFormat = hadFocus && active.dataset ? (active.dataset.streamFormat || "") : "";
+    const focusAction = hadFocus && active.dataset ? (active.dataset.streamAction || "") : "";
+    const focusPre = hadFocus && active.id === "packet-stream-pre";
     if (!panel) {
       panel = document.createElement("section");
       panel.id = "packet-stream-panel";
@@ -5641,13 +5668,19 @@
       body.appendChild(panel);
     }
     panel.setAttribute("aria-label", t("packet_stream_title"));
-    const head = `<div class="stream-head"><strong>${esc(t("packet_stream_title"))}</strong></div>`;
+    const currentFormat = stream.format === "raw" ? "raw" : "ascii";
+    const currentLabel = currentFormat === "raw" ? t("packet_stream_raw") : t("packet_stream_ascii");
+    const head = (meta) => `<div class="stream-head"><strong>${esc(t("packet_stream_title"))}</strong>`
+      + (meta ? `<span class="stream-meta">${esc(meta)}</span>` : "") + `</div>`;
     if (stream.status === "loading") {
       panel.setAttribute("aria-busy", "true");
-      panel.innerHTML = `${head}<div class="stream-status" role="status">${esc(t("packet_stream_loading"))}</div>`;
+      panel.innerHTML = head(currentLabel)
+        + streamFormatToggle(currentFormat)
+        + `<div class="stream-status" role="status">${esc(t("packet_stream_loading"))}</div>`;
     } else if (stream.status === "error") {
       panel.removeAttribute("aria-busy");
-      panel.innerHTML = `${head}`
+      panel.innerHTML = head(currentLabel)
+        + streamFormatToggle(currentFormat)
         + `<div class="stream-error" role="alert">${esc(t("packet_stream_failed"))}${esc(msg("：", ": "))}${esc(stream.message || "")}</div>`
         + `<div class="stream-actions"><button type="button" class="ghost small" data-stream-action="retry">${esc(t("packet_stream_retry"))}</button></div>`;
     } else {
@@ -5655,7 +5688,8 @@
       const data = stream.data || {};
       const protocol = String(data.protocol || "").toUpperCase() || "TCP/UDP";
       const streamNo = data.stream ?? "";
-      const formatLabel = data.format === "raw" ? t("packet_stream_raw") : t("packet_stream_ascii");
+      const dataFormat = data.format === "raw" ? "raw" : "ascii";
+      const formatLabel = dataFormat === "raw" ? t("packet_stream_raw") : t("packet_stream_ascii");
       const bytes = Number(data.bytes) || 0;
       const limit = Number(data.limit) || 0;
       const heading = `${t("packet_stream_title")} · ${protocol} · ${t("packet_stream_number")} ${streamNo}`;
@@ -5668,6 +5702,7 @@
         : "";
       panel.innerHTML = `<div class="stream-head"><strong>${esc(heading)}</strong>`
         + `<span class="stream-meta">${esc(meta)}</span></div>`
+        + streamFormatToggle(dataFormat)
         + truncated
         + `<div class="stream-actions">`
         + `<button type="button" class="ghost small" data-stream-action="copy">${esc(t("packet_stream_copy"))}</button>`
@@ -5683,7 +5718,18 @@
       }
     }
     if (hadFocus) {
-      const target = panel.querySelector("button, [tabindex='0']") || panel;
+      let target = null;
+      if (focusFormat) {
+        target = panel.querySelector(`[data-stream-format="${focusFormat}"]`);
+      }
+      if (!target && focusAction) {
+        target = panel.querySelector(`[data-stream-action="${focusAction}"]`);
+      }
+      if (!target && focusPre) target = $("#packet-stream-pre", panel);
+      if (!target) {
+        target = panel.querySelector(`[data-stream-format="${currentFormat}"]`)
+          || panel.querySelector("button, [tabindex='0']") || panel;
+      }
       target.focus({ preventScroll: true });
     }
   }
@@ -5720,7 +5766,11 @@
     const protocol = String(data.protocol || "stream").toLowerCase();
     const streamNo = data.stream ?? "0";
     const frame = data.frame || packetState.frame;
-    downloadText(`fnet-stream-${protocol}-${streamNo}-frame-${frame}.txt`, data.text || "");
+    const format = data.format === "raw" ? "raw" : "ascii";
+    const suffix = format === "raw" ? "-raw" : "";
+    downloadText(
+      `fnet-stream-${protocol}-${streamNo}-frame-${frame}${suffix}.txt`,
+      data.text || "");
     toast(t("packet_stream_downloaded"), "good", 2000);
   }
 
@@ -5730,21 +5780,24 @@
     $("#packet-stream").addEventListener("click", () => {
       followPacketStream().catch((error) => toast(error.message, "error", 7000));
     });
-    $("#packet-clip").addEventListener("click", downloadPacketClip);
-    $("#packet-wireshark").addEventListener("click", openInWireshark);
-    $("#packet-replay").addEventListener("click", () => {
-      replayPacketSession().catch((error) => toast(error.message, "error", 8000));
-    });
-    $("#packet-modal").addEventListener("click", (event) => {
-      if (event.target === $("#packet-modal")) closePacket();
-    });
     $("#packet-body").addEventListener("click", (event) => {
+      const formatButton = event.target.closest("[data-stream-format]");
+      if (formatButton) {
+        const format = formatButton.dataset.streamFormat === "raw" ? "raw" : "ascii";
+        const stream = packetState.stream;
+        if (format === packetStreamFormat() && (!stream || stream.status !== "error")) return;
+        followPacketStream(format).catch((error) => toast(error.message, "error", 7000));
+        return;
+      }
       const streamAction = event.target.closest("[data-stream-action]");
       if (streamAction) {
         const action = streamAction.dataset.streamAction;
         if (action === "copy") copyPacketStream();
         else if (action === "download") downloadPacketStream();
-        else if (action === "retry") followPacketStream();
+        else if (action === "retry") {
+          followPacketStream(packetStreamFormat())
+            .catch((error) => toast(error.message, "error", 7000));
+        }
         return;
       }
       const row = event.target.closest("tr[data-frame]");
@@ -5753,12 +5806,41 @@
       if (frame && frame !== packetState.frame) openPacket(frame);
     });
     $("#packet-body").addEventListener("keydown", (event) => {
+      const formatButton = event.target.closest("[data-stream-format]");
+      if (formatButton && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
+        event.preventDefault();
+        const buttons = Array.from($("#packet-body").querySelectorAll("[data-stream-format]"));
+        if (!buttons.length) return;
+        let index = buttons.indexOf(formatButton);
+        if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+          const step = event.key === "ArrowRight" ? 1 : -1;
+          index = (index + step + buttons.length) % buttons.length;
+        } else {
+          index = event.key === "Home" ? 0 : buttons.length - 1;
+        }
+        const next = buttons[index];
+        const format = next.dataset.streamFormat === "raw" ? "raw" : "ascii";
+        next.focus({ preventScroll: true });
+        const stream = packetState.stream;
+        if (format !== packetStreamFormat() || (stream && stream.status === "error")) {
+          followPacketStream(format).catch((error) => toast(error.message, "error", 7000));
+        }
+        return;
+      }
       if (event.key !== "Enter" && event.key !== " ") return;
       const row = event.target.closest("tr[data-frame]");
       if (!row || event.target.closest("button, a, input, select")) return;
       event.preventDefault();
       const frame = Number(row.dataset.frame);
       if (frame && frame !== packetState.frame) openPacket(frame);
+    });
+    $("#packet-clip").addEventListener("click", downloadPacketClip);
+    $("#packet-wireshark").addEventListener("click", openInWireshark);
+    $("#packet-replay").addEventListener("click", () => {
+      replayPacketSession().catch((error) => toast(error.message, "error", 8000));
+    });
+    $("#packet-modal").addEventListener("click", (event) => {
+      if (event.target === $("#packet-modal")) closePacket();
     });
   }
 

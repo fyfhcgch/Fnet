@@ -6995,6 +6995,7 @@ mod tests {
                 "analyze",
                 "get_findings",
                 "get_packet",
+                "follow_stream",
                 "compare_jobs",
                 "get_report",
                 "resume_job",
