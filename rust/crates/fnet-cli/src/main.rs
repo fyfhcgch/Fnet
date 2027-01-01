@@ -1,6 +1,7 @@
 //! ``fnet`` command line entry point: parity port of ``fnet/cli.py``.
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -21,6 +22,31 @@ use fnet_features::{handler_registry, is_known_handler};
 use fnet_web::{mcp, pcapoip, serve_blocking_with};
 use parking_lot::Mutex as PlMutex;
 use serde_json::{json, Map, Value};
+
+fn write_line(mut stream: impl Write, text: &str, name: &str) {
+    let result = stream
+        .write_all(text.as_bytes())
+        .and_then(|()| stream.write_all(b"\n"))
+        .and_then(|()| stream.flush());
+    if let Err(err) = result {
+        if err.kind() == std::io::ErrorKind::BrokenPipe {
+            std::process::exit(0);
+        }
+        panic!("failed printing to {name}: {err}");
+    }
+}
+
+macro_rules! outln {
+    ($($arg:tt)*) => {
+        write_line(std::io::stdout().lock(), &format!($($arg)*), "stdout")
+    };
+}
+
+macro_rules! errln {
+    ($($arg:tt)*) => {
+        write_line(std::io::stderr().lock(), &format!($($arg)*), "stderr")
+    };
+}
 
 #[derive(Parser, Debug)]
 #[command(
@@ -239,8 +265,8 @@ fn select_features(
 }
 
 fn list_features() {
-    println!("{:<14} {:<10} {:<26} 标题", "复选框", "分类", "处理器");
-    println!("{}", "-".repeat(96));
+    outln!("{:<14} {:<10} {:<26} 标题", "复选框", "分类", "处理器");
+    outln!("{}", "-".repeat(96));
     let mut by_category: HashMap<&str, Vec<&registry::Feature>> = HashMap::new();
     for feature in FEATURES {
         by_category.entry(feature.category).or_default().push(feature);
@@ -256,25 +282,25 @@ fn list_features() {
         if items.is_empty() {
             continue;
         }
-        println!("\n[{}]", names.get(category.key).copied().unwrap_or(category.key));
+        outln!("\n[{}]", names.get(category.key).copied().unwrap_or(category.key));
         for feature in items {
             let flag = if feature.default { "*" } else { " " };
-            println!(
+            outln!(
                 "{}{:<13} {:<10} {:<26} {}",
                 flag, feature.checkbox, feature.category, feature.handler, feature.title
             );
             if !feature.needs.is_empty() {
-                println!("{:<14} 需要: {}", "", feature.needs.join(", "));
+                outln!("{:<14} 需要: {}", "", feature.needs.join(", "));
             }
         }
     }
-    println!("\n* = 默认勾选（抓包）；日志输入默认勾选 checkBox_61–checkBox_65");
+    outln!("\n* = 默认勾选（抓包）；日志输入默认勾选 checkBox_61–checkBox_65");
 }
 
 fn clean_cache() -> i32 {
     let directory = paths::cache_dir().join("tshark");
     if !directory.is_dir() {
-        println!("缓存目录为空: {}", directory.display());
+        outln!("缓存目录为空: {}", directory.display());
         return 0;
     }
     let before: u64 = std::fs::read_dir(&directory)
@@ -293,8 +319,8 @@ fn clean_cache() -> i32 {
     let ttl_seconds = (DEFAULT_CACHE_TTL_DAYS * 86_400) as f64;
     let (removed, freed) = prune_cache(&directory, max_bytes, ttl_seconds, None);
     let after = before.saturating_sub(freed);
-    println!("缓存目录: {}", directory.display());
-    println!(
+    outln!("缓存目录: {}", directory.display());
+    outln!(
         "删除 {} 个文件，释放 {:.1} MB；剩余 {:.1} MB（上限 {} MB / {} 天）",
         removed,
         freed as f64 / 1024.0 / 1024.0,
@@ -322,7 +348,7 @@ fn wait_for_job(job: &Arc<PlMutex<Job>>, manager: &JobManager, json_mode: bool) 
         };
         for record in &records {
             if !json_mode {
-                println!("{}", record.line());
+                outln!("{}", record.line());
             }
             cursor = record.seq;
         }
@@ -330,13 +356,13 @@ fn wait_for_job(job: &Arc<PlMutex<Job>>, manager: &JobManager, json_mode: bool) 
             let remaining = job.lock().log.records_since(cursor, None);
             for record in remaining {
                 if !json_mode {
-                    println!("{}", record.line());
+                    outln!("{}", record.line());
                 }
             }
             return 0;
         }
         if INTERRUPTED.load(Ordering::SeqCst) {
-            eprintln!("\n收到中断，正在取消任务…");
+            errln!("\n收到中断，正在取消任务…");
             let job_id = job.lock().id.clone();
             manager.cancel(&job_id);
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -355,8 +381,8 @@ fn wait_for_job(job: &Arc<PlMutex<Job>>, manager: &JobManager, json_mode: bool) 
 
 fn print_json(value: &Value) {
     match serde_json::to_string_pretty(value) {
-        Ok(text) => println!("{text}"),
-        Err(_) => println!("{{}}"),
+        Ok(text) => outln!("{text}"),
+        Err(_) => outln!("{{}}"),
     }
 }
 
@@ -400,12 +426,12 @@ fn json_payload(job: &Arc<PlMutex<Job>>, manager: &JobManager, include_artifacts
 fn run_headless(args: &Args, runtime: &Runtime) -> i32 {
     install_interrupt_handler();
     let Some(raw_capture) = args.capture.as_deref() else {
-        eprintln!("需要指定输入文件（流量包或日志）");
+        errln!("需要指定输入文件（流量包或日志）");
         return 2;
     };
     let capture = paths::expanduser(raw_capture);
     if !capture.is_file() {
-        eprintln!("输入文件不存在: {}", capture.display());
+        errln!("输入文件不存在: {}", capture.display());
         return 2;
     }
     let Some(kind) = classify_input(&capture) else {
@@ -414,7 +440,7 @@ fn run_headless(args: &Args, runtime: &Runtime) -> i32 {
             .map(|ext| format!(".{}", ext.to_string_lossy()))
             .or_else(|| capture.file_name().map(|n| n.to_string_lossy().to_string()))
             .unwrap_or_else(|| capture.to_string_lossy().to_string());
-        eprintln!("不支持的输入文件类型: {suffix}");
+        errln!("不支持的输入文件类型: {suffix}");
         return 2;
     };
     let checkboxes = match select_features(
@@ -425,12 +451,12 @@ fn run_headless(args: &Args, runtime: &Runtime) -> i32 {
     ) {
         Ok(selected) => selected,
         Err(message) => {
-            eprintln!("{message}");
+            errln!("{message}");
             return 2;
         }
     };
     if checkboxes.is_empty() {
-        eprintln!("没有选择任何功能");
+        errln!("没有选择任何功能");
         return 2;
     }
     let params = collect_params(args);
@@ -441,7 +467,7 @@ fn run_headless(args: &Args, runtime: &Runtime) -> i32 {
     {
         Ok(job) => job,
         Err(err) => {
-            eprintln!("无法创建任务: {err}");
+            errln!("无法创建任务: {err}");
             return 2;
         }
     };
@@ -454,9 +480,9 @@ fn run_headless(args: &Args, runtime: &Runtime) -> i32 {
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| capture_str.clone());
     if !args.json {
-        println!("任务 {job_id} | {capture_name} | {feature_count} 个功能");
-        println!("输出目录: {}", output_dir.display());
-        println!("{}", "-".repeat(78));
+        outln!("任务 {job_id} | {capture_name} | {feature_count} 个功能");
+        outln!("输出目录: {}", output_dir.display());
+        outln!("{}", "-".repeat(78));
     }
     let code = wait_for_job(&job, &runtime.jobs, args.json);
     if code != 0 {
@@ -466,7 +492,7 @@ fn run_headless(args: &Args, runtime: &Runtime) -> i32 {
     if args.json {
         print_json(&json_payload(&job, &runtime.jobs, true));
     } else {
-        println!("{}", "-".repeat(78));
+        outln!("{}", "-".repeat(78));
         let paths: Vec<(&str, String)> = {
             let guard = job.lock();
             vec![
@@ -479,12 +505,12 @@ fn run_headless(args: &Args, runtime: &Runtime) -> i32 {
         };
         for (label, path) in paths {
             if !path.is_empty() {
-                println!("{label}: {path}");
+                outln!("{label}: {path}");
             }
         }
         let finding_count = job.lock().findings.len();
         if finding_count > 0 {
-            println!("共记录 {finding_count} 条结构化结果（WebUI 的“分析结果”页可排序筛选）");
+            outln!("共记录 {finding_count} 条结构化结果（WebUI 的“分析结果”页可排序筛选）");
         }
     }
     if status == "done" {
@@ -499,7 +525,7 @@ fn run_headless(args: &Args, runtime: &Runtime) -> i32 {
 fn run_resume(args: &Args, runtime: &Runtime) -> i32 {
     install_interrupt_handler();
     let Some(job) = runtime.jobs.resume(&args.resume) else {
-        eprintln!("任务不可恢复或不存在: {}", args.resume);
+        errln!("任务不可恢复或不存在: {}", args.resume);
         return 2;
     };
     let (job_id, pcap_name, completed, total) = {
@@ -512,8 +538,8 @@ fn run_resume(args: &Args, runtime: &Runtime) -> i32 {
         )
     };
     if !args.json {
-        println!("继续任务 {job_id} | {pcap_name} | 已完成 {completed}/{total}");
-        println!("{}", "-".repeat(78));
+        outln!("继续任务 {job_id} | {pcap_name} | 已完成 {completed}/{total}");
+        outln!("{}", "-".repeat(78));
     }
     let code = wait_for_job(&job, &runtime.jobs, args.json);
     if code != 0 {
@@ -535,7 +561,7 @@ fn run_compare(args: &Args, runtime: &Runtime) -> i32 {
     let base = pair[0].as_str();
     let target = pair[1].as_str();
     let Some(result) = runtime.jobs.compare(base, target, MAX_FINDINGS) else {
-        eprintln!("任务不存在");
+        errln!("任务不存在");
         return 2;
     };
     if args.json {
@@ -561,9 +587,9 @@ fn run_compare(args: &Args, runtime: &Runtime) -> i32 {
         .unwrap_or("?");
     let counts = result.get("counts").cloned().unwrap_or_else(|| json!({}));
     let count_of = |key: &str| counts.get(key).and_then(Value::as_u64).unwrap_or(0);
-    println!("基准 {base} ({base_name})");
-    println!("对比 {target} ({target_name})");
-    println!(
+    outln!("基准 {base} ({base_name})");
+    outln!("对比 {target} ({target_name})");
+    outln!(
         "新增 {} 条，消失 {} 条，共有 {} 条",
         count_of("added"),
         count_of("removed"),
@@ -576,11 +602,11 @@ fn run_compare(args: &Args, runtime: &Runtime) -> i32 {
         if items.is_empty() {
             continue;
         }
-        println!("\n== {label} ==");
+        outln!("\n== {label} ==");
         for item in items.iter().take(100) {
             let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
             let summary = item.get("summary").and_then(Value::as_str).unwrap_or("");
-            println!("  [{kind}] {summary}");
+            outln!("  [{kind}] {summary}");
         }
     }
     0
@@ -610,13 +636,13 @@ fn serve(args: &Args, runtime: &Runtime) -> i32 {
     if let Some(raw_capture) = args.capture.as_deref() {
         let capture = paths::expanduser(raw_capture);
         if !capture.is_file() {
-            eprintln!("警告: 输入文件不存在: {}", capture.display());
+            errln!("警告: 输入文件不存在: {}", capture.display());
         } else if classify_input(&capture).is_none() {
             let suffix = capture
                 .extension()
                 .map(|ext| format!(".{}", ext.to_string_lossy()))
                 .unwrap_or_default();
-            eprintln!("警告: 不支持的文件类型: {suffix}");
+            errln!("警告: 不支持的文件类型: {suffix}");
         } else {
             initial_pcap = capture
                 .canonicalize()
@@ -630,13 +656,13 @@ fn serve(args: &Args, runtime: &Runtime) -> i32 {
         match select_features(&args.features, args.all, "pcap", runtime.jobs.handlers()) {
             Ok(selected) => initial_features = selected,
             Err(message) => {
-                eprintln!("{message}");
+                errln!("{message}");
                 return 2;
             }
         }
     }
     if port < 0 || port > 65535 {
-        eprintln!("无法在 {host}:{port} 启动服务: 端口超出范围");
+        errln!("无法在 {host}:{port} 启动服务: 端口超出范围");
         return 1;
     }
     if let Err(err) = serve_blocking_with(
@@ -654,8 +680,8 @@ fn serve(args: &Args, runtime: &Runtime) -> i32 {
         } else {
             format!("无法在 {host}:{port} 启动服务: {err}")
         };
-        eprintln!("{message}");
-        eprintln!("可以换一个端口: fnet --port 9000");
+        errln!("{message}");
+        errln!("可以换一个端口: fnet --port 9000");
         return 1;
     }
     0
@@ -674,7 +700,7 @@ fn run_mcp(args: &Args, runtime: &Runtime) -> i32 {
                 .to_string();
             input_kind = classify_input(&capture).unwrap_or("pcap");
         } else {
-            eprintln!("警告: 输入文件不存在: {}", capture.display());
+            errln!("警告: 输入文件不存在: {}", capture.display());
         }
     }
     let mut default_features: Option<Vec<String>> = None;
@@ -682,7 +708,7 @@ fn run_mcp(args: &Args, runtime: &Runtime) -> i32 {
         match select_features(&args.features, args.all, input_kind, runtime.jobs.handlers()) {
             Ok(selected) => default_features = Some(selected),
             Err(message) => {
-                eprintln!("{message}");
+                errln!("{message}");
                 return 2;
             }
         }
@@ -706,12 +732,12 @@ fn run_pcap_over_ip(args: &Args, runtime: &Runtime) -> i32 {
     ) {
         Ok(selected) => selected,
         Err(message) => {
-            eprintln!("{message}");
+            errln!("{message}");
             return 2;
         }
     };
     if checkboxes.is_empty() {
-        eprintln!("没有选择任何功能");
+        errln!("没有选择任何功能");
         return 2;
     }
     let port = args.pcap_over_ip.unwrap_or_default();
@@ -733,7 +759,7 @@ fn main() {
     let args = Args::parse();
 
     if args.version {
-        println!("Fnet {VERSION}");
+        outln!("Fnet {VERSION}");
         return;
     }
     if args.list_features {
@@ -747,7 +773,7 @@ fn main() {
     let config = if let Some(path) = args.config.as_deref() {
         let config = Config::new(Some(paths::expanduser(path)));
         if !config.load_error.is_empty() {
-            eprintln!("{}", config.load_error);
+            errln!("{}", config.load_error);
             std::process::exit(2);
         }
         Some(config)
@@ -757,13 +783,13 @@ fn main() {
     let runtime = build(config);
 
     if args.list_tools {
-        println!("{}", runtime.jobs.describe_environment());
+        outln!("{}", runtime.jobs.describe_environment());
         return;
     }
     if args.doctor {
-        println!("{}", runtime.jobs.describe_environment());
-        println!("配置文件: {}", runtime.config.path.display());
-        println!(
+        outln!("{}", runtime.jobs.describe_environment());
+        outln!("配置文件: {}", runtime.config.path.display());
+        outln!(
             "Rust: {} ({})",
             env!("FNET_RUSTC_VERSION"),
             std::env::consts::OS
@@ -775,14 +801,14 @@ fn main() {
                 .map(|path| tool_version(&path, 5))
                 .filter(|version| !version.is_empty())
                 .unwrap_or_else(|| "未找到".to_string());
-            println!("{tool} 版本: {version}");
+            outln!("{tool} 版本: {version}");
         }
         let missing: Vec<&str> = TOOL_NAMES
             .iter()
             .filter(|(key, _)| runtime.toolbox.path(key).is_none())
             .map(|(key, _)| *key)
             .collect();
-        println!(
+        outln!(
             "缺失工具: {}",
             if missing.is_empty() {
                 "无".to_string()

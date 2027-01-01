@@ -847,7 +847,7 @@ async fn auth_contract_and_unknown_routes() {
     let (status, _, _) = send(&router, "GET", "/api/health", Some("wrong"), &[], Vec::new()).await;
     assert_eq!(status, StatusCode::OK, "/api/health stays public");
 
-    let (status, body) = get_json(&router, "/api/jobs?token=test-token").await;
+    let (status, body) = get_json_no_token(&router, "/api/jobs?token=test-token").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["ok"], true);
 

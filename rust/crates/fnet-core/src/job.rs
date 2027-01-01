@@ -4299,6 +4299,20 @@ mod tests {
     }
 
     static PAUSE_STARTED: AtomicUsize = AtomicUsize::new(0);
+    static PAUSE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn wait_for_parallel_pause_workers() {
+        for _ in 0..400 {
+            if PAUSE_STARTED.load(Ordering::SeqCst) >= 2 {
+                return;
+            }
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!(
+            "parallel workers did not start: PAUSE_STARTED={}",
+            PAUSE_STARTED.load(Ordering::SeqCst)
+        );
+    }
 
     fn pause_emit(ctx: &mut FeatureContext, tag: &str) {
         PAUSE_STARTED.fetch_add(1, Ordering::SeqCst);
@@ -4339,6 +4353,7 @@ mod tests {
 
     #[test]
     fn pause_during_parallel_batch_resumes_from_checkpoint() {
+        let _pause_guard = PAUSE_TEST_LOCK.lock();
         let dir = tempfile::tempdir().unwrap();
         let manager = make_parallel_manager(
             dir.path(),
@@ -4367,13 +4382,7 @@ mod tests {
             .unwrap();
         let id = job.lock().id.clone();
         manager.start(job.clone());
-        for _ in 0..400 {
-            if PAUSE_STARTED.load(Ordering::SeqCst) >= 2 {
-                break;
-            }
-            thread::sleep(std::time::Duration::from_millis(5));
-        }
-        assert!(PAUSE_STARTED.load(Ordering::SeqCst) >= 2);
+        wait_for_parallel_pause_workers();
         assert!(manager.pause(&id));
         for _ in 0..400 {
             if job.lock().status == "paused" {
@@ -4427,6 +4436,7 @@ mod tests {
 
     #[test]
     fn pause_stops_claiming_parallel_batch_features() {
+        let _pause_guard = PAUSE_TEST_LOCK.lock();
         let dir = tempfile::tempdir().unwrap();
         fs::write(
             dir.path().join("config.ini"),
@@ -4460,13 +4470,7 @@ mod tests {
             .unwrap();
         let id = job.lock().id.clone();
         manager.start(job.clone());
-        for _ in 0..400 {
-            if PAUSE_STARTED.load(Ordering::SeqCst) >= 2 {
-                break;
-            }
-            thread::sleep(std::time::Duration::from_millis(5));
-        }
-        assert!(PAUSE_STARTED.load(Ordering::SeqCst) >= 2);
+        wait_for_parallel_pause_workers();
         assert!(manager.pause(&id));
         for _ in 0..400 {
             if job.lock().status == "paused" {
