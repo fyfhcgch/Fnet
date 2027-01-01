@@ -174,6 +174,8 @@ fnet --mcp --features checkBox_10,webshell.decrypt   # 预设默认功能集
 | `list_jobs`      | 列出任务历史（按创建时间倒序，包含磁盘上的历史任务） | `limit`（最多返回条数，默认 20，最大 200） |
 | `get_stats`      | 返回任务统计结果（与 `POST /api/action {action:"stats"}` 一致）：抓包支持 `ports`/`http_uri`/`ip`/`hierarchy`/`timeline`/`topology`/`protocol`/`timeline_packets`，日志支持 `timeline`/`hierarchy`/`ip`/`entities`/`topology`/`protocol`/`timeline_packets` | `sub`（必填）、`job_id`（缺省最近一次任务）、`buckets`、`limit`、`protocol`、`start`、`end`、`dimension`、`success_regex`、`fail_regex`、`subnet_prefix` |
 | `get_log`        | 读取任务日志（与 `GET /api/log`、`/api/jobs/<id>` 同源，支持 `since` 增量、级别/文本过滤与分页） | `job_id`（缺省最近一次任务）、`since`（默认 0，返回 `seq > since`）、`limit`（默认 200，最大 5000）、`level`（`debug`/`info`/`warn`/`error`）、`query`（大小写不敏感子串，支持中文） |
+| `list_artifacts` | 列出任务产出文件（与 WebUI/API 产出语义一致，返回名称、相对路径与大小） | `job_id`（缺省最近一次任务） |
+| `get_artifact`   | 读取任务产出文件内容（`auto` 可打印 UTF-8 返回 text，否则 base64；严格校验相对路径并拒绝路径穿越/符号链接越界） | `job_id`（缺省最近一次任务）、`path`（必填，任务产出目录内相对路径）、`encoding`（`auto`/`text`/`base64`，默认 `auto`）、`max_bytes`（默认 1 MiB，最大 8 MiB，超限截断并标注 `truncated`） |
 | `decode`         | 解码文本中的常见编码（对应 `POST /api/decode`）；默认 auto 返回全部候选与 flags，也可指定单一 mode | `text`（必填，最多 2 MiB UTF-8 字节）、`mode`（可选：`auto`/`base64`/`base32`/`hex`/`url`/`rot13`/`gbk`/`gzip`/`zlib`，默认 `auto`） |
 | `get_topology`   | 返回任务端点拓扑（与 `GET /api/topology` 一致：`nodes`/`links`/`text`） | `job_id`（缺省最近一次任务） |
 | `get_annotations` | 读取任务的人工标注（与 `GET /api/annotations` 一致，按 seq 索引） | `job_id`（缺省最近一次任务） |
