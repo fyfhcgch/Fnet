@@ -48,8 +48,10 @@ fnet access.log --features checkBox_61,checkBox_64
   正文保持中文，语言选择写入配置并持久化。
 - **键盘与可访问性**：顶栏菜单支持 Enter/Space 打开与方向键/Home/End/Esc 导航；
   弹窗与移动抽屉有焦点陷阱、`inert` 与关闭焦点归还；findings 表头支持
-  Enter/Space 排序并维护 `aria-sort`，全选支持 `indeterminate`；时间线支持
-  `+`/`-`/`0`/方向键/Esc 与拖拽框选，拓扑节点可键盘下钻；全局快捷键
+  Enter/Space 排序并维护 `aria-sort`，全选支持 `indeterminate`；时间线 SVG 为
+  `listbox`/`option` + `aria-activedescendant` + live region：左右键选桶、Enter/
+  空格下钻数据包，缩放后方向键平移、Shift+方向键选桶，`+`/`-`/`0`/`Home`/Esc
+  缩放/重置，并保留拖拽框选与双击重置；拓扑节点可键盘下钻；全局快捷键
   `Ctrl+K` 搜索、`Ctrl+Enter` 开始分析、`Esc` 关闭弹窗/取消拖拽。
 - **前端性能与状态保持**：日志过滤正则/高亮器单次编译，日志区分页窗口（每页
   最多 1000 行）+ 分批渲染 + 新日志/阅读位置保护，支持加载更早/回到最新与全量
@@ -108,7 +110,8 @@ fnet access.log --features checkBox_61,checkBox_64
 - **统计图表**：对当前抓包任务调用时间线、协议分层、IP 会话与拓扑统计，绘制
   SVG 流量时间线、协议分层、Top 会话柱状图和会话拓扑；可切换“按字节/按帧数”
   和 30/60/120 个时间桶。时间线支持滚轮缩放、拖拽框选与双击重置，点击时间桶
-  或协议条可下钻到对应数据包；图表可导出 SVG/PNG。对文本日志任务同样可用：
+  或协议条可下钻到对应数据包；键盘可左右选桶、Enter/空格下钻（活动桶高亮并显示
+  时间/帧数/字节与读屏提示）；图表可导出 SVG/PNG。对文本日志任务同样可用：
   时间线基于日志时间戳聚合事件数，协议分层显示日志级别（error/warn/info/debug）
   计数，“Top 会话”切换为按 client_id/user/IP 统计的 **Top 实体**，拓扑在日志
   能同时得到客户端 IP 与对端标识（server/host/program）时绘制；日志没有字节
