@@ -207,9 +207,9 @@ x86_64，24 线程，tshark 5.0.1，独立 `FNET_HOME`、`tshark_cache=0`，3 �
 
 | 输入 | 功能 | 耗时 | 峰值 RSS | findings |
 | --- | --- | ---: | ---: | ---: |
-| 10 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 194 ms / 315 ms | 132 / 160 MB | 210 |
-| 100 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 214 ms / 1.30 s | 131 / 320 MB | 210 |
-| 64 MB 日志 | `checkBox_61..64` | 0.97 s | 244 MB | 32 |
+| 10 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 194 ms / 195 ms | 132 / 132 MB | 210 |
+| 100 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 214 ms / 214 ms | 131 / 131 MB | 210 |
+| 64 MB 日志 | `checkBox_61..64` | 616 ms | 229 MB | 32 |
 
 Rust 版对 `checkBox_10` 默认走原生流式 pcap 扫描（无法原生还原的协议自动回退
 tshark），日志解析带缓存；功能并行调度（`feature_parallelism` /
@@ -252,7 +252,7 @@ WebUI findings/report/ZIP 流式与指纹缓存进一步降低多特征与大响
   扩展查询/COPY 等深层协议内容；HTTP/2 内置 HPACK 与 DATA 正文还原，SMB2/3
   可还原共享、DFS、命名管道与文件内容，并支持用密码、NT 哈希或会话密钥解密
   SMB3 加密流量（WebUI 对话框自动填入线索，或 `POST /api/smb/decrypt`）。
-- **Web 安全**：SQL 注入（含盲注时间/布尔）、Webshell 明文与哥斯拉/冰蝎 3.x/4.x/蚁剑/菜刀/天蝎解密（规则表驱动、请求响应配对、内存马与命令输出还原）、Shiro `rememberMe`（CBC/ECB/GCM）。
+- **Web 安全**：SQL 注入（含盲注时间/布尔与 `sql_post_only` 仅 POST 过滤）、Webshell 明文与哥斯拉/冰蝎 3.x/4.x/蚁剑/菜刀/天蝎解密（规则表驱动、请求响应配对、内存马与命令输出还原）、Shiro `rememberMe`（CBC/ECB/GCM）。
 - **认证 / C2**：NTLM 哈希、Kerberos 票据、WinRM、Cobalt Strike Beacon。
 - **工控 / 无线**：Modbus（含写操作统计与**寄存器隐蔽通道检测**——连续寄存器值按大端/小端/低字节拼接出 ASCII 即自动解码并提取 flag）、S7comm、IEC 60870-5-104、MQTT、MMS、OMRON FINS、GOOSE，以及 Wi-Fi EAPOL/PMKID/WPA3/SAE 与 hashcat 22000 命令。
 - **其它**：TLS/QUIC 解密（keylog、带口令私钥与证书匹配、证书链/KeyUpdate、解密后的 HTTP/2/gRPC/WebSocket/HTTP3 与凭据文件提取）、RDP、USB 键盘/鼠标、文件分离、EV3/SCSI/IPID 等。
@@ -279,16 +279,16 @@ Fnet/
 
 ```bash
 cd rust
-cargo test --workspace --locked   # 491 项单元/集成/契约/快照测试
+cargo test --workspace --locked   # 509 项单元/集成/契约/快照测试
 cargo build --release --workspace --locked  # 产物：rust/target/release/fnet
 cd ..
 node --check rust/webui/static/app.js
 ```
 
-Rust 测试共 491 项：核心基础设施 126 项（含解析器健壮性 9 项）、功能处理器与
-协议/加解密单元测试 288 项 + 日志健壮性 2 项、快照/样例断言 13 项（oracle 3、
-shards 6、w1f 4）、WebUI 47 项（单元 36 + API 契约 8 + MCP 契约 3）、CLI 15 项
-（单元 3 + 契约 9 + smoke 2 + shards 1）。CI 在 ubuntu-24.04 上安装 `tshark` 后
+Rust 测试共 509 项：核心基础设施 133 项（含解析器健壮性 9 项）、功能处理器与
+协议/加解密单元测试 296 项 + 日志健壮性 2 项、快照/样例断言 13 项（oracle 3、
+shards 6、w1f 4）、WebUI 47 项（单元 36 + API 契约 8 + MCP 契约 3）、CLI 18 项
+（单元 3 + 契约 12 + smoke 2 + shards 1）。CI 在 ubuntu-24.04 上安装 `tshark` 后
 运行 `cargo test --workspace --locked`、release 构建与 CLI 冒烟；macOS arm64 与
 Windows x86_64 runner 做 release 构建与 CLI 冒烟；Docker job 构建并冒烟镜像。
 标签 `v*` 或手动触发 `Release` workflow 会为 Linux x86_64、macOS x86_64/aarch64、
