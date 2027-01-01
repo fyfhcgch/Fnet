@@ -754,6 +754,31 @@
                     data-i18n-placeholder="text_tool_output_ph" aria-label="输出结果" data-i18n-aria-label="text_tool_output_label"
                     aria-describedby="text-tool-hint" spellcheck="false"></textarea>
           <p id="text-tool-hint" class="muted small text-tool-hint" data-i18n="text_tool_hint_base64">按 UTF-8 处理 Unicode；解码忽略空白并容忍缺失的 = 填充。</p>
+          <div id="jwt-verify-panel" class="jwt-verify" role="group" aria-labelledby="jwt-verify-title" hidden>
+            <div class="jwt-verify-head">
+              <span id="jwt-verify-title" class="text-tool-label jwt-verify-title" data-i18n="text_tool_jwt_verify_title">签名校验（可选）</span>
+              <span id="jwt-verify-alg" class="muted small jwt-verify-alg" data-i18n="text_tool_jwt_verify_alg_idle">算法：解码后自动识别</span>
+            </div>
+            <div class="jwt-verify-field">
+              <label class="text-tool-label" for="jwt-verify-secret" data-i18n="text_tool_jwt_verify_secret_label">HMAC 密钥（HS256/HS384/HS512，按 UTF-8 字节）</label>
+              <input id="jwt-verify-secret" class="jwt-verify-input" type="password" autocomplete="off" spellcheck="false"
+                     placeholder="输入 HMAC 密钥文本…" data-i18n-placeholder="text_tool_jwt_verify_secret_ph"
+                     aria-label="HMAC 密钥（HS256/HS384/HS512，按 UTF-8 字节）" data-i18n-aria-label="text_tool_jwt_verify_secret_label"
+                     aria-describedby="jwt-verify-hint">
+            </div>
+            <div class="jwt-verify-field">
+              <label class="text-tool-label" for="jwt-verify-public-key" data-i18n="text_tool_jwt_verify_pubkey_label">RSA 公钥 PEM（RS256/RS384/RS512，SPKI / PKCS#1）</label>
+              <textarea id="jwt-verify-public-key" class="jwt-verify-input jwt-verify-pubkey" rows="3" autocomplete="off" spellcheck="false"
+                        placeholder="粘贴 PEM 公钥（-----BEGIN PUBLIC KEY-----）" data-i18n-placeholder="text_tool_jwt_verify_pubkey_ph"
+                        aria-label="RSA 公钥 PEM（RS256/RS384/RS512，SPKI / PKCS#1）" data-i18n-aria-label="text_tool_jwt_verify_pubkey_label"
+                        aria-describedby="jwt-verify-hint"></textarea>
+            </div>
+            <div class="jwt-verify-actions">
+              <button id="jwt-verify-run" class="ghost small" type="button" data-i18n="text_tool_jwt_verify_button" aria-describedby="jwt-verify-status">校验签名</button>
+            </div>
+            <div id="jwt-verify-status" class="jwt-verify-status" role="status" aria-live="polite" aria-atomic="true"></div>
+            <p id="jwt-verify-hint" class="muted small jwt-verify-hint" data-i18n="text_tool_jwt_verify_hint">签名校验为可选功能：解码时若已填写对应密钥/公钥会自动校验，也可单独点击“校验签名”。结果只显示在此区域，不会写入输出、复制或下载内容；密钥/公钥仅保存在当前页面内存中，不写入本地存储。HMAC 支持 HS256/HS384/HS512；RSA 支持 RS256/RS384/RS512，公钥为 SPKI（BEGIN PUBLIC KEY）或 PKCS#1（BEGIN RSA PUBLIC KEY）PEM。</p>
+          </div>
           <div id="text-tool-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
         </div>
       </section>
