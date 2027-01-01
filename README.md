@@ -134,7 +134,9 @@ tshark 字段提取默认启用磁盘缓存、内存查询缓存与超时重试�
 `tshark_max_rows`、`tshark_max_concurrency`、`feature_parallelism` 调整缓存、
 并发与内存上限（并发设为 0 时自动取 `min(CPU, 8)`；进程内查询缓存上限 64 项 /
 160 MiB，流重组缓存 8 项 / 192 MiB）。磁盘缓存默认上限 **512 MB / 14 天**，
-超出后按最近最少使用自动淘汰，也可随时手动清理。WebUI 的 `POST /api/config`
+超出后按最近最少使用自动淘汰，也可随时手动清理。WebUI 的 Host 白名单可用
+`allowed_hosts` 配置（逗号分隔，`*` 任意；默认回环绑定仅允许
+`localhost`/`127.0.0.1`/`[::1]`）。`POST /api/config`
 更新会热生效到后续任务与 tshark 设置，无需重启：
 
 ```bash
