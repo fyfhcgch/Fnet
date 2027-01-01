@@ -1,6 +1,6 @@
 # Rust 性能基准
 
-本页记录 `fnet` 在合成输入上的实测耗时与峰值 RSS，以及 C/H/J/L 波性能优化的前后对比。
+本页记录 `fnet` 在合成输入上的实测耗时与峰值 RSS，以及 C/H/J/L/M 波性能优化的前后对比。
 
 ## 运行环境
 
@@ -24,7 +24,7 @@
 - 同一台机器重复运行会有波动；不同批次的基线（迁移阶段 vs C 波各 PR）不完全相同，
   下表分别标注。
 
-## 最终基准（合并全部 H/I/J/K/L 波后，master 实测）
+## 最终基准（合并全部 H/I/J/K/L/M 波后，master 实测）
 
 | 输入 | 大小 | 功能 | 中位耗时 | 峰值 RSS | findings |
 | --- | ---: | --- | ---: | ---: | ---: |
@@ -32,8 +32,8 @@
 | `bench-10mb.pcap` | 10 MB | `checkBox_10,checkBox_30` | 31 ms | 15 MB | 210 |
 | `bench-100mb.pcap` | 100 MB | `checkBox_10` | 43 ms | 14 MB | 210 |
 | `bench-100mb.pcap` | 100 MB | `checkBox_10,checkBox_30` | 44 ms | 15 MB | 210 |
-| `bench-64mb.log` | 64 MB | `checkBox_61..64` | 213 ms | 188 MB | 32 |
-| `bench-64mb.log` | 64 MB | `checkBox_61..65`（含日志关联） | 498 ms | 188 MB | 32 |
+| `bench-64mb.log` | 64 MB | `checkBox_61..64` | 215 ms | 188 MB | 32 |
+| `bench-64mb.log` | 64 MB | `checkBox_61..65`（含日志关联） | 271 ms | 188 MB | 32 |
 
 `--all` 暖态/冷态复测（同机最终 master，3 次中位）：`http_ntlm.pcap` 702 ms 冷 /
 61 ms 暖（35 findings）、`dns_arp_icmp.pcap` 576 ms 冷 / 58 ms 暖（20 findings）、
@@ -70,9 +70,11 @@ L4 暖态内存/耗时优化（#43，同机 wait4 `ru_maxrss` 含 tshark/capinfo
   4 项约 213 ms / 188 MB。
 - 64 MB 日志 `checkBox_61..64` 使用日志解析/统计并行与缓存；`checkBox_65`
   日志关联在 J2 增加命令标签预过滤与字段归一化快速路径后，5 项组合 989→498 ms
-  （约 2x）。
+  （约 2x）；M2（#47）把 `audit.correlate` 的 `command_of` 改为单遍扫描命令字段/
+  索引字段并合并命令标签预筛，关联额外开销 307.6→60.3 ms（-80.4%），最终
+  master 复测 61..65 中位 271 ms（3 次：269.1/270.8/275.2 ms，findings 32）。
 
-## H/J/L 波优化前后对比
+## H/J/L/M 波优化前后对比
 
 | 优化（PR） | 场景 | 优化前 | 优化后 | 提升 |
 | --- | --- | ---: | ---: | ---: |
@@ -89,6 +91,8 @@ L4 暖态内存/耗时优化（#43，同机 wait4 `ru_maxrss` 含 tshark/capinfo
 | 暖态内存/单飞（#43） | 合成 10 MB `--all` 冷态 RSS | 635 MB | 337 MB | **-46.9%** |
 | 暖态内存/单飞（#43） | 合成 10 MB `--all` 暖态（耗时 / RSS） | 370.6 ms / 620 MB | 230.8 ms / 302 MB | 1.6x / **-51.3%** |
 | 暖态内存/单飞（#43） | 10 MB `bench-10mb.pcap --all` 暖态 | 230.4 ms | 196.3 ms | 1.17x |
+| 审计命令单遍扫描（#47） | 64 MB 日志 `checkBox_61..65` | 517.2 ms | 265.2 ms | 1.95x（关联额外开销 -80%） |
+| 审计命令单遍扫描（#47） | 64 MB 日志 `checkBox_61..64` | 209.6 ms | 204.9 ms | 波动范围内 |
 
 说明：H2 的 51 ms / 14 MB 来自 #30 报告（10 MB 单功能），最终 master 复测为
 30 ms / 14 MB（见上表，受机器负载与输入差异影响）；J2 的冷/暖对比来自 #34 同轮
