@@ -4,8 +4,9 @@ Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet`），覆盖
 **57 个复选框功能**、9 个 `protocols.*` 协议处理器与 7 个额外处理器（共 73 个
 已注册 handler），以及 WebUI HTTP API、MCP stdio、PCAP-over-IP 与实时抓包。
 
-> 功能覆盖与输出契约由 `cargo test --workspace` 的单元/快照测试与
-> `tests/data` 样例夹具校验；仓库只包含 Rust 实现、WebUI 前端静态资源与抓包夹具。
+> 功能覆盖与输出契约由 `cargo test --workspace --locked` 的 491 项单元/集成/
+> 契约/快照测试与 `tests/data` 样例夹具校验；仓库只包含 Rust 实现、WebUI 前端
+> 静态资源与抓包夹具。
 
 ## 构建与运行
 
@@ -13,8 +14,8 @@ Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet`），覆盖
 
 ```bash
 cd rust
-cargo test --workspace        # 365 项单元/契约/快照测试
-cargo build --release         # 产物：rust/target/release/fnet
+cargo test --workspace --locked        # 491 项单元/集成/契约/快照测试
+cargo build --release --workspace --locked  # 产物：rust/target/release/fnet
 cd ..
 
 # 建议用独立 FNET_HOME 隔离配置/缓存/日志；从仓库根目录运行以自动找到 rust/assets 与 rust/webui/static
@@ -45,19 +46,26 @@ FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet --pcap-over-ip 18000
 - 输出契约：stdout JSON 为 `{ok, job, findings, count, kinds, artifacts}`，
   任务目录 `<FNET_HOME>/cache/jobs/<id>/` 写出 `findings.json`、`report.txt`、
   `report.md`、`report.html` 与各功能产出。
+- 版本号单一来源：`fnet-core::VERSION` 与 CLI `about` 均读取
+  `CARGO_PKG_VERSION`，与 `rust/Cargo.toml` 的 workspace 版本一致（当前 2.21.3）。
 
 ## 工作区结构
 
-- `fnet-core`：路径/配置/注册表/findings/报告/tshark 封装/pcap 原生解析/
-  日志解析/任务调度/规则引擎/编解码/WebUI 服务层等公共基础设施。
+- `fnet-core`：路径/配置（`Config` 使用 `Arc<RwLock>` 支持 WebUI 热更新）/
+  注册表/findings/报告/tshark 封装与磁盘+内存缓存/原生 pcap 解析与流式扫描/
+  日志解析/任务调度（并行功能、暂停、续跑、对比、分片合并）/规则引擎
+  （`fancy-regex` 兼容前后向断言与反向引用）/编解码/WebUI 服务层等公共基础设施。
 - `fnet-features`：73 个已注册 handler（57 个复选框功能 + 9 个
   `protocols.*` + 7 个额外处理器）；加密与协议模块拆分为
-  `crypto_w1e.rs`/`crypto_w1f.rs`、`codec_w1f.rs`、`protocols*.rs` 等。
+  `crypto_w1e.rs`/`crypto_w1f.rs`、`codec_w1f.rs`、`protocols*.rs` 等；
+  热点路径含 `query_cache.rs`（进程级有界 tshark 查询缓存）与
+  `streams.rs`/`stream.rs`（流重组缓存）。
 - `fnet-web`：axum WebUI HTTP API（`X-Fnet-Token` / `?token=` 鉴权、
   `/api/health` 与静态资源公开、CSP nonce 注入）、MCP stdio（8 个工具）、
-  PCAP-over-IP、实时抓包与任务控制。
+  PCAP-over-IP 流式接收、实时抓包、任务控制、findings/report/ZIP 流式响应与
+  后端缓存、gzip/zlib 解码。
 - `fnet-cli`：`fnet` 二进制，参数解析、无界面运行、WebUI 启动与退出码。
-- `fnet-bench`：原生 pcap 读取/解码微基准。
+- `fnet-bench`：原生 pcap 读取/扫描/日志/解码微基准。
 
 ## 功能覆盖
 
@@ -68,36 +76,51 @@ FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet --pcap-over-ip 18000
   `protocols.mongodb`、`protocols.ldap`、`protocols.smb2`。
 - **7 个额外处理器**：`flows.http_login`、`webshell.decrypt`、`text_scan.deep`、
   `forensics.correlate`、`forensics.timeline`、`tls.quic`、`ics.mms`。
+- **SMB3 解密**：`POST /api/smb/decrypt` 支持密码、NT 哈希或会话密钥解密 SMB3
+  加密流量，自动填入线索（`/api/smb/hints`），会话密钥写入 `smb3_keys.txt`。
+- **规则引擎**：YARA 子集（`any`/`all`/`N of them`/简单表达式）、逐行正则与
+  JSON 规则；通过 `fancy-regex` 支持前后向断言与反向引用，无法编译的规则会给出
+  错误或跳过提示；`MAX_RULES`/`MAX_MATCHES` 上限 2000。
+- **真正分片**：`--shards N` 对标记 `shardable` 的功能（当前为
+  `text_scan.keyword_scan`）按帧区间并行扫描并合并结果；跨帧关联、流重组与
+  解密处理器保持整包执行；合并保留全局帧号与 findings，全局 `max_hits` 按原始
+  命中计数合并，溢出结果流式回放。
 
 性能路径：`checkBox_10` 默认走原生流式 pcap 扫描（无法原生还原的协议自动回退
-tshark）、日志解析缓存、原生 TCP 流重组与协议解析、加解密与规则引擎。
+tshark）、日志解析缓存、原生 TCP 流重组与协议解析、tshark 磁盘/内存/进程查询
+缓存、功能并行调度（`feature_parallelism` / `tshark_max_concurrency`，默认
+`0` = 自动 `min(CPU, 8)`）、WebUI findings/report/ZIP 流式与指纹缓存。
 
 ## 性能基准
 
-最近一次基准见 [`docs/RUST_PERFORMANCE.md`](RUST_PERFORMANCE.md)（Linux x86_64，
-24 线程，tshark 5.0.1）：
+完整方法与前后对比见 [`docs/RUST_PERFORMANCE.md`](RUST_PERFORMANCE.md)（Linux
+x86_64，24 线程，tshark 5.0.1，独立 `FNET_HOME`，`tshark_cache=0`，3 次中位数）：
 
-| 输入 | 功能 | Rust 耗时 | Rust 峰值 RSS | findings |
+| 输入 | 功能 | 耗时 | 峰值 RSS | findings |
 | --- | --- | ---: | ---: | ---: |
-| 10 MB 抓包 | `checkBox_10,checkBox_30` | 462 ms | 161.2 MB | 210 |
-| 100 MB 抓包 | `checkBox_10,checkBox_30` | 1.56 s | 317.6 MB | 210 |
-| 64 MB 日志 | `checkBox_61..64` | 1.70 s | 308.1 MB | 32 |
+| 10 MB 抓包 | `checkBox_10` | 194 ms | 132 MB | 210 |
+| 10 MB 抓包 | `checkBox_10,checkBox_30` | 315 ms | 160 MB | 210 |
+| 100 MB 抓包 | `checkBox_10` | 214 ms | 131 MB | 210 |
+| 100 MB 抓包 | `checkBox_10,checkBox_30` | 1.30 s | 320 MB | 210 |
+| 64 MB 日志 | `checkBox_61..64` | 0.97 s | 244 MB | 32 |
 
 ## WebUI API、MCP、PCAP-over-IP 与任务控制
 
-- 元数据与配置：`GET /api/meta`、`GET/POST /api/config`、`/api/rules`；
+- 元数据与配置：`GET /api/meta`、`GET/POST /api/config`（热更新到后续任务与
+  tshark 设置，无需重启）、`/api/rules`（与 CLI 共用 `fancy-regex` 规则引擎）；
 - 任务与历史：`POST /api/analyze`、`POST /api/batch` 及 `pause`/`resume`/
   `reorder`/`concurrency`/`report`、`GET /api/jobs`、`GET /api/jobs/<id>`
   （增量日志与产出）、`cancel`/`pause`/`resume`、`GET /api/history`、
   `GET /api/history/<id>`、`POST /api/history/<id>/delete`；
-- 上传与下载：`POST /api/upload`（流式 multipart 与原始 body、后缀校验、
-  `X-Kind: keylog/key/rules`）、`GET /api/download`（单文件与 ZIP 打包）、
-  `GET /api/findings`（JSON/CSV、过滤、标注合并）、`GET /api/report`、
-  `GET /api/packet`（帧上下文与 pcapng 片段）、`GET /api/log`；
+- 上传与下载：`POST /api/upload`（流式 multipart 与原始 body、声明/累计大小
+  限制、后缀校验、`.part` 清理、`X-Kind: keylog/key/rules`）、`GET /api/download`
+  （单文件与流式 ZIP 打包）、`GET /api/findings`（JSON/CSV、过滤、标注合并、
+  分页与截断）、`GET /api/report`（md/html/txt，章节筛选）、`GET /api/packet`
+  （帧上下文与 pcapng 片段）、`GET /api/log`；
 - 分析辅助：`GET /api/compare`、`GET /api/topology`、`GET/POST /api/annotations`、
   `GET /api/smb/hints`、`POST /api/smb/decrypt`、`GET/POST /api/crack`、
-  `GET/POST /api/ntlmcrack` 及 cancel、`POST /api/replay`、`POST /api/decode`、
-  `POST /api/payload/crack`；
+  `GET/POST /api/ntlmcrack` 及 cancel、`POST /api/replay`、`POST /api/decode`
+  （Base64/Hex/URL/Gzip/Zlib）、`POST /api/payload/crack`；
 - 菜单动作：`POST /api/action`（统计 `ports`/`http_uri`/`ip`/`hierarchy`/
   `timeline`/`topology`/`protocol`/`timeline_packets` 与日志统计 `timeline`/
   `hierarchy`/`ip`/`entities`/`topology`/`protocol`/`timeline_packets`、
@@ -108,45 +131,63 @@ tshark）、日志解析缓存、原生 TCP 流重组与协议解析、加解密
   自动收尾）；
 - MCP stdio：`fnet --mcp` 暴露 `list_features`、`analyze`、`get_findings`、
   `get_packet`、`compare_jobs`、`get_report`、`resume_job`、`list_jobs`；
-- PCAP-over-IP：`fnet --pcap-over-ip PORT` 校验 pcap/pcapng 流、落盘
-  `<FNET_HOME>/cache/pcap-over-ip/` 并自动创建分析任务。
+- PCAP-over-IP：`fnet --pcap-over-ip PORT` 校验 pcap/pcapng 流、流式落盘
+  `<FNET_HOME>/cache/pcap-over-ip/`（512 MiB 上限，失败/截断清理）并自动创建
+  分析任务。
+
+### WebUI 前端
+
+前端静态资源位于 `rust/webui/static/{index.html,style.css,app.js}`：暖中性色 +
+陶土红强调色的五套高对比主题（暖夜/暖昼/浅樱/暮玫/莓紫），完整中英文 UI 文案
+（证据/日志/报告正文保持中文），顶栏 disclosure 菜单、弹窗/移动抽屉焦点陷阱与
+焦点归还、结果表头键盘排序与 `aria-sort`、时间线键盘/拖拽缩放框选、拓扑键盘
+下钻；findings 过滤/排序缓存与虚拟滚动（1500 条仅渲染约 15 行 DOM），切换
+标签页保留筛选/页码/选择/滚动位置；日志过滤正则单次编译与批量 DOM 渲染。
 
 ## 已知差异与限制
 
-- **SMB3 解密**：`POST /api/smb/decrypt` 完成参数校验、线索自动填入与错误
-  语义，但解密本身返回 `ok: false`（“SMB3 解密在 Rust 版本中尚未实现”）。
-- **自定义规则**：规则文件解析/导入/查询与任务执行期间扫描已实现（YARA
-  子集 `any`/`all`/`N of them`/简单表达式、逐行正则、JSON），支持抓包与日志
-  输入并写入 `rule` findings；受 Rust `regex` 引擎限制，依赖前后向断言或
-  反向引用的正则会跳过。
-- **配置传播**：`POST /api/config` 更新 WebUI 持有的配置快照并持久化，
-  新提交的 analyze/batch/capture 会把相关默认参数注入任务；已构造的
-  `JobManager`/`ToolBox` 仍持有启动时的 `Arc<Config>`（tshark 缓存/路径等
-  设置需重启生效）。
+- **分片范围**：`--shards N` 目前只对 `text_scan.keyword_scan` 真分片；其他跨帧
+  关联、流重组与解密处理器保持整包执行。小夹具上多 tshark 进程启动开销可能高于
+  单分片。
+- **规则语法**：支持前后向断言与反向引用，但仍是 YARA 子集 + 逐行正则 + JSON，
+  不覆盖完整 YARA 语法；无法编译的规则会给出错误/跳过提示。
+- **英文界面范围**：英文模式翻译 UI chrome 与结构化标签（kind/level/feature），
+  抓包日志、finding 摘要/详情与报告正文保留中文。
+- **`sql_post_only`**：前端已持久化并随参数提交，但当前后端 `sql.rs` 尚未读取
+  该字段（遗留字段）。
+- **协议深层路径**：Kerberos、WinRM、SSH、SNMP、Meterpreter、NTLM verify、SMB
+  password 等深层路径已有单元测试与合成样本覆盖，仍建议在真实抓包上抽样验证。
 - **`/api/log`**：无 `job` 时返回全局 `fnet.log` 尾部；带 `job` 时返回任务详情、
   增量日志与产出。
-- **日志实体统计错误文案**：非法 `success_regex` 的说明使用 Rust `regex` 引擎
-  的错误详情（前缀“success_regex 无效”与回退提示一致）。
-- **`--shards`**：CLI 接受参数并记录“分片执行”日志，但尚未真正按帧区间
-  切分执行；findings/帧号与单分片一致。
-- **认证/协议深层路径**：Kerberos、WinRM、SSH、SNMP、Meterpreter、NTLM
-  verify、SMB password 等处理器在样例夹具上多为空流量对齐，正向路径依赖单元
-  测试与合成样本，尚未在大量真实抓包上验证。
+- **日志实体统计错误文案**：非法 `success_regex` 的说明使用 Rust `regex` 引擎的
+  错误详情（前缀“success_regex 无效”与回退提示一致）。
 
 ## 构建、CI 与发布说明
 
 - 需要 Rust stable 与 `tshark`；依赖已提交 `rust/Cargo.lock`，可锁定构建。
-- CI 的 `Rust workspace` job 在 ubuntu-24.04 上安装 tshark 后执行
-  `cargo test --workspace --locked`、`cargo build --release --workspace
-  --locked` 以及 `fnet --list-features` 与 `tests/data/http_ntlm.pcap` 冒烟；
-  `Docker image` job 构建 `Dockerfile`（Rust 多阶段构建 + tshark 运行时）并
-  冒烟测试 `/api/health`；`Publish image to GHCR` 在标签或手动触发时发布镜像。
-- 当前在 Linux x86_64 上验证；其他平台（macOS/Windows）尚未加入 CI 矩阵。
-- 发布产物：`rust/target/release/fnet` 二进制 + `rust/assets` +
-  `rust/webui/static`（或容器镜像 `ghcr.io/fyfhcgch/fnet`）。本地复核：
+- CI（`.github/workflows/ci.yml`）：
+  - `Rust workspace`：ubuntu-24.04 安装 tshark 后执行
+    `cargo test --workspace --locked`（491 项）、`cargo build --release --workspace
+    --locked` 与 `fnet` CLI 冒烟（`--list-features`、`tests/data/http_ntlm.pcap`）；
+  - `cross-platform`：macOS arm64 与 Windows x86_64 原生 runner 执行 release 构建
+    与 `--version`/`--list-features`/`--doctor` 冒烟；
+  - `Docker image`：构建 `Dockerfile` 并冒烟 `/api/health`；
+  - `Publish image to GHCR`：标签或手动触发发布镜像；
+  - 使用 `Swatinem/rust-cache@v2` 缓存 Cargo 构建。
+- 发布（`.github/workflows/release.yml`）：tag `v*` 或 `workflow_dispatch` 触发；
+  校验 tag 与 `rust/Cargo.toml` 版本一致且不覆盖已有 tag 的其他提交；在 Linux
+  x86_64、macOS x86_64/aarch64、Windows x86_64 原生 runner 构建并打包
+  `fnet` + `rust/assets` + `rust/webui/static` + README/LICENSE，生成
+  `.tar.gz`/`.zip` 与 SHA256，校验 4 个归档后创建/更新 GitHub Release。
+- Docker：`rust:1-slim-bookworm` 构建阶段使用 BuildKit cache mount 缓存 Cargo
+  registry/target，产物 `install` 到 `/usr/local/bin/fnet`；运行时
+  `debian:bookworm-slim` 安装 tshark/curl，非 root `USER fnet`，带
+  `HEALTHCHECK` 与 `STOPSIGNAL SIGTERM`。
+- 本地复核：
 
 ```bash
-cd rust && cargo test --workspace && cargo build --release --workspace && cd ..
+cd rust && cargo test --workspace --locked && cargo build --release --workspace --locked && cd ..
+node --check rust/webui/static/app.js
 FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet \
   -C tests/data/http_ntlm.pcap --features checkBox_10,checkBox_30 --json
 ```

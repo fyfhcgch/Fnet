@@ -33,6 +33,12 @@ Fnet 是纯 Rust 实现的 CTF/流量取证工具（`rust/` Cargo workspace）�
   5 日志默认）；复选框 ID 为稀疏固定编号，不要重编号。
 - `fnet-features/src/lib.rs:handler_registry()` 把 handler 名映射到模块函数；
   `KNOWN_EXTRA_HANDLERS` 列出无复选框但可直接选择的处理器。
+- 任务调度：`JobManager` 按 `feature_parallelism` 并行执行独立功能（默认
+  `0` = 自动 `min(CPU, 8)`），`tshark` 调用经全局 limiter
+  （`tshark_max_concurrency`）限流；任务级 tshark 内存缓存（32 MB / 256 条）、
+  进程级查询缓存（64 项 / 160 MiB）与流重组缓存（8 项 / 192 MiB）均为有界 LRU。
+  可分片功能（`shardable`，当前为 `text_scan.keyword_scan`）按帧区间拆分并行
+  扫描，合并全局帧号与 findings，全局 `max_hits` 用原始命中计数合并。
 - `fnet-features/src/protocols.rs` 实现 `protocols.detect` 与跨协议凭据聚合；
   `protocols_h2.rs`/`protocols_hpack.rs`/`protocols_ws.rs` 实现 HTTP/2 与 WebSocket；
   `stream*.rs`/`proto_*.rs` 实现 TCP 流重组与各协议深层解析；
@@ -57,10 +63,12 @@ Fnet 是纯 Rust 实现的 CTF/流量取证工具（`rust/` Cargo workspace）�
 
 ## 测试、CI 与容器
 
-- `cd rust && cargo test --workspace`：365 项测试（core 82、features 254、快照 7、
-  web 19、cli 3），夹具位于 `tests/data/`。
+- `cd rust && cargo test --workspace --locked`：491 项测试（core 126、features 303、
+  web 47、cli 15），夹具位于 `tests/data/`。
 - CI：ubuntu-24.04 安装 `tshark` 后运行 `cargo test --workspace --locked`、release
-  构建、CLI 冒烟；Docker job 构建镜像并冒烟 `/api/health`；标签/手动触发发布
-  GHCR 镜像。
+  构建、CLI 冒烟；macOS arm64 / Windows x86_64 job 做 release 构建与 CLI 冒烟；
+  Docker job 构建镜像并冒烟 `/api/health`；标签/手动触发发布 GHCR 镜像；
+  `Release` workflow 为 Linux x86_64、macOS x86_64/aarch64、Windows x86_64
+  生成归档与 SHA256 并创建 GitHub Release。
 - `Dockerfile`：`rust:1-slim-bookworm` 构建 → `debian:bookworm-slim` 运行时（含
   tshark/curl），二进制与 `rust/assets`、`rust/webui/static` 置于 `/app`。

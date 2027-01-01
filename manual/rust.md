@@ -10,7 +10,7 @@ Fnet 使用 **Rust** 实现（`rust/` Cargo workspace，二进制 **`fnet`**）�
 
 - 57 个复选框功能**全部**实现，另有 9 个 `protocols.*` 处理器与 7 个额外处理器
   （共 73 个已注册 handler）。
-- `cargo test --workspace` 共 **365 项**单元/契约/快照测试通过。
+- `cargo test --workspace --locked` 共 **491 项**单元/集成/契约/快照测试通过。
 - WebUI、MCP stdio、PCAP-over-IP 与实时抓包均为 Rust 原生实现，前端静态资源位于
   `rust/webui/static`，内置字典/密钥/默认配置位于 `rust/assets`。
 
@@ -22,7 +22,8 @@ Fnet 使用 **Rust** 实现（`rust/` Cargo workspace，二进制 **`fnet`**）�
 | 协议解析 | `tshark`（抓包功能必需；纯日志分析不需要） |
 | 其他 | 不需要额外运行时 |
 
-目前主要在 Linux x86_64 上验证，macOS / Windows 尚未加入 CI 测试矩阵。
+Linux x86_64 上运行完整测试与 tshark 冒烟；macOS arm64 与 Windows x86_64
+已加入 CI 原生构建与 CLI 冒烟（`--version`/`--list-features`/`--doctor`）。
 
 ## 构建
 
@@ -32,7 +33,7 @@ cd Fnet/rust
 cargo build --release
 # 产物：rust/target/release/fnet
 
-cargo test --workspace     # 可选：运行 365 项单元/契约/快照测试
+cargo test --workspace --locked  # 可选：运行 491 项单元/集成/契约/快照测试
 ```
 
 从仓库根目录运行 `fnet`，程序会自动找到 `rust/assets` 与 `rust/webui/static`；
@@ -68,8 +69,9 @@ FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet \
   `--list-tools`、`--doctor`、`--clean-cache`、`--version`。
 - `--json` 输出 `{ok, job, findings, count, kinds, artifacts}`；任务产出写入
   `<FNET_HOME>/cache/jobs/<id>/`（`findings.json`、`report.txt` 等）。
-- 说明：`--shards N` 目前只记录分片日志，尚未真正按帧区间并行切分，findings 与
-  单分片一致。
+- 说明：`--shards N` 会对标记 `shardable` 的功能（当前为关键字扫描
+  `checkBox_10` / `text_scan.keyword_scan`）按帧区间真正并行分片，其余跨帧
+  关联/流重组/解密功能保持整包执行，合并后 findings 与帧号与单分片一致。
 
 ## WebUI、MCP 与 PCAP-over-IP
 
@@ -104,19 +106,20 @@ tshark）、日志解析缓存、原生 TCP 流重组与协议解析、加解密
 
 ```bash
 cd rust
-cargo test --workspace            # 365 项测试
-cargo build --release --workspace
+cargo test --workspace --locked   # 491 项测试
+cargo build --release --workspace --locked
 cd ..
 node --check rust/webui/static/app.js
 ```
 
-最近一次基准（Linux x86_64，24 线程，tshark 5.0.1）：
+最近一次基准（Linux x86_64，24 线程，tshark 5.0.1，独立 `FNET_HOME`，
+`tshark_cache=0`，3 次中位数）：
 
-| 输入 | 功能 | Rust 耗时 | Rust 峰值 RSS | findings |
+| 输入 | 功能 | 耗时 | 峰值 RSS | findings |
 | --- | --- | ---: | ---: | ---: |
-| 10 MB 抓包 | `checkBox_10,checkBox_30` | 462 ms | 161.2 MB | 210 |
-| 100 MB 抓包 | `checkBox_10,checkBox_30` | 1.56 s | 317.6 MB | 210 |
-| 64 MB 日志 | `checkBox_61..64` | 1.70 s | 308.1 MB | 32 |
+| 10 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 194 ms / 315 ms | 132 / 160 MB | 210 |
+| 100 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 214 ms / 1.30 s | 131 / 320 MB | 210 |
+| 64 MB 日志 | `checkBox_61..64` | 0.97 s | 244 MB | 32 |
 
 完整数据见仓库中的
 [`docs/RUST_PERFORMANCE.md`](https://github.com/fyfhcgch/Fnet/blob/master/docs/RUST_PERFORMANCE.md)
@@ -124,16 +127,20 @@ node --check rust/webui/static/app.js
 
 ## 已知差异与限制
 
-- `POST /api/smb/decrypt` 尚未实现 SMB3 解密，会返回明确的 `ok: false` 错误。
-- 自定义规则中依赖前后向断言或反向引用的正则会因 Rust `regex` 引擎限制被跳过。
-- `POST /api/config` 的更新对已构造 `JobManager`/`ToolBox` 持有的 tshark/缓存设置需
-  重启生效。
-- 非法 `success_regex` 的错误详情使用 Rust `regex` 引擎文案。
+- `--shards N` 目前只对 `text_scan.keyword_scan` 真分片；其他跨帧关联、流重组与
+  解密处理器保持整包执行。小夹具上多 tshark 进程开销可能高于单分片。
+- 自定义规则支持前后向断言与反向引用（`fancy-regex` 兼容层），但仍是 YARA 子集
+  + 逐行正则 + JSON，不覆盖完整 YARA 语法；无法编译的规则会给出错误或跳过提示。
+- 英文界面翻译 UI chrome 与结构化标签，抓包日志、finding 摘要/详情与报告正文
+  保持中文。
+- 前端 `sql_post_only` 已持久化并提交，但后端 `sql.rs` 尚未读取该字段。
 - 认证/协议深层处理器（Kerberos、WinRM、SSH、SNMP、Meterpreter、NTLM verify、
-  SMB password）在样例夹具上多为空流量对齐，正向路径主要靠单元测试与合成样本覆盖。
-- `--shards` 目前只记录分片日志，尚未真正按帧区间并行切分。
-- 当前 CI 中 `Rust workspace` job 安装 tshark 后运行 `cargo test --workspace --locked`、
-  release 构建与 CLI 冒烟，`Docker image` job 构建并冒烟测试容器镜像。
+  SMB password）已有单元测试与合成样本覆盖，仍建议在真实抓包上抽样验证。
+- 非法 `success_regex` 的错误详情使用 Rust `regex` 引擎文案。
+- CI 中 `Rust workspace` job 安装 tshark 后运行 `cargo test --workspace --locked`、
+  release 构建与 CLI 冒烟；`cross-platform` job 在 macOS arm64 / Windows x86_64
+  上构建并冒烟；`Docker image` job 构建并冒烟测试容器镜像；`Release` workflow
+  为 Linux x86_64、macOS x86_64/aarch64、Windows x86_64 生成归档与 SHA256。
 
 ## 常见问题
 

@@ -58,8 +58,9 @@ FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet \
 ```
 
 - 抓包功能需要 `tshark`，纯日志分析不需要。
-- 请从仓库根目录运行（或设置 `FNET_ASSETS`）；`--shards` 目前只记录分片日志，
-  尚未真正按帧区间并行切分。
+- 请从仓库根目录运行（或设置 `FNET_ASSETS`）；`--shards N` 会对可分片功能
+  （当前为 `text_scan.keyword_scan`）按帧区间真正并行执行，其余跨帧关联/流重组/
+  解密功能保持整包，findings 与帧号与单分片一致。
 - 构建、性能基准、测试与已知差异见
   [Rust 加速版]({{ '/manual/rust/' | relative_url }})。
 
@@ -74,7 +75,7 @@ FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet \
 | `--param KEY=VALUE` | 传给功能的参数，可重复 |
 | `--json` | 结束后只向 stdout 输出 JSON（任务、findings、统计与产出） |
 | `--rules PATH` | 导入正则 / YARA 子集规则文件，命中写入 findings |
-| `--shards N` | 无状态功能按 N 个帧区间分片执行 |
+| `--shards N` | 可分片功能（当前为关键字扫描）按 N 个帧区间并行执行 |
 | `--resume JOB_ID` | 继续已暂停或中断的任务 |
 | `--compare BASE TARGET` | 对比两个任务的 findings（新增 / 消失 / 共有） |
 | `--wpa-psk VALUE` | 已知 Wi-Fi 口令或 64 位 PMK，解密后继续取证 |
@@ -152,14 +153,15 @@ fnet -C capture.pcapng --all
 fnet --resume 3f9c2a1b7d4e5f60
 ```
 
-无状态功能（关键字扫描、协议统计等）支持按帧区间分片，适合大包多核加速：
+可分片功能（当前为关键字扫描 `checkBox_10` / `text_scan.keyword_scan`）支持按
+帧区间并行分片，适合大包多核加速：
 
 ```bash
 fnet -C capture.pcapng --features checkBox_10 --shards 4
 ```
 
-流重组、解密类功能需要完整会话，永远整包执行；分片只影响注册表里
-`shardable=True` 的功能。对比两个任务的发现：
+流重组、跨帧关联与解密类功能需要完整会话，永远整包执行；分片只影响注册表里
+标记 `shardable` 的功能，合并后 findings 与帧号与单分片一致。对比两个任务的发现：
 
 ```bash
 fnet --compare 3f9c2a1b7d4e5f60 8a1b2c3d4e5f6071 --json
@@ -184,8 +186,9 @@ fnet -C capture.pcapng --features checkBox_30 --rules rules.yar
 ```
 
 规则命中的结果类别是 `rule`，会出现在 `findings.json`、CSV 与报告里。
-WebUI 导入的规则保存在 `paths.rules_file`，后续任务会自动沿用；命令行
-`--rules` 只对当次任务生效。
+规则正则支持前后向断言与反向引用（`fancy-regex` 兼容层），无法编译的规则会
+给出错误或跳过提示。WebUI 导入的规则保存在 `paths.rules_file`，后续任务会自动
+沿用；命令行 `--rules` 只对当次任务生效。
 
 ## 批处理
 

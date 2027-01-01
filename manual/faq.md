@@ -136,9 +136,8 @@ WebUI 在“设置”菜单上传 keylog 或私钥；命令行用
 ### 结果与报告如何核对？
 
 任务结束后在“分析结果”页或 `findings.json`/`findings.csv` 查看结构化结果，在任务
-目录查看 `report.txt`/`report.md`/`report.html`。已知限制包括 `POST /api/smb/decrypt`
-尚未实现 SMB3 解密、规则正则不支持前后向断言、`/api/config` 的 tshark 设置需重启
-生效、`--shards` 尚未真正按帧切分等，完整列表见
+目录查看 `report.txt`/`report.md`/`report.html`。SMB3 解密、规则前后向断言/反向
+引用、`/api/config` 热更新与 `--shards` 真正分片均已支持；完整能力与剩余注意事项见
 [Rust 加速版]({{ '/manual/rust/' | relative_url }})。
 
 ### 报告里的中文或表格错乱
