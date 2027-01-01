@@ -1,4 +1,5 @@
-//! ``fnet`` command line entry point: parity port of ``fnet/cli.py``.
+//! ``fnet`` command line entry point: headless CLI, WebUI server, MCP stdio
+//! and PCAP-over-IP modes.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -23,16 +24,40 @@ use fnet_web::{mcp, pcapoip, serve_blocking_with};
 use parking_lot::Mutex as PlMutex;
 use serde_json::{json, Map, Value};
 
-fn write_line(mut stream: impl Write, text: &str, name: &str) {
+#[derive(Debug)]
+enum LineOutcome {
+    Ok,
+    BrokenPipe,
+    Failed(std::io::Error),
+}
+
+fn write_line_checked(mut stream: impl Write, text: &str) -> LineOutcome {
     let result = stream
         .write_all(text.as_bytes())
         .and_then(|()| stream.write_all(b"\n"))
         .and_then(|()| stream.flush());
-    if let Err(err) = result {
-        if err.kind() == std::io::ErrorKind::BrokenPipe {
-            std::process::exit(0);
+    match result {
+        Ok(()) => LineOutcome::Ok,
+        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => LineOutcome::BrokenPipe,
+        Err(err) => LineOutcome::Failed(err),
+    }
+}
+
+fn line_exit_code(outcome: LineOutcome, name: &str, mut diagnostics: impl Write) -> Option<i32> {
+    match outcome {
+        LineOutcome::Ok => None,
+        LineOutcome::BrokenPipe => Some(0),
+        LineOutcome::Failed(err) => {
+            let _ = writeln!(diagnostics, "写入 {name} 失败: {err}");
+            Some(1)
         }
-        panic!("failed printing to {name}: {err}");
+    }
+}
+
+fn write_line(stream: impl Write, text: &str, name: &str) {
+    let outcome = write_line_checked(stream, text);
+    if let Some(code) = line_exit_code(outcome, name, std::io::stderr().lock()) {
+        std::process::exit(code);
     }
 }
 
@@ -878,7 +903,7 @@ mod tests {
     }
 
     #[test]
-    fn select_features_matches_python_rules() {
+    fn select_features_matches_registry_rules() {
         let registry = handler_registry();
         let defaults = select_features("", false, "pcap", &registry).unwrap();
         assert_eq!(defaults.len(), 2);
@@ -898,7 +923,7 @@ mod tests {
     }
 
     #[test]
-    fn list_features_output_matches_python_shape() {
+    fn list_features_output_shape() {
         let mut lines = Vec::new();
         lines.push(format!("{:<14} {:<10} {:<26} 标题", "复选框", "分类", "处理器"));
         lines.push("-".repeat(96));
@@ -933,4 +958,170 @@ mod tests {
         assert!(text.contains("* = 默认勾选"));
     }
 
+    struct RecordingWriter {
+        data: Vec<u8>,
+        flushes: usize,
+    }
+
+    impl Write for RecordingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.data.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.flushes += 1;
+            Ok(())
+        }
+    }
+
+    struct FailingWriter {
+        kind: std::io::ErrorKind,
+        fail_write: Option<usize>,
+        writes: usize,
+    }
+
+    impl FailingWriter {
+        fn on_write(kind: std::io::ErrorKind) -> Self {
+            Self {
+                kind,
+                fail_write: Some(1),
+                writes: 0,
+            }
+        }
+
+        fn on_write_call(kind: std::io::ErrorKind, call: usize) -> Self {
+            Self {
+                kind,
+                fail_write: Some(call),
+                writes: 0,
+            }
+        }
+
+        fn on_flush(kind: std::io::ErrorKind) -> Self {
+            Self {
+                kind,
+                fail_write: None,
+                writes: 0,
+            }
+        }
+    }
+
+    impl Write for FailingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.writes += 1;
+            if self.fail_write == Some(self.writes) {
+                return Err(std::io::Error::new(self.kind, "write failed"));
+            }
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            if self.fail_write.is_none() {
+                return Err(std::io::Error::new(self.kind, "flush failed"));
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn write_line_checked_writes_text_newline_and_flushes() {
+        let mut writer = RecordingWriter {
+            data: Vec::new(),
+            flushes: 0,
+        };
+        assert!(matches!(
+            write_line_checked(&mut writer, "Fnet 输出测试"),
+            LineOutcome::Ok
+        ));
+        assert_eq!(String::from_utf8(writer.data).unwrap(), "Fnet 输出测试\n");
+        assert_eq!(writer.flushes, 1);
+    }
+
+    #[test]
+    fn write_line_checked_classifies_broken_pipe_without_panicking() {
+        let mut writers = [
+            FailingWriter::on_write(std::io::ErrorKind::BrokenPipe),
+            FailingWriter::on_write_call(std::io::ErrorKind::BrokenPipe, 2),
+            FailingWriter::on_flush(std::io::ErrorKind::BrokenPipe),
+        ];
+        for writer in &mut writers {
+            assert!(
+                matches!(write_line_checked(writer, "hello"), LineOutcome::BrokenPipe),
+                "expected BrokenPipe"
+            );
+        }
+    }
+
+    #[test]
+    fn write_line_checked_reports_other_io_errors_without_panicking() {
+        for (mut writer, kind) in [
+            (
+                FailingWriter::on_write(std::io::ErrorKind::PermissionDenied),
+                std::io::ErrorKind::PermissionDenied,
+            ),
+            (
+                FailingWriter::on_write_call(std::io::ErrorKind::Other, 2),
+                std::io::ErrorKind::Other,
+            ),
+            (
+                FailingWriter::on_flush(std::io::ErrorKind::PermissionDenied),
+                std::io::ErrorKind::PermissionDenied,
+            ),
+        ] {
+            match write_line_checked(&mut writer, "hello") {
+                LineOutcome::Failed(err) => assert_eq!(err.kind(), kind),
+                other => panic!("expected Failed({kind:?}), got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn line_exit_code_keeps_success_and_broken_pipe_quiet() {
+        let mut diagnostics = Vec::new();
+        assert_eq!(
+            line_exit_code(LineOutcome::Ok, "stdout", &mut diagnostics),
+            None
+        );
+        assert_eq!(
+            line_exit_code(LineOutcome::BrokenPipe, "stdout", &mut diagnostics),
+            Some(0)
+        );
+        assert!(diagnostics.is_empty());
+    }
+
+    #[test]
+    fn line_exit_code_reports_io_error_to_stderr_and_exits_nonzero() {
+        let mut diagnostics = Vec::new();
+        let err = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
+        let code = line_exit_code(LineOutcome::Failed(err), "stdout", &mut diagnostics);
+        assert_eq!(code, Some(1));
+        let text = String::from_utf8(diagnostics).unwrap();
+        assert!(text.contains("写入 stdout 失败"), "{text}");
+        assert!(text.contains("denied"), "{text}");
+        assert!(text.ends_with('\n'), "{text}");
+    }
+
+    #[test]
+    fn line_exit_code_survives_failing_diagnostic_stream() {
+        let mut diagnostics = FailingWriter::on_write(std::io::ErrorKind::BrokenPipe);
+        let err = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
+        assert_eq!(
+            line_exit_code(LineOutcome::Failed(err), "stderr", &mut diagnostics),
+            Some(1)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_line_checked_detects_real_closed_stream() {
+        use std::os::unix::net::UnixStream;
+
+        let (reader, writer) = UnixStream::pair().expect("unix socket pair");
+        drop(reader);
+        assert!(matches!(
+            write_line_checked(writer, "hello"),
+            LineOutcome::BrokenPipe
+        ));
+    }
 }
