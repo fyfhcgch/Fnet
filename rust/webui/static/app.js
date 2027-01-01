@@ -80,6 +80,17 @@
       drop_hint: "支持一次拖入多个文件并进入批量队列（pcap / pcapng / cap / dmp / etl，或 log / txt / jsonl / csv）",
       use_path: "使用", start: "开始分析", pause: "暂停", cancel: "取消",
       live: "实时抓包", compare: "对比两个任务",
+      compare_base: "基准任务", compare_target: "对比任务",
+      compare_added: "新增", compare_removed: "消失", compare_common: "共有",
+      compare_summary_counts: "基准 {base} 条，对比 {target} 条；新增 {added} 条，消失 {removed} 条，共有 {common} 条",
+      compare_truncated_note: "部分分组条目超过上限，已截断",
+      compare_none: "（无）",
+      compare_copy: "复制摘要", compare_csv: "下载 CSV", compare_html: "下载 HTML",
+      compare_copied: "对比摘要已复制",
+      compare_copy_failed: "复制失败，请手动选择文本",
+      compare_csv_downloaded: "对比 CSV 已下载",
+      compare_html_downloaded: "对比 HTML 已下载",
+      compare_download_failed: "下载失败：{error}",
       settings_webshell: "Webshell 解密设置", settings_shiro: "Shiro 解密设置",
       settings_winrm: "WinRM 解密设置", settings_sql: "SQL 盲注设置",
       settings_log: "日志关联设置",
@@ -439,6 +450,17 @@
       drop_hint: "Multiple files are queued for a batch run (pcap / pcapng / cap / dmp / etl, or log / txt / jsonl / csv)",
       use_path: "Use", start: "Start", pause: "Pause", cancel: "Cancel",
       live: "Live capture", compare: "Compare jobs",
+      compare_base: "Baseline", compare_target: "Target",
+      compare_added: "Added", compare_removed: "Removed", compare_common: "Common",
+      compare_summary_counts: "Baseline {base}, target {target}; added {added}, removed {removed}, common {common}",
+      compare_truncated_note: "Some groups exceeded the limit and were truncated",
+      compare_none: "(none)",
+      compare_copy: "Copy summary", compare_csv: "Download CSV", compare_html: "Download HTML",
+      compare_copied: "Comparison summary copied",
+      compare_copy_failed: "Copy failed; select the text manually",
+      compare_csv_downloaded: "Comparison CSV downloaded",
+      compare_html_downloaded: "Comparison HTML downloaded",
+      compare_download_failed: "Download failed: {error}",
       settings_webshell: "Webshell decryption", settings_shiro: "Shiro decryption",
       settings_winrm: "WinRM decryption", settings_sql: "Blind SQL injection",
       settings_log: "Log correlation",
@@ -5960,6 +5982,112 @@
   }
 
   /* ------------------------------------------------------- compare / rules */
+  function buildCompareSummary(data) {
+    const counts = data.counts || {};
+    const baseId = String(data.base || "");
+    const targetId = String(data.target || "");
+    const baseName = data.base_name || baseId;
+    const targetName = data.target_name || targetId;
+    const lines = [];
+    lines.push(`${t("compare_base")}: ${baseName} (${baseId.slice(0, 8)})`);
+    lines.push(`${t("compare_target")}: ${targetName} (${targetId.slice(0, 8)})`);
+    lines.push(t("compare_summary_counts")
+      .replace("{base}", String(counts.base || 0))
+      .replace("{target}", String(counts.target || 0))
+      .replace("{added}", String(counts.added || 0))
+      .replace("{removed}", String(counts.removed || 0))
+      .replace("{common}", String(counts.common || 0)));
+    if (data.truncated) lines.push(t("compare_truncated_note"));
+    const section = (labelKey, items) => {
+      const list = Array.isArray(items) ? items : [];
+      lines.push("", `== ${t(labelKey)} (${list.length}) ==`);
+      if (!list.length) {
+        lines.push(`  ${t("compare_none")}`);
+        return;
+      }
+      list.forEach((item) => {
+        lines.push(`  [${item.kind || "other"}] ${item.summary || ""}`);
+      });
+    };
+    section("compare_added", data.added);
+    section("compare_removed", data.removed);
+    section("compare_common", data.common);
+    return lines.join("\n");
+  }
+
+  function compareDownloadFilename(header, base, target, format) {
+    const fallback = `fnet-compare-${base}-${target}.${format}`;
+    const text = String(header || "");
+    const star = /filename\*=UTF-8''([^;]+)/i.exec(text);
+    if (star) {
+      try {
+        return decodeURIComponent(star[1].trim());
+      } catch (error) {}
+    }
+    const plain = /filename(?!\*)=\s*"?([^";]+)"?/i.exec(text);
+    return plain ? plain[1].trim() : fallback;
+  }
+
+  function downloadBlob(filename, blob) {
+    const href = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = href;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(href), 4000);
+  }
+
+  async function copyCompareSummary(text) {
+    if (!text) {
+      toast(msg("没有可复制的对比摘要", "No comparison summary to copy"), "warn");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(t("compare_copied"), "good", 1800);
+    } catch (error) {
+      toast(t("compare_copy_failed"), "warn");
+    }
+  }
+
+  async function downloadCompareExport(base, target, format, button) {
+    if (button && button.disabled) return;
+    if (button) {
+      button.disabled = true;
+      button.setAttribute("aria-busy", "true");
+    }
+    try {
+      const url = `/api/compare?base=${encodeURIComponent(base)}`
+        + `&target=${encodeURIComponent(target)}&format=${encodeURIComponent(format)}`;
+      const response = await fetch(url, { headers: { "X-Fnet-Token": TOKEN } });
+      const type = response.headers.get("content-type") || "";
+      if (!response.ok) {
+        let message = `HTTP ${response.status}`;
+        if (type.includes("application/json")) {
+          const data = await response.json();
+          message = data.error || message;
+        }
+        throw new Error(message);
+      }
+      const blob = await response.blob();
+      const filename = compareDownloadFilename(
+        response.headers.get("content-disposition"), base, target, format);
+      downloadBlob(filename, blob);
+      toast(t(format === "csv" ? "compare_csv_downloaded" : "compare_html_downloaded"),
+        "good", 2000);
+    } catch (error) {
+      const detail = (error && error.message) || String(error);
+      toast(t("compare_download_failed").replace("{error}", () => detail), "error", 7000);
+    } finally {
+      if (button) {
+        button.disabled = false;
+        button.removeAttribute("aria-busy");
+      }
+    }
+  }
+
   async function openCompareDialog() {
     let jobs = state.history || [];
     if (jobs.length < 2) {
@@ -5997,29 +6125,33 @@
         "warn");
       return;
     }
+    const base = values.base;
+    const target = values.target;
     try {
-      const data = await api(`/api/compare?base=${encodeURIComponent(values.base)}`
-        + `&target=${encodeURIComponent(values.target)}`);
-      const counts = data.counts || {};
-      const lines = [];
-      lines.push(state.language === "en"
-        ? `Added ${counts.added || 0}, removed ${counts.removed || 0}, `
-          + `common ${counts.common || 0}`
-        : `新增 ${counts.added || 0} 条，消失 ${counts.removed || 0} 条，`
-          + `共有 ${counts.common || 0} 条`);
-      const section = (label, items) => {
-        if (!items || !items.length) return;
-        lines.push("", `== ${label} ==`);
-        items.slice(0, 80).forEach((item) => {
-          lines.push(`  [${item.kind}] ${item.summary || ""}`);
-        });
-      };
-      section(state.language === "en" ? "Added" : "新增", data.added);
-      section(state.language === "en" ? "Removed" : "消失", data.removed);
+      const data = await api(`/api/compare?base=${encodeURIComponent(base)}`
+        + `&target=${encodeURIComponent(target)}`);
+      const summary = buildCompareSummary(data);
       await openModal({
         title: state.language === "en" ? "Comparison" : "任务对比",
-        text: lines.join("\n"), hideCancel: true,
-        okText: state.language === "en" ? "Close" : "关闭",
+        text: summary, hideCancel: true,
+        okText: t("close"),
+        extraButtons: [
+          {
+            name: "compare-copy", id: "compare-copy", i18n: "compare_copy",
+            ariaLabelI18n: "compare_copy", className: "compare-export-btn",
+            onClick: () => copyCompareSummary(summary),
+          },
+          {
+            name: "compare-csv", id: "compare-csv", i18n: "compare_csv",
+            ariaLabelI18n: "compare_csv", className: "compare-export-btn",
+            onClick: (button) => downloadCompareExport(base, target, "csv", button),
+          },
+          {
+            name: "compare-html", id: "compare-html", i18n: "compare_html",
+            ariaLabelI18n: "compare_html", className: "compare-export-btn",
+            onClick: (button) => downloadCompareExport(base, target, "html", button),
+          },
+        ],
       });
     } catch (error) {
       toast(error.message, "error", 8000);
@@ -7383,7 +7515,25 @@
       const button = document.createElement("button");
       button.type = "button";
       button.className = "ghost modal-extra";
-      button.textContent = spec.label || spec.name;
+      if (spec.id) button.id = spec.id;
+      if (spec.className) button.className += ` ${spec.className}`;
+      if (spec.i18n) {
+        button.dataset.i18n = spec.i18n;
+        button.textContent = t(spec.i18n);
+      } else {
+        button.textContent = spec.label || spec.name;
+      }
+      if (spec.ariaLabelI18n) {
+        button.dataset.i18nAriaLabel = spec.ariaLabelI18n;
+        button.setAttribute("aria-label", t(spec.ariaLabelI18n));
+      } else if (spec.ariaLabel) {
+        button.setAttribute("aria-label", spec.ariaLabel);
+      }
+      if (spec.titleI18n) {
+        button.dataset.i18nTitle = spec.titleI18n;
+        button.title = t(spec.titleI18n);
+      }
+      if (spec.disabled) button.disabled = true;
       button.addEventListener("click", () => {
         if (typeof spec.onClick === "function") spec.onClick(button);
         else closeModal({ __action: spec.name });

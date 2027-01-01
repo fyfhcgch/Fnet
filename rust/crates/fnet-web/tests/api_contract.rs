@@ -458,6 +458,219 @@ async fn security_headers_and_cache_policy_on_static_api_reports_and_downloads()
 }
 
 #[tokio::test]
+async fn compare_export_csv_html_headers_and_errors_contract() {
+    let (dir, state) = test_state();
+    let router = build_router(state);
+    let base_log = write_log(
+        dir.path(),
+        "compare_base.log",
+        concat!(
+            "2026-01-02T03:04:05Z info user=alice flag{common_flag} msg=\"<script>alert('base')</script>, keep\"\n",
+            "2026-01-02T03:04:06Z warn user=alice flag{removed_flag} msg=gone\n",
+        ),
+    );
+    let target_log = write_log(
+        dir.path(),
+        "compare_target.log",
+        concat!(
+            "2026-01-02T03:04:05Z info user=alice flag{common_flag} msg=\"<script>alert('base')</script>, keep\"\n",
+            "2026-01-02T03:04:07Z error user=bob flag{added_flag} msg=\"<img src=x onerror=alert(1)>, new\"\n",
+        ),
+    );
+    let features = ["checkBox_61", "checkBox_64"];
+    let base_id = analyze(&router, &base_log, &features).await;
+    let target_id = analyze(&router, &target_log, &features).await;
+
+    // Default JSON contract stays unchanged, and format=json matches it.
+    let (status, default_body) =
+        get_json(&router, &format!("/api/compare?base={base_id}&target={target_id}")).await;
+    assert_eq!(status, StatusCode::OK, "{default_body}");
+    assert_eq!(default_body["ok"], true);
+    assert_eq!(default_body["base"], base_id);
+    assert_eq!(default_body["target"], target_id);
+    assert_eq!(default_body["base_name"], "compare_base.log");
+    assert_eq!(default_body["target_name"], "compare_target.log");
+    for key in ["added", "removed", "common"] {
+        assert!(default_body[key].is_array(), "{default_body}");
+    }
+    assert!(default_body["counts"]["added"].as_u64().unwrap() >= 1);
+    assert!(default_body["counts"]["removed"].as_u64().unwrap() >= 1);
+    assert!(default_body["counts"]["common"].as_u64().unwrap() >= 1);
+    assert!(default_body["kinds"].is_object());
+    assert_eq!(default_body["truncated"], false);
+    let (status, explicit_json) = get_json(
+        &router,
+        &format!("/api/compare?base={base_id}&target={target_id}&format=json"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{explicit_json}");
+    assert_eq!(explicit_json, default_body);
+
+    // CSV export: attachment headers, escaping and row coverage.
+    let (status, headers, bytes) = get(
+        &router,
+        &format!("/api/compare?base={base_id}&target={target_id}&format=csv"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(header(&headers, "content-type"), "text/csv; charset=utf-8");
+    let disposition = header(&headers, "content-disposition");
+    assert!(disposition.starts_with("attachment;"), "{disposition}");
+    assert!(
+        disposition.contains(&format!("fnet-compare-{base_id}-{target_id}.csv")),
+        "{disposition}"
+    );
+    assert_security_headers(&headers);
+    assert_no_store(&headers);
+    let csv = String::from_utf8(bytes).unwrap();
+    assert!(
+        csv.starts_with("change,kind,level,frame,summary,detail,time,capture,feature,checkbox,seq,id,annotation,extra\r\n"),
+        "{csv}"
+    );
+    assert!(csv.ends_with("\r\n"), "{csv}");
+    assert!(csv.contains("added,flag,good,,"), "{csv}");
+    assert!(csv.contains("removed,flag,good,,"), "{csv}");
+    assert!(csv.contains("common,flag,good,,"), "{csv}");
+    assert!(csv.contains("flag{added_flag}"), "{csv}");
+    assert!(csv.contains("flag{removed_flag}"), "{csv}");
+    assert!(csv.contains("flag{common_flag}"), "{csv}");
+    assert!(
+        csv.contains("msg=\"\"<script>alert('base')</script>, keep\"\"\""),
+        "{csv}"
+    );
+    assert!(
+        csv.contains("\"error 1（50.0%）\nwarn 1（50.0%）\""),
+        "{csv}"
+    );
+    let expected_rows = 1 + ["added", "removed", "common"]
+        .iter()
+        .map(|key| default_body[key].as_array().unwrap().len())
+        .sum::<usize>();
+    assert_eq!(csv.matches("\r\n").count(), expected_rows, "{csv}");
+
+    // HTML export: self-contained report, escaping, CSP and headers.
+    let (status, headers, bytes) = get(
+        &router,
+        &format!("/api/compare?base={base_id}&target={target_id}&format=html"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(header(&headers, "content-type"), "text/html; charset=utf-8");
+    let disposition = header(&headers, "content-disposition");
+    assert!(disposition.starts_with("attachment;"), "{disposition}");
+    assert!(
+        disposition.contains(&format!("fnet-compare-{base_id}-{target_id}.html")),
+        "{disposition}"
+    );
+    assert_security_headers(&headers);
+    assert_no_store(&headers);
+    assert_eq!(
+        header(&headers, "content-security-policy"),
+        "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
+    );
+    let html = String::from_utf8(bytes).unwrap();
+    assert!(html.starts_with("<!doctype html>"), "{html}");
+    assert!(html.contains("<html lang=\"zh-CN\">"), "{html}");
+    assert!(html.contains("Fnet 任务对比报告"), "{html}");
+    assert!(html.contains("统计摘要"), "{html}");
+    assert!(
+        html.contains("compare-added")
+            && html.contains("compare-removed")
+            && html.contains("compare-common"),
+        "{html}"
+    );
+    assert!(html.contains("<table>"), "{html}");
+    assert!(html.contains("@media print"), "{html}");
+    assert!(
+        html.contains("&lt;script&gt;alert(&#x27;base&#x27;)&lt;/script&gt;"),
+        "{html}"
+    );
+    assert!(html.contains("&lt;img src=x onerror=alert(1)&gt;"), "{html}");
+    assert!(!html.contains("<script"), "{html}");
+    assert!(!html.contains("<img"), "{html}");
+    assert!(!html.contains("http://") && !html.contains("https://"), "{html}");
+
+    // Empty sections, case-insensitive format names and self-comparison.
+    let (status, headers, bytes) = get(
+        &router,
+        &format!("/api/compare?base={base_id}&target={base_id}&format=HTML"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(header(&headers, "content-type"), "text/html; charset=utf-8");
+    let same_html = String::from_utf8(bytes).unwrap();
+    assert!(same_html.contains("data-truncated=\"false\""), "{same_html}");
+    assert!(same_html.contains("（无）"), "{same_html}");
+    assert!(same_html.contains("flag{common_flag}"), "{same_html}");
+    let (status, headers, _bytes) = get(
+        &router,
+        &format!("/api/compare?base={base_id}&target={target_id}&format=CSV"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(header(&headers, "content-type"), "text/csv; charset=utf-8");
+
+    // Unsupported format, missing ids, unknown jobs and token enforcement.
+    let (status, body) = get_json(
+        &router,
+        &format!("/api/compare?base={base_id}&target={target_id}&format=xml"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["ok"], false);
+    assert_eq!(body["error"], "format 仅支持 json、csv 或 html");
+    for format in ["csv", "html"] {
+        let (status, body) =
+            get_json(&router, &format!("/api/compare?base={base_id}&format={format}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"], "需要 base 和 target 任务 ID");
+        let (status, body) = get_json(
+            &router,
+            &format!("/api/compare?base=0123456789abcdef&target=fedcba9876543210&format={format}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(body["error"], "任务不存在");
+        let (status, headers, bytes) = get_no_token(
+            &router,
+            &format!("/api/compare?base={base_id}&target={target_id}&format={format}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_security_headers(&headers);
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["ok"], false);
+        assert_eq!(body["error"], "无效的访问令牌，请刷新页面");
+        let (status, _headers, bytes) = send(
+            &router,
+            "GET",
+            &format!(
+                "/api/compare?base={base_id}&target={target_id}&format={format}&token=wrong"
+            ),
+            None,
+            &[],
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "无效的访问令牌，请刷新页面");
+        let (status, _headers, _bytes) = send(
+            &router,
+            "GET",
+            &format!(
+                "/api/compare?base={base_id}&target={target_id}&format={format}&token={TOKEN}"
+            ),
+            None,
+            &[],
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+}
+
+#[tokio::test]
 async fn rules_endpoints_upload_query_clear_and_errors() {
     let (dir, state) = test_state();
     let router = build_router(state.clone());
