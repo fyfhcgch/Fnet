@@ -3,7 +3,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use fnet_core::context::FeatureContext;
 use fnet_core::pcap::hex_to_bytes;
-use fnet_core::tshark;
 use fnet_core::flag::find_flags as core_find_flags;
 
 use crate::codec;
@@ -1684,31 +1683,17 @@ pub fn ftp(ctx: &mut FeatureContext) {
     payload_rows(ctx, "FTP 数据通道", "ftp-data", &["data.data"], 800);
 }
 
-fn conversations(path: &str, pcap: &str, proto: &str) -> String {
-    let cmd = vec![
-        path.to_string(),
-        "-r".to_string(),
-        pcap.to_string(),
-        "-q".to_string(),
-        "-z".to_string(),
-        format!("conv,{proto}"),
-    ];
-    let (code, out) = tshark::run(&cmd, 600, None, None, false, None);
-    if code == 0 {
-        out
-    } else {
-        String::new()
-    }
-}
-
 pub fn udp(ctx: &mut FeatureContext) {
     if ctx.tshark.is_none() {
         ctx.report("该功能需要 tshark", "error");
         return;
     }
     ctx.report("===== UDP 会话 =====", "good");
-    let path = ctx.tshark.as_ref().unwrap().path.clone();
-    let output = conversations(&path, &ctx.pcap, "udp");
+    let output = ctx
+        .tshark
+        .as_ref()
+        .unwrap()
+        .conversation_output(&ctx.pcap, "udp", Some(&ctx.cancel));
     for line in output.lines() {
         if !line.trim().is_empty() {
             ctx.report(line, "info");
@@ -1725,8 +1710,11 @@ pub fn tcp(ctx: &mut FeatureContext) {
         return;
     }
     ctx.report("===== TCP 会话 =====", "good");
-    let path = ctx.tshark.as_ref().unwrap().path.clone();
-    let output = conversations(&path, &ctx.pcap, "tcp");
+    let output = ctx
+        .tshark
+        .as_ref()
+        .unwrap()
+        .conversation_output(&ctx.pcap, "tcp", Some(&ctx.cancel));
     for line in output.lines() {
         if !line.trim().is_empty() {
             ctx.report(line, "info");

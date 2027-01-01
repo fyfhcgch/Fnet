@@ -1062,7 +1062,7 @@ pub fn decrypt(ctx: &mut FeatureContext) {
     let rows = if !display_filter.is_empty() {
         query_cache::rows(ctx, &fields, &display_filter, 200_000, None)
     } else {
-        query_cache::rows(ctx, &fields, "http.request", 200_000, None)
+        query_cache::http_request_rows(ctx, &fields, 200_000)
     };
     if rows.is_empty() {
         ctx.report("没有发现 HTTP 请求", "warn");

@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -35,6 +35,7 @@ pub const DEFAULT_MEMORY_CACHE_ENTRIES: usize = 256;
 pub const DEFAULT_PROTOCOL_CACHE_ENTRIES: usize = 16;
 const CACHE_PRUNE_INTERVAL: f64 = 300.0;
 static CACHE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+const OBJECTS_CACHE_MAGIC: &[u8; 8] = b"FNETOBJ1";
 
 const TOOL_NOISE_PREFIXES: &[&str] = &[
     "Running as user ",
@@ -594,7 +595,12 @@ pub fn prune_cache(
     let mut kept: Vec<(f64, u64, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_file() || path.extension().map(|e| e != "tsv").unwrap_or(true) {
+        let managed = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext == "tsv" || ext == "objects")
+            .unwrap_or(false);
+        if !path.is_file() || !managed {
             continue;
         }
         let Ok(meta) = fs::metadata(&path) else {
@@ -1540,7 +1546,6 @@ impl Drop for TSharkPermit<'_> {
 
 static FIELD_CACHE: OnceLock<Mutex<HashMap<String, Arc<HashSet<String>>>>> = OnceLock::new();
 static FIELD_LOAD_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-static VERSION_CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 
 fn field_cache() -> &'static Mutex<HashMap<String, Arc<HashSet<String>>>> {
     FIELD_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
@@ -1550,14 +1555,21 @@ fn field_load_lock() -> &'static Mutex<()> {
     FIELD_LOAD_LOCK.get_or_init(|| Mutex::new(()))
 }
 
-fn cached_version(path: &str) -> String {
-    let table = VERSION_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(version) = table.lock().get(path) {
-        return version.clone();
+/// Stable identity for a tool binary based on its path and file metadata,
+/// avoiding a `--version` subprocess on every cache lookup.
+fn tool_identity(path: &str) -> String {
+    match fs::metadata(path) {
+        Ok(meta) => {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            format!("{path}\n{}\n{mtime}", meta.len())
+        }
+        Err(_) => format!("{path}\n0\n0"),
     }
-    let version = tool_version(path, 10);
-    table.lock().insert(path.to_string(), version.clone());
-    version
 }
 
 fn sha256_hex(text: &str) -> String {
@@ -1580,6 +1592,7 @@ pub struct TShark {
     pub protocol_prefilter: bool,
     pub log_sink: Option<Arc<dyn LogSink>>,
     limiter: Arc<TSharkLimiter>,
+    cache_root: Option<PathBuf>,
 }
 
 impl TShark {
@@ -1597,6 +1610,7 @@ impl TShark {
             protocol_prefilter: true,
             log_sink: None,
             limiter: Arc::new(TSharkLimiter::new(default_tshark_concurrency())),
+            cache_root: None,
         }
     }
 
@@ -1677,18 +1691,25 @@ impl TShark {
         if cancel.map(|token| token.is_set()).unwrap_or(false) {
             return None;
         }
+        let args = vec![
+            self.path.clone(),
+            "-r".into(),
+            pcap.to_string(),
+            "-q".into(),
+            "-z".into(),
+            "io,phs".into(),
+        ];
+        let cache_path = self.cache_path(&args);
+        if let Some(path) = &cache_path {
+            if let Some(text) = Self::read_cache(path) {
+                if let Some(value) = parse_protocol_hierarchy(&text) {
+                    self.memory_cache.put_protocols(&key, Some(value.clone()));
+                    return Some(value);
+                }
+            }
+        }
         let _permit = self.limiter.acquire();
-        let (code, out) = self.run_tshark(
-            &[
-                self.path.clone(),
-                "-r".into(),
-                pcap.to_string(),
-                "-q".into(),
-                "-z".into(),
-                "io,phs".into(),
-            ],
-            cancel,
-        );
+        let (code, out) = self.run_tshark(&args, cancel);
         drop(_permit);
         if cancel.map(|token| token.is_set()).unwrap_or(false) {
             return None;
@@ -1698,6 +1719,9 @@ impl TShark {
         } else {
             None
         };
+        if let (Some(path), Some(_)) = (&cache_path, &value) {
+            self.store_cached_text(path, &out);
+        }
         self.memory_cache.put_protocols(&key, value.clone());
         value
     }
@@ -1771,13 +1795,13 @@ impl TShark {
     }
 
     fn cache_dir(&self) -> PathBuf {
-        paths::cache_dir().join("tshark")
+        match &self.cache_root {
+            Some(dir) => dir.clone(),
+            None => paths::cache_dir().join("tshark"),
+        }
     }
 
-    fn cache_path(&self, args: &[String]) -> Option<PathBuf> {
-        if !self.cache {
-            return None;
-        }
+    fn cache_path_in(cache_dir: &Path, tshark_path: &str, args: &[String]) -> Option<PathBuf> {
         let pos = args.iter().position(|arg| arg == "-r")?;
         let source = args.get(pos + 1)?;
         let meta = fs::metadata(source).ok()?;
@@ -1790,9 +1814,24 @@ impl TShark {
             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let payload = json!([self.path, args, meta.len(), mtime]);
+        let payload = json!([tool_identity(tshark_path), args, meta.len(), mtime]);
         let key = sha256_hex(&serde_json::to_string(&payload).unwrap_or_default());
-        Some(self.cache_dir().join(format!("{key}.tsv")))
+        Some(cache_dir.join(format!("{key}.tsv")))
+    }
+
+    fn cache_path(&self, args: &[String]) -> Option<PathBuf> {
+        if !self.cache {
+            return None;
+        }
+        Self::cache_path_in(&self.cache_dir(), &self.path, args)
+    }
+
+    fn store_cached_text(&self, path: &Path, text: &str) {
+        if crate::report::atomic_write(path, text).is_ok() {
+            if let Some(parent) = path.parent() {
+                schedule_cache_maintenance(parent, self.cache_max_bytes, self.cache_ttl_seconds);
+            }
+        }
     }
 
     fn read_cache(path: &Path) -> Option<String> {
@@ -1839,8 +1878,7 @@ impl TShark {
     }
 
     fn fields_cache_path(&self) -> PathBuf {
-        let version = cached_version(&self.path);
-        let key = sha256_hex(&format!("{}\n{}", self.path, version));
+        let key = sha256_hex(&tool_identity(&self.path));
         self.cache_dir().join(format!("fields_{key}.fields"))
     }
 
@@ -2218,6 +2256,239 @@ impl TShark {
         )
     }
 
+    /// Conversation summary (`-z conv,<proto>`) with the same disk cache
+    /// semantics as field extraction.
+    pub fn conversation_output(
+        &self,
+        pcap: &str,
+        protocol: &str,
+        cancel: Option<&CancelToken>,
+    ) -> String {
+        let args = vec![
+            self.path.clone(),
+            "-r".into(),
+            pcap.to_string(),
+            "-q".into(),
+            "-z".into(),
+            format!("conv,{protocol}"),
+        ];
+        let cache_path = self.cache_path(&args);
+        if let Some(path) = &cache_path {
+            if let Some(text) = Self::read_cache(path) {
+                return text;
+            }
+        }
+        let (code, out) = run(&args, 600, None, cancel, false, None);
+        if code != 0 {
+            return String::new();
+        }
+        if let Some(path) = &cache_path {
+            self.store_cached_text(path, &out);
+        }
+        out
+    }
+
+    fn export_cache_path(&self, pcap: &str, protocol: &str) -> Option<PathBuf> {
+        if !self.cache {
+            return None;
+        }
+        let meta = fs::metadata(pcap).ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let payload = json!([
+            "export-objects",
+            tool_identity(&self.path),
+            protocol,
+            meta.len(),
+            mtime
+        ]);
+        let key = sha256_hex(&serde_json::to_string(&payload).unwrap_or_default());
+        Some(self.cache_dir().join(format!("{key}.objects")))
+    }
+
+    fn relative_object_path(base: &Path, path: &Path) -> Option<String> {
+        let rel = path.strip_prefix(base).ok()?;
+        let mut parts: Vec<&str> = Vec::new();
+        for component in rel.components() {
+            match component {
+                Component::Normal(name) => parts.push(name.to_str()?),
+                Component::CurDir => {}
+                _ => return None,
+            }
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join("/"))
+        }
+    }
+
+    fn collect_object_files(
+        base: &Path,
+        directory: &Path,
+        out: &mut Vec<(String, PathBuf)>,
+    ) -> bool {
+        let Ok(entries) = fs::read_dir(directory) else {
+            return true;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_dir = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
+            if is_dir {
+                if !Self::collect_object_files(base, &path, out) {
+                    return false;
+                }
+            } else if entry.file_type().map(|kind| kind.is_file()).unwrap_or(false)
+                || fs::metadata(&path).map(|meta| meta.is_file()).unwrap_or(false)
+            {
+                let Some(rel) = Self::relative_object_path(base, &path) else {
+                    return false;
+                };
+                out.push((rel, path));
+            }
+        }
+        true
+    }
+
+    fn write_objects_archive(&self, archive: &Path, directory: &Path) -> bool {
+        let mut files: Vec<(String, PathBuf)> = Vec::new();
+        if !Self::collect_object_files(directory, directory, &mut files) {
+            return false;
+        }
+        let mut total: u64 = 0;
+        for (_, path) in &files {
+            let Ok(meta) = fs::metadata(path) else {
+                return false;
+            };
+            total = total.saturating_add(meta.len());
+        }
+        if total > self.cache_max_bytes {
+            return false;
+        }
+        let parent = archive.parent().unwrap_or_else(|| Path::new("."));
+        let _ = fs::create_dir_all(parent);
+        let seq = CACHE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let temp = parent.join(format!(
+            ".{}.{}.{}.tmp",
+            archive
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_else(|| "objects".to_string()),
+            std::process::id(),
+            seq
+        ));
+        let result = (|| -> std::io::Result<()> {
+            let file = fs::File::create(&temp)?;
+            let mut writer = std::io::BufWriter::new(file);
+            writer.write_all(OBJECTS_CACHE_MAGIC)?;
+            writer.write_all(&(files.len() as u32).to_le_bytes())?;
+            // Directory iteration order depends on the host filesystem
+            // (tmpfs lists entries in reverse creation order, ext4 by hash).
+            // Storing and restoring in reverse preserves the original
+            // readdir order on both common layouts.
+            for (rel, path) in files.iter().rev() {
+                let meta = fs::metadata(path)?;
+                let name = rel.as_bytes();
+                writer.write_all(&(name.len() as u32).to_le_bytes())?;
+                writer.write_all(name)?;
+                writer.write_all(&meta.len().to_le_bytes())?;
+                let mut reader = fs::File::open(path)?;
+                let copied = std::io::copy(&mut reader, &mut writer)?;
+                if copied != meta.len() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        "object changed while caching",
+                    ));
+                }
+            }
+            writer.flush()?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&temp);
+            return false;
+        }
+        if fs::rename(&temp, archive).is_err() {
+            let _ = fs::remove_file(&temp);
+            return false;
+        }
+        schedule_cache_maintenance(parent, self.cache_max_bytes, self.cache_ttl_seconds);
+        true
+    }
+
+    fn restore_objects_archive(archive: &Path, directory: &Path) -> bool {
+        let Ok(file) = fs::File::open(archive) else {
+            return false;
+        };
+        let mut reader = BufReader::new(file);
+        let mut magic = [0u8; OBJECTS_CACHE_MAGIC.len()];
+        if reader.read_exact(&mut magic).is_err() || &magic != OBJECTS_CACHE_MAGIC {
+            return false;
+        }
+        let mut count_bytes = [0u8; 4];
+        if reader.read_exact(&mut count_bytes).is_err() {
+            return false;
+        }
+        let count = u32::from_le_bytes(count_bytes) as usize;
+        if count > 1_000_000 {
+            return false;
+        }
+        let _ = fs::create_dir_all(directory);
+        for _ in 0..count {
+            let mut name_len_bytes = [0u8; 4];
+            if reader.read_exact(&mut name_len_bytes).is_err() {
+                return false;
+            }
+            let name_len = u32::from_le_bytes(name_len_bytes) as usize;
+            if name_len == 0 || name_len > 4096 {
+                return false;
+            }
+            let mut name_bytes = vec![0u8; name_len];
+            if reader.read_exact(&mut name_bytes).is_err() {
+                return false;
+            }
+            let Ok(rel) = String::from_utf8(name_bytes) else {
+                return false;
+            };
+            let mut size_bytes = [0u8; 8];
+            if reader.read_exact(&mut size_bytes).is_err() {
+                return false;
+            }
+            let size = u64::from_le_bytes(size_bytes);
+            let mut target = directory.to_path_buf();
+            let mut valid = true;
+            for part in rel.split('/') {
+                if part.is_empty() || part == "." || part == ".." {
+                    valid = false;
+                    break;
+                }
+                target.push(part);
+            }
+            if !valid || target == directory {
+                return false;
+            }
+            if let Some(parent) = target.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let Ok(mut out) = fs::File::create(&target) else {
+                return false;
+            };
+            let mut limited = reader.by_ref().take(size);
+            match std::io::copy(&mut limited, &mut out) {
+                Ok(copied) if copied == size => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+
     pub fn export_objects(
         &self,
         pcap: &str,
@@ -2251,6 +2522,12 @@ impl TShark {
                 }
             }
         }
+        let cache_path = self.export_cache_path(pcap, protocol);
+        if let Some(path) = &cache_path {
+            if path.is_file() && Self::restore_objects_archive(path, directory) {
+                return (0, String::new());
+            }
+        }
         let _permit = self.limiter.acquire();
         let result = run(
             &[
@@ -2267,6 +2544,11 @@ impl TShark {
             None,
         );
         drop(_permit);
+        if result.0 == 0 {
+            if let Some(path) = &cache_path {
+                self.write_objects_archive(path, directory);
+            }
+        }
         result
     }
 }
@@ -2399,6 +2681,7 @@ impl ToolBox {
                 .get_bool("tshark_protocol_prefilter", "config", true),
             log_sink: sink,
             limiter: Arc::new(TSharkLimiter::new(concurrency)),
+            cache_root: None,
         };
         Some(tshark)
     }
@@ -2651,5 +2934,229 @@ mod tests {
             let version = tool_version(&path, 10);
             assert!(!version.is_empty());
         }
+    }
+
+    #[test]
+    fn cache_path_in_tracks_capture_and_tool_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let pcap = dir.path().join("cap.pcap");
+        let tool = dir.path().join("tshark");
+        fs::write(&pcap, b"one").unwrap();
+        fs::write(&tool, b"tool-v1").unwrap();
+        let cache = dir.path().join("cache");
+        let tool_text = tool.to_string_lossy().to_string();
+        let args: Vec<String> = vec![
+            tool_text.clone(),
+            "-r".into(),
+            pcap.to_string_lossy().to_string(),
+            "-q".into(),
+            "-z".into(),
+            "conv,tcp".into(),
+        ];
+        let first = TShark::cache_path_in(&cache, &tool_text, &args).unwrap();
+        assert_eq!(
+            first,
+            TShark::cache_path_in(&cache, &tool_text, &args).unwrap()
+        );
+        assert_eq!(first.extension().and_then(|ext| ext.to_str()), Some("tsv"));
+
+        let file = fs::OpenOptions::new().write(true).open(&pcap).unwrap();
+        let _ = file.set_modified(SystemTime::now() - Duration::from_secs(60));
+        let capture_changed = TShark::cache_path_in(&cache, &tool_text, &args).unwrap();
+        assert_ne!(first, capture_changed);
+
+        fs::write(&tool, b"tool-v2").unwrap();
+        let tool_changed = TShark::cache_path_in(&cache, &tool_text, &args).unwrap();
+        assert_ne!(capture_changed, tool_changed);
+
+        let no_capture = vec!["tshark".to_string(), "--version".to_string()];
+        assert!(TShark::cache_path_in(&cache, "tshark", &no_capture).is_none());
+    }
+
+    #[test]
+    fn prune_cache_handles_object_archives() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = SystemTime::now();
+        for name in ["old.tsv", "old.objects"] {
+            let path = dir.path().join(name);
+            fs::write(&path, b"payload").unwrap();
+            let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+            let _ = file.set_modified(now - Duration::from_secs(1000));
+        }
+        let keep = dir.path().join("keep.txt");
+        fs::write(&keep, b"keep").unwrap();
+        let (removed, freed) = prune_cache(dir.path(), 0, 100.0, None);
+        assert_eq!(removed, 2);
+        assert_eq!(freed, 14);
+        assert!(keep.exists());
+        assert!(!dir.path().join("old.tsv").exists());
+        assert!(!dir.path().join("old.objects").exists());
+    }
+
+    #[cfg(unix)]
+    fn write_stub_script(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
+        let mut perms = fs::metadata(path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(path, perms).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn test_tshark(tool: &Path, cache_root: &Path) -> TShark {
+        let mut tshark = TShark::new(tool.to_string_lossy().to_string());
+        tshark.cache_root = Some(cache_root.to_path_buf());
+        tshark
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fields_cache_path_uses_tool_metadata_without_running_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("invoked");
+        let tool = dir.path().join("tshark");
+        write_stub_script(
+            &tool,
+            &format!("echo invoked > '{}'\nexit 0\n", marker.display()),
+        );
+        let tshark = test_tshark(&tool, &dir.path().join("cache"));
+        let path = tshark.fields_cache_path();
+        assert!(path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.starts_with("fields_") && name.ends_with(".fields"))
+            .unwrap_or(false));
+        assert!(!marker.exists(), "fields_cache_path must not spawn tshark");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn protocols_disk_cache_reuses_and_invalidates() {
+        let dir = tempfile::tempdir().unwrap();
+        let pcap = dir.path().join("cap.pcap");
+        fs::write(&pcap, b"pcap").unwrap();
+        let tool = dir.path().join("tshark");
+        let calls = dir.path().join("calls.log");
+        write_stub_script(
+            &tool,
+            "echo call >> \"$(dirname \"$0\")/calls.log\"\ncat <<'EOF'\neth              frames:1 bytes:10\n  ip             frames:1 bytes:10\n  udp            frames:1 bytes:10\n    dns          frames:1 bytes:10\nEOF\n",
+        );
+        let cache_root = dir.path().join("cache");
+        let pcap_text = pcap.to_string_lossy().to_string();
+        let call_count = || {
+            fs::read_to_string(&calls)
+                .map(|text| text.lines().count())
+                .unwrap_or(0)
+        };
+
+        let first = test_tshark(&tool, &cache_root);
+        assert!(first
+            .protocols(&pcap_text, None)
+            .unwrap()
+            .contains("dns"));
+        assert_eq!(call_count(), 1);
+
+        let second = test_tshark(&tool, &cache_root);
+        assert!(second
+            .protocols(&pcap_text, None)
+            .unwrap()
+            .contains("dns"));
+        assert_eq!(call_count(), 1, "fresh process should reuse disk cache");
+
+        let file = fs::OpenOptions::new().write(true).open(&pcap).unwrap();
+        let _ = file.set_modified(SystemTime::now() - Duration::from_secs(60));
+        let third = test_tshark(&tool, &cache_root);
+        assert!(third
+            .protocols(&pcap_text, None)
+            .unwrap()
+            .contains("dns"));
+        assert_eq!(call_count(), 2, "capture change must invalidate cache");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn conversation_output_disk_cache_reuses_and_invalidates() {
+        let dir = tempfile::tempdir().unwrap();
+        let pcap = dir.path().join("cap.pcap");
+        fs::write(&pcap, b"pcap").unwrap();
+        let tool = dir.path().join("tshark");
+        let calls = dir.path().join("calls.log");
+        write_stub_script(
+            &tool,
+            "echo call >> \"$(dirname \"$0\")/calls.log\"\nprintf 'TCP Conversations\n10.0.0.1:1 <-> 10.0.0.2:2\n'\n",
+        );
+        let cache_root = dir.path().join("cache");
+        let pcap_text = pcap.to_string_lossy().to_string();
+        let call_count = || {
+            fs::read_to_string(&calls)
+                .map(|text| text.lines().count())
+                .unwrap_or(0)
+        };
+
+        let first = test_tshark(&tool, &cache_root);
+        assert!(first
+            .conversation_output(&pcap_text, "tcp", None)
+            .contains("Conversations"));
+        assert_eq!(call_count(), 1);
+
+        let second = test_tshark(&tool, &cache_root);
+        assert!(second
+            .conversation_output(&pcap_text, "tcp", None)
+            .contains("Conversations"));
+        assert_eq!(call_count(), 1);
+
+        let file = fs::OpenOptions::new().write(true).open(&pcap).unwrap();
+        let _ = file.set_modified(SystemTime::now() - Duration::from_secs(60));
+        let third = test_tshark(&tool, &cache_root);
+        assert!(third
+            .conversation_output(&pcap_text, "tcp", None)
+            .contains("Conversations"));
+        assert_eq!(call_count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_objects_disk_cache_restores_and_invalidates() {
+        let dir = tempfile::tempdir().unwrap();
+        let pcap = dir.path().join("cap.pcap");
+        fs::write(&pcap, b"pcap").unwrap();
+        let tool = dir.path().join("tshark");
+        let calls = dir.path().join("calls.log");
+        write_stub_script(
+            &tool,
+            "echo call >> \"$(dirname \"$0\")/calls.log\"\nd=\"\"\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    http,*) d=\"${arg#http,}\" ;;\n  esac\ndone\nif [ -n \"$d\" ]; then\n  mkdir -p \"$d/sub\"\n  printf 'hello' > \"$d/a.txt\"\n  printf 'world' > \"$d/sub/b.bin\"\nfi\nexit 0\n",
+        );
+        let cache_root = dir.path().join("cache");
+        let pcap_text = pcap.to_string_lossy().to_string();
+        let call_count = || {
+            fs::read_to_string(&calls)
+                .map(|text| text.lines().count())
+                .unwrap_or(0)
+        };
+
+        let mut first = test_tshark(&tool, &cache_root);
+        first.protocol_prefilter = false;
+        let out1 = dir.path().join("out1");
+        assert_eq!(first.export_objects(&pcap_text, "http", &out1, None).0, 0);
+        assert_eq!(fs::read(out1.join("a.txt")).unwrap(), b"hello");
+        assert_eq!(fs::read(out1.join("sub/b.bin")).unwrap(), b"world");
+        assert_eq!(call_count(), 1);
+
+        let mut second = test_tshark(&tool, &cache_root);
+        second.protocol_prefilter = false;
+        let out2 = dir.path().join("out2");
+        assert_eq!(second.export_objects(&pcap_text, "http", &out2, None).0, 0);
+        assert_eq!(fs::read(out2.join("a.txt")).unwrap(), b"hello");
+        assert_eq!(fs::read(out2.join("sub/b.bin")).unwrap(), b"world");
+        assert_eq!(call_count(), 1, "restored objects should not rerun tshark");
+
+        let file = fs::OpenOptions::new().write(true).open(&pcap).unwrap();
+        let _ = file.set_modified(SystemTime::now() - Duration::from_secs(60));
+        let mut third = test_tshark(&tool, &cache_root);
+        third.protocol_prefilter = false;
+        let out3 = dir.path().join("out3");
+        assert_eq!(third.export_objects(&pcap_text, "http", &out3, None).0, 0);
+        assert_eq!(fs::read(out3.join("a.txt")).unwrap(), b"hello");
+        assert_eq!(call_count(), 2);
     }
 }

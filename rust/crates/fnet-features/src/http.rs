@@ -11,7 +11,8 @@ use fnet_core::context::FeatureContext;
 use fnet_core::pcap::{hex_to_bytes, printable_ratio};
 use regex::Regex;
 
-use crate::common::{clean_cell, tshark_rows};
+use crate::common::clean_cell;
+use crate::query_cache;
 
 pub const FIELDS: &[&str] = &[
     "frame.number",
@@ -242,7 +243,7 @@ pub fn extract(ctx: &mut FeatureContext) {
         return;
     }
     let field_list: Vec<String> = FIELDS.iter().map(|s| s.to_string()).collect();
-    let rows = tshark_rows(ctx, &field_list, "http", 100_000, None);
+    let rows = query_cache::rows(ctx, &field_list, "http", 100_000, None);
     if rows.is_empty() {
         ctx.report("未发现 HTTP 流量", "warn");
         return;

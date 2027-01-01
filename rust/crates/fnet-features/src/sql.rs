@@ -126,13 +126,7 @@ fn pair_rows(reqs: Vec<Vec<String>>, resps: Vec<Vec<String>>) -> Vec<Pair> {
 }
 
 fn pairs(ctx: &FeatureContext) -> Vec<Pair> {
-    let reqs = query_cache::rows(
-        ctx,
-        &field_list(REQ_FIELDS),
-        "http.request",
-        200_000,
-        None,
-    );
+    let reqs = query_cache::http_request_rows(ctx, &field_list(REQ_FIELDS), 200_000);
     let resps = query_cache::rows(
         ctx,
         &field_list(RESP_FIELDS),
