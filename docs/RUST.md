@@ -4,7 +4,7 @@ Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet`），覆盖
 **57 个复选框功能**、9 个 `protocols.*` 协议处理器与 7 个额外处理器（共 73 个
 已注册 handler），以及 WebUI HTTP API、MCP stdio、PCAP-over-IP 与实时抓包。
 
-> 功能覆盖与输出契约由 `cargo test --workspace --locked` 的 596 项单元/集成/
+> 功能覆盖与输出契约由 `cargo test --workspace --locked` 的 613 项单元/集成/
 > 契约/快照测试与 `tests/data` 样例夹具校验；仓库只包含 Rust 实现、WebUI 前端
 > 静态资源与抓包夹具。
 
@@ -14,7 +14,7 @@ Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet`），覆盖
 
 ```bash
 cd rust
-cargo test --workspace --locked        # 596 项单元/集成/契约/快照测试
+cargo test --workspace --locked        # 613 项单元/集成/契约/快照测试
 cargo build --release --workspace --locked  # 产物：rust/target/release/fnet
 cd ..
 
@@ -61,7 +61,7 @@ FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet --pcap-over-ip 18000
   热点路径含 `query_cache.rs`（进程级有界 tshark 查询缓存）与
   `streams.rs`/`stream.rs`（流重组缓存）。
 - `fnet-web`：axum WebUI HTTP API（`X-Fnet-Token` / `?token=` 鉴权、
-  `/api/health` 与静态资源公开、CSP nonce 注入）、MCP stdio（10 个工具）、
+  `/api/health` 与静态资源公开、CSP nonce 注入）、MCP stdio（13 个工具）、
   PCAP-over-IP 流式接收、实时抓包、任务控制、findings/report/ZIP 流式响应与
   后端缓存、gzip/zlib 解码。
 - `fnet-cli`：`fnet` 二进制，参数解析、无界面运行、WebUI 启动与退出码。
@@ -103,6 +103,10 @@ x86_64，24 线程，tshark 5.0.1，独立 `FNET_HOME`，`tshark_cache=0`，3 �
 | 100 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 43 ms / 44 ms | 14 / 15 MB | 210 |
 | 64 MB 日志 | `checkBox_61..64` / `checkBox_61..65` | 213 ms / 498 ms | 188 MB | 32 |
 
+`--all` 暖态内存/耗时（L4，wait4 maxrss 含子进程峰值，3 次中位）：合成 10 MB
+`synth10.pcap` 冷 4.32→4.05 s、635→337 MB（-47%），暖 371→231 ms（-38%）、
+620→302 MB（-51%）；`bench10` 暖 230→196 ms；`http_ntlm` 冷/暖基本持平。
+
 ## WebUI API、MCP、PCAP-over-IP 与任务控制
 
 - 元数据与配置：`GET /api/meta`、`GET/POST /api/config`（热更新到后续任务与
@@ -131,7 +135,8 @@ x86_64，24 线程，tshark 5.0.1，独立 `FNET_HOME`，`tshark_cache=0`，3 �
   自动收尾）；
 - MCP stdio：`fnet --mcp` 暴露 `list_features`、`analyze`、`get_findings`、
   `get_packet`、`follow_stream`、`compare_jobs`、`get_report`、`resume_job`、
-  `list_jobs`、`decode` 10 个工具；
+  `list_jobs`、`decode`、`get_topology`、`get_annotations`、`set_annotation`
+  13 个工具；
 - PCAP-over-IP：`fnet --pcap-over-ip PORT` 校验 pcap/pcapng 流、流式落盘
   `<FNET_HOME>/cache/pcap-over-ip/`（512 MiB 上限，失败/截断清理）并自动创建
   分析任务。
@@ -147,15 +152,17 @@ x86_64，24 线程，tshark 5.0.1，独立 `FNET_HOME`，`tshark_cache=0`，3 �
   `Sec-Fetch-Site: cross-site`；`allowed_hosts` 配置支持自定义/反代白名单。
 - 管道安全输出：`fnet-web::output` 与 `fnet-core::output` 提供 BrokenPipe 不
   panic 的行写入 helper，覆盖 WebUI 启动横幅、MCP stdio、PCAP-over-IP、logger
-  echo、tshark echo 与 `fnet-bench`。
+  echo、tshark echo 与 `fnet-bench`；`fnet-cli` 的 `write_line_checked` 对
+  BrokenPipe 安静退出 0，其它 I/O 错误向 stderr 写诊断并退出 1，不再 panic。
 
 ### WebUI 前端
 
 前端静态资源位于 `rust/webui/static/{index.html,style.css,app.js}`：暖中性色 +
 陶土红强调色的五套高对比主题（暖夜/暖昼/浅樱/暮玫/莓紫），完整中英文 UI 文案
 （证据/日志/报告正文保持中文），顶栏 disclosure 菜单、弹窗/移动抽屉焦点陷阱与
-焦点归还、结果表头键盘排序与 `aria-sort`、时间线键盘/拖拽缩放框选、拓扑键盘
-下钻；findings 过滤/排序缓存与虚拟滚动（1500 条仅渲染约 15 行 DOM），切换
+焦点归还、结果表头键盘排序与 `aria-sort`、时间线键盘选桶（`listbox`/`option`、
+`aria-activedescendant`、live region）/方向键选择/Enter 或空格下钻/拖拽缩放框选、
+拓扑键盘下钻；findings 过滤/排序缓存与虚拟滚动（1500 条仅渲染约 15 行 DOM），切换
 标签页保留筛选/页码/选择/滚动位置；日志过滤正则单次编译与批量 DOM 渲染，
   日志区采用分页窗口（每页最多 1000 行）+ 分批渲染 + 新日志/阅读位置保护，
   支持加载更早、回到最新与全量复制/导出；i18n 覆盖占位符/aria/title/动态内容
@@ -183,7 +190,7 @@ x86_64，24 线程，tshark 5.0.1，独立 `FNET_HOME`，`tshark_cache=0`，3 �
 - 需要 Rust stable 与 `tshark`；依赖已提交 `rust/Cargo.lock`，可锁定构建。
 - CI（`.github/workflows/ci.yml`）：
   - `Rust workspace`：ubuntu-24.04 安装 tshark 后执行
-    `cargo test --workspace --locked`（596 项）、`cargo build --release --workspace
+    `cargo test --workspace --locked`（613 项）、`cargo build --release --workspace
     --locked` 与 `fnet` CLI 冒烟（`--list-features`、`tests/data/http_ntlm.pcap`）；
   - `cross-platform`：macOS arm64 与 Windows x86_64 原生 runner 执行 release 构建
     与 `--version`/`--list-features`/`--doctor` 冒烟；

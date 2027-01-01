@@ -56,7 +56,7 @@ WebUI 顶栏可切换中文 / English（菜单、设置、结果表、历史、�
 `Esc` 取消，分析过程中可在功能边界暂停/继续，也可在“任务历史”里对比两个任务
 的结果。工具栏的“实时抓包”会枚举 `tshark -D` 的网卡，停止后可直接送入分析。
 常用快捷键：`Ctrl+K` 聚焦功能搜索，`Ctrl+Enter` 开始分析，`Esc` 关闭弹窗/取消
-拖拽；顶栏菜单、结果表头排序、时间线缩放/平移/框选与拓扑节点均支持键盘操作。
+拖拽；顶栏菜单、结果表头排序、时间线选桶/缩放/平移/框选与拓扑节点均支持键盘操作。
 WebUI 响应统一带 `X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options`、
 `Permissions-Policy` 安全头；`/api/*` 与首页 `Cache-Control: no-store`，静态资源
 使用 `no-cache` + ETag（未变更返回 304）。回环绑定仅接受
@@ -109,7 +109,7 @@ fnet -C capture.pcapng --features checkBox_30 --rules rules.yar
 fnet --resume <job-id>
 fnet --compare <base-job-id> <target-job-id> --json
 
-# MCP stdio 服务器：把功能列表/分析/findings/帧上下文/跟随流/报告/对比/续跑/历史/文本解码暴露为 10 个 MCP 工具（JSON-RPC 2.0）
+# MCP stdio 服务器：把功能列表/分析/findings/帧上下文/跟随流/报告/对比/续跑/历史/文本解码/拓扑/标注暴露为 13 个 MCP 工具（JSON-RPC 2.0）
 fnet --mcp
 # 预载默认抓包或日志，analyze 工具可省略 pcap_path
 fnet --mcp capture.pcapng
@@ -155,7 +155,7 @@ fnet --clean-cache
 | 分析结果   | 凭据、哈希、flag、导出文件等汇总为表格：新增“时间”列、默认按时间倒序，支持筛选、搜索、分页、虚拟滚动、列显示/隐藏、批量复制、按帧号跳转与 CSV 导出 |
 | 任务历史   | 保存历次分析记录，可回看报告、一键重跑、对比两个任务的 findings diff 或删除                                      |
 | 批量队列   | 一次拖入多个抓包或日志，按并发数排队执行，可暂停/继续、拖拽排序、逐包查看日志、取消并合并报告                        |
-| 统计图表   | 流量时间线、协议分层、Top 会话与会话拓扑；日志任务同样可用（级别分层、Top 实体与「实体统计」维度卡片），时间线支持缩放/框选与点击下钻，图表可导出 SVG/PNG |
+| 统计图表   | 流量时间线、协议分层、Top 会话与会话拓扑；日志任务同样可用（级别分层、Top 实体与「实体统计」维度卡片），时间线支持缩放/框选、键盘选桶与点击/Enter 下钻，图表可导出 SVG/PNG |
 | 日志区     | 级别过滤、关键字过滤、分页窗口（每页最多 1000 行，加载更早/回到最新/新日志提示）、全量复制与导出、进度与取消；日志中的帧号可点击定位数据包 |
 | 产出区     | 任务结束后列出报告与导出文件，可单文件下载或打包下载；分析结果类文件（findings/log_*.csv 等）不出现在产出列表，详细发现在分析结果与统计图表查看 |
 | 报告导出   | 自动生成 `report.txt` / `report.md` / `report.html`，可自选章节，HTML 可直接打印为 PDF                           |
@@ -226,7 +226,9 @@ tshark，可信抓包跳过不必要的 tshark 探测），日志解析带缓存
 调度（`feature_parallelism` / `tshark_max_concurrency`）、tshark 磁盘/内存/
 进程查询缓存（字段元数据标识、协议层级/会话/导出对象缓存）、HTTP 查询合并与
 派生、TCP 流重组缓存、WebUI findings/report/ZIP 流式与指纹缓存进一步降低多特征
-与大响应耗时；`--all` 暖态与日志关联扫描在 H/J 波继续提速。完整数据与 C/H/J 波
+与大响应耗时；`--all` 暖态与日志关联扫描在 H/J 波继续提速，L4 通过 tshark 磁盘
+缓存流式解析、查询/流重组单飞与紧凑缓存把合成 10 MB `--all` 暖态从 371 ms /
+620 MB 降到 231 ms / 302 MB（RSS -51%），冷态 RSS -47%。完整数据与 C/H/J/L 波
 前后对比见 [`docs/RUST_PERFORMANCE.md`](docs/RUST_PERFORMANCE.md)，说明见
 [`docs/RUST.md`](docs/RUST.md)。
 
@@ -291,17 +293,17 @@ Fnet/
 
 ```bash
 cd rust
-cargo test --workspace --locked   # 596 项单元/集成/契约/快照测试
+cargo test --workspace --locked   # 613 项单元/集成/契约/快照测试
 cargo build --release --workspace --locked  # 产物：rust/target/release/fnet
 cd ..
 node --check rust/webui/static/app.js
 ```
 
-Rust 测试共 596 项：核心基础设施 164 项（含解析器健壮性 9 项与管道安全 4 项）、
-功能处理器与协议/加解密单元测试 309 项 + 日志健壮性 2 项、快照/样例断言 13 项
-（oracle 3、shards 6、w1f 4）、WebUI 87 项（单元 53 + API 契约 10 + MCP 契约 5 +
-跟随流契约 2 + Host/Origin 3 + 管道安全 3 + 响应加固 3 + 静态契约 8）、CLI 18 项
-（单元 3 + 契约 12 + smoke 2 + shards 1）、fnet-bench 3 项。CI 在 ubuntu-24.04 上安装 `tshark` 后
+Rust 测试共 613 项：核心基础设施 166 项（含解析器健壮性 9 项与管道安全 4 项）、
+功能处理器与协议/加解密单元测试 312 项 + 日志健壮性 2 项、快照/样例断言 13 项
+（oracle 3、shards 6、w1f 4）、WebUI 90 项（单元 53 + API 契约 10 + MCP 契约 7 +
+跟随流契约 2 + Host/Origin 3 + 管道安全 3 + 响应加固 3 + 静态契约 9）、CLI 27 项
+（单元 10 + 契约 14 + smoke 2 + shards 1）、fnet-bench 3 项。CI 在 ubuntu-24.04 上安装 `tshark` 后
 运行 `cargo test --workspace --locked`、release 构建与 CLI 冒烟；macOS arm64 与
 Windows x86_64 runner 做 release 构建与 CLI 冒烟；Docker job 构建并冒烟镜像。
 标签 `v*` 或手动触发 `Release` workflow 会为 Linux x86_64、macOS x86_64/aarch64、
