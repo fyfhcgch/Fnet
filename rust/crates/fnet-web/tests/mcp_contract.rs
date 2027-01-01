@@ -86,6 +86,10 @@ fn mcp_tool_schemas_protocol_errors_and_notifications() {
         .as_str()
         .unwrap()
         .contains("set_annotation"));
+    assert!(response["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("get_stats"));
     assert!(server
         .handle_message(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
         .is_none());
@@ -108,7 +112,7 @@ fn mcp_tool_schemas_protocol_errors_and_notifications() {
         .handle_message(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list"}))
         .unwrap();
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 13);
+    assert_eq!(tools.len(), 14);
     let by_name = |name: &str| -> &Value {
         tools
             .iter()
@@ -179,6 +183,42 @@ fn mcp_tool_schemas_protocol_errors_and_notifications() {
         set_annotation["inputSchema"]["properties"]["note"]["type"],
         "string"
     );
+    let get_stats = by_name("get_stats");
+    assert_eq!(get_stats["inputSchema"]["required"], json!(["sub"]));
+    assert_eq!(
+        get_stats["inputSchema"]["properties"]["job_id"]["type"],
+        "string"
+    );
+    assert_eq!(
+        get_stats["inputSchema"]["properties"]["sub"]["enum"],
+        json!([
+            "ports",
+            "http_uri",
+            "ip",
+            "hierarchy",
+            "timeline",
+            "topology",
+            "protocol",
+            "timeline_packets",
+            "entities"
+        ])
+    );
+    for key in [
+        "buckets",
+        "limit",
+        "protocol",
+        "start",
+        "end",
+        "dimension",
+        "success_regex",
+        "fail_regex",
+        "subnet_prefix",
+    ] {
+        assert!(
+            get_stats["inputSchema"]["properties"].get(key).is_some(),
+            "missing get_stats property {key}"
+        );
+    }
 
     let response = server
         .handle_message(json!({
@@ -211,6 +251,7 @@ fn mcp_tool_schemas_protocol_errors_and_notifications() {
         ("get_topology", json!({})),
         ("get_annotations", json!({})),
         ("set_annotation", json!({"seq": 1})),
+        ("get_stats", json!({"sub": "timeline"})),
     ] {
         let result = call_tool(&mut server, tool, arguments);
         assert_eq!(result["ok"], false, "{tool}: {result}");
@@ -1292,4 +1333,351 @@ fn mcp_get_topology_pcap_contract() {
     assert!(text.contains("个节点") && text.contains("条会话"), "{text}");
     let explicit = call_tool(&mut server, "get_topology", json!({"job_id": job_id}));
     assert_eq!(explicit, payload);
+}
+
+fn tool_payload(response: &Value) -> Value {
+    let text = response["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing content text: {response}"));
+    assert_eq!(
+        text,
+        serde_json::to_string_pretty(&response["structuredContent"]).unwrap(),
+        "content text must serialize structuredContent: {response}"
+    );
+    serde_json::from_str(text).unwrap()
+}
+
+#[tokio::test]
+async fn mcp_get_stats_pcap_contracts() {
+    if !tshark_available() {
+        return;
+    }
+    let (dir, state) = test_state();
+    let capture = dir.path().join("http_ntlm.pcap");
+    std::fs::copy(fixture("http_ntlm.pcap"), &capture).unwrap();
+    let pcap_arg = capture.to_string_lossy().to_string();
+    let router = fnet_web::build_router(state.clone());
+    let mut server = server_with(&state, String::new(), None);
+    let summary = call_tool(
+        &mut server,
+        "analyze",
+        json!({"pcap_path": pcap_arg, "features": ["checkBox_10"]}),
+    );
+    assert_eq!(summary["ok"], true, "{summary}");
+    let job_id = summary["job_id"].as_str().unwrap().to_string();
+
+    // Default job + HTTP-consistent timeline payload (content == structuredContent).
+    let response = call_tool_response(&mut server, "get_stats", json!({"sub": "timeline"}));
+    assert_eq!(response["isError"], false, "{response}");
+    let timeline = tool_payload(&response);
+    assert_eq!(timeline["ok"], true, "{timeline}");
+    assert_eq!(timeline["buckets"], 60);
+    assert!(!timeline["points"].as_array().unwrap().is_empty(), "{timeline}");
+    assert!(timeline["total_frames"].as_u64().unwrap() >= 1);
+    let (status, http_timeline) = post_json(
+        &router,
+        "/api/action",
+        json!({"action": "stats", "sub": "timeline", "pcap": pcap_arg}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{http_timeline}");
+    assert_eq!(timeline, http_timeline);
+
+    // Explicit job_id and buckets mirror HTTP parameters.
+    let timeline10 = call_tool(
+        &mut server,
+        "get_stats",
+        json!({"job_id": job_id, "sub": "timeline", "buckets": 10}),
+    );
+    assert_eq!(timeline10["ok"], true, "{timeline10}");
+    assert_eq!(timeline10["buckets"], 10);
+    let (status, http_timeline10) = post_json(
+        &router,
+        "/api/action",
+        json!({"action": "stats", "sub": "timeline", "buckets": 10, "pcap": pcap_arg}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{http_timeline10}");
+    assert_eq!(timeline10, http_timeline10);
+
+    // protocol detail with limit.
+    let protocol = call_tool(
+        &mut server,
+        "get_stats",
+        json!({"sub": "protocol", "protocol": "http", "limit": 5}),
+    );
+    assert_eq!(protocol["ok"], true, "{protocol}");
+    assert_eq!(protocol["protocol"], "http");
+    let packets = protocol["packets"].as_array().unwrap();
+    assert!(!packets.is_empty(), "{protocol}");
+    assert!(packets.len() <= 5, "{protocol}");
+    let (status, http_protocol) = post_json(
+        &router,
+        "/api/action",
+        json!({
+            "action": "stats", "sub": "protocol", "protocol": "http",
+            "limit": 5, "pcap": pcap_arg
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{http_protocol}");
+    assert_eq!(protocol, http_protocol);
+
+    // ports (SYN scan summary).
+    let ports = call_tool(&mut server, "get_stats", json!({"sub": "ports"}));
+    assert_eq!(ports["ok"], true, "{ports}");
+    assert_eq!(ports["count"], 1);
+    assert!(ports["text"].as_str().unwrap().contains("10.0.0.80"));
+    let (status, http_ports) = post_json(
+        &router,
+        "/api/action",
+        json!({"action": "stats", "sub": "ports", "pcap": pcap_arg}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{http_ports}");
+    assert_eq!(ports, http_ports);
+
+    // timeline_packets with start/end/limit from the timeline response.
+    let low = timeline["start"].as_f64().unwrap();
+    let high = timeline["end"].as_f64().unwrap();
+    let packets_in_range = call_tool(
+        &mut server,
+        "get_stats",
+        json!({"sub": "timeline_packets", "start": low, "end": high, "limit": 5}),
+    );
+    assert_eq!(packets_in_range["ok"], true, "{packets_in_range}");
+    let listed = packets_in_range["packets"].as_array().unwrap();
+    assert!(!listed.is_empty(), "{packets_in_range}");
+    assert!(listed.len() <= 5, "{packets_in_range}");
+    let (status, http_packets) = post_json(
+        &router,
+        "/api/action",
+        json!({
+            "action": "stats", "sub": "timeline_packets",
+            "start": low, "end": high, "limit": 5, "pcap": pcap_arg
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{http_packets}");
+    assert_eq!(packets_in_range, http_packets);
+
+    // HTTP unknown stats sub still returns 400 with the original message.
+    let (status, http_unknown) = post_json(
+        &router,
+        "/api/action",
+        json!({"action": "stats", "sub": "bogus", "pcap": pcap_arg}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{http_unknown}");
+    assert_eq!(http_unknown, json!({"ok": false, "error": "未知统计项"}));
+
+    // Missing/invalid sub errors list the supported items.
+    for arguments in [json!({}), json!({"sub": ""}), json!({"sub": null})] {
+        let response = call_tool_response(&mut server, "get_stats", arguments.clone());
+        assert_eq!(response["isError"], true, "{arguments}: {response}");
+        let payload = tool_payload(&response);
+        assert_eq!(payload["ok"], false, "{arguments}: {payload}");
+        let error = payload["error"].as_str().unwrap();
+        assert!(error.contains("缺少 sub 参数"), "{arguments}: {error}");
+        for sub in ["ports", "entities", "timeline_packets"] {
+            assert!(error.contains(sub), "{arguments}: {error}");
+        }
+    }
+    let response = call_tool_response(&mut server, "get_stats", json!({"sub": "bogus"}));
+    assert_eq!(response["isError"], true, "{response}");
+    let payload = tool_payload(&response);
+    assert_eq!(payload["ok"], false);
+    let error = payload["error"].as_str().unwrap();
+    assert!(error.contains("不支持的统计项"), "{error}");
+    assert!(error.contains("bogus"), "{error}");
+    for sub in ["ports", "entities", "timeline_packets"] {
+        assert!(error.contains(sub), "{error}");
+    }
+
+    // Log-only sub on a pcap job is rejected with the pcap support list.
+    let response = call_tool_response(&mut server, "get_stats", json!({"sub": "entities"}));
+    assert_eq!(response["isError"], true, "{response}");
+    let payload = tool_payload(&response);
+    assert_eq!(payload["ok"], false);
+    let error = payload["error"].as_str().unwrap();
+    assert!(error.contains("抓包任务不支持该统计项"), "{error}");
+    assert!(error.contains("entities") && error.contains("ports"), "{error}");
+
+    // Service-level failures surface as tool errors with the service text.
+    let response = call_tool_response(
+        &mut server,
+        "get_stats",
+        json!({"sub": "protocol", "protocol": "bad name!"}),
+    );
+    assert_eq!(response["isError"], true, "{response}");
+    let payload = tool_payload(&response);
+    assert_eq!(payload["error"], "协议名称无效");
+
+    // Unknown job.
+    let response = call_tool_response(
+        &mut server,
+        "get_stats",
+        json!({"job_id": "0123456789abcdef", "sub": "timeline"}),
+    );
+    assert_eq!(response["isError"], true, "{response}");
+    let payload = tool_payload(&response);
+    assert_eq!(payload["ok"], false);
+    assert_eq!(payload["error"], "任务不存在或流量包已被删除");
+}
+
+#[tokio::test]
+async fn mcp_get_stats_log_contracts() {
+    let (dir, state) = test_state();
+    let log = write_log(
+        dir.path(),
+        "mcp_stats.log",
+        "2026-01-02T03:04:05Z info client_ip=10.0.0.7 server=web01 client_id=alice GET /login ok\n\
+         2026-01-02T03:04:06Z warn client_ip=10.0.0.8 server=web01 client_id=bob GET /admin failed\n\
+         2026-01-02T03:04:07Z error client_ip=10.0.0.7 server=web01 client_id=alice GET /admin invalid key\n",
+    );
+    let log_arg = log.to_string_lossy().to_string();
+    let router = fnet_web::build_router(state.clone());
+    let mut server = server_with(&state, String::new(), None);
+    let summary = call_tool(
+        &mut server,
+        "analyze",
+        json!({"pcap_path": log_arg, "features": ["checkBox_61"]}),
+    );
+    assert_eq!(summary["ok"], true, "{summary}");
+    let job_id = summary["job_id"].as_str().unwrap().to_string();
+
+    // Default job timeline matches HTTP log timeline.
+    let response = call_tool_response(&mut server, "get_stats", json!({"sub": "timeline"}));
+    assert_eq!(response["isError"], false, "{response}");
+    let timeline = tool_payload(&response);
+    assert_eq!(timeline["ok"], true, "{timeline}");
+    assert_eq!(timeline["kind"], "log");
+    assert!(!timeline["points"].as_array().unwrap().is_empty(), "{timeline}");
+    assert_eq!(timeline["total_frames"], 3);
+    let (status, http_timeline) = post_json(
+        &router,
+        "/api/action",
+        json!({"action": "stats", "sub": "timeline", "pcap": log_arg}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{http_timeline}");
+    assert_eq!(timeline, http_timeline);
+
+    // Level hierarchy.
+    let hierarchy = call_tool(&mut server, "get_stats", json!({"sub": "hierarchy"}));
+    assert_eq!(hierarchy["ok"], true, "{hierarchy}");
+    assert_eq!(hierarchy["kind"], "log");
+    let items = hierarchy["items"].as_array().unwrap();
+    for level in ["info", "warn", "error"] {
+        assert!(
+            items.iter().any(|item| item["label"] == level && item["frames"] == 1),
+            "{level}: {hierarchy}"
+        );
+    }
+    let (status, http_hierarchy) = post_json(
+        &router,
+        "/api/action",
+        json!({"action": "stats", "sub": "hierarchy", "pcap": log_arg}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{http_hierarchy}");
+    assert_eq!(hierarchy, http_hierarchy);
+
+    // Entity stats with dimension, limit, success/fail regex and subnet prefix.
+    let entity_args = json!({
+        "sub": "entities",
+        "dimension": "client_ip",
+        "limit": 10,
+        "success_regex": "ok",
+        "fail_regex": "failed|invalid",
+    });
+    let response = call_tool_response(&mut server, "get_stats", entity_args.clone());
+    assert_eq!(response["isError"], false, "{response}");
+    let entities = tool_payload(&response);
+    assert_eq!(entities["ok"], true, "{entities}");
+    assert_eq!(entities["kind"], "log");
+    assert_eq!(entities["dimension"], "client_ip");
+    assert_eq!(entities["total"], 2);
+    let items = entities["items"].as_array().unwrap();
+    let client_a = items
+        .iter()
+        .find(|item| item["value"] == "10.0.0.7")
+        .unwrap_or_else(|| panic!("missing 10.0.0.7: {entities}"));
+    assert_eq!(client_a["count"], 2);
+    assert_eq!(client_a["fail"], 1);
+    assert_eq!(client_a["success"], 1);
+    let client_b = items
+        .iter()
+        .find(|item| item["value"] == "10.0.0.8")
+        .unwrap_or_else(|| panic!("missing 10.0.0.8: {entities}"));
+    assert_eq!(client_b["count"], 1);
+    assert_eq!(client_b["fail"], 1);
+    assert_eq!(client_b["success"], 0);
+    let mut http_body = entity_args.clone();
+    http_body["action"] = json!("stats");
+    http_body["pcap"] = json!(log_arg);
+    let (status, http_entities) = post_json(&router, "/api/action", http_body).await;
+    assert_eq!(status, StatusCode::OK, "{http_entities}");
+    assert_eq!(entities, http_entities);
+
+    // Subnet dimension honours subnet_prefix.
+    let subnets = call_tool(
+        &mut server,
+        "get_stats",
+        json!({"job_id": job_id, "sub": "entities", "dimension": "网段", "subnet_prefix": 24}),
+    );
+    assert_eq!(subnets["ok"], true, "{subnets}");
+    assert_eq!(subnets["subnet_prefix"], 24);
+    assert!(subnets["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["value"] == "10.0.0.0/24" && item["count"] == 3));
+
+    // Log protocol detail (level/source filter).
+    let protocol = call_tool(
+        &mut server,
+        "get_stats",
+        json!({"sub": "protocol", "protocol": "error", "limit": 10}),
+    );
+    assert_eq!(protocol["ok"], true, "{protocol}");
+    assert_eq!(protocol["kind"], "log");
+    assert_eq!(protocol["protocol"], "error");
+    assert_eq!(protocol["packets"].as_array().unwrap().len(), 1);
+    let (status, http_protocol) = post_json(
+        &router,
+        "/api/action",
+        json!({
+            "action": "stats", "sub": "protocol", "protocol": "error",
+            "limit": 10, "pcap": log_arg
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{http_protocol}");
+    assert_eq!(protocol, http_protocol);
+
+    // Pcap-only sub on a log job returns isError with a Chinese reason and log support list.
+    let response = call_tool_response(&mut server, "get_stats", json!({"sub": "ports"}));
+    assert_eq!(response["isError"], true, "{response}");
+    let payload = tool_payload(&response);
+    assert_eq!(payload["ok"], false);
+    let error = payload["error"].as_str().unwrap();
+    assert!(error.contains("日志任务不支持该统计项"), "{error}");
+    assert!(error.contains("ports"), "{error}");
+    for sub in ["timeline", "hierarchy", "entities", "timeline_packets"] {
+        assert!(error.contains(sub), "{error}");
+    }
+
+    // HTTP log stats unsupported response stays byte-for-byte compatible.
+    let (status, http_unsupported) = post_json(
+        &router,
+        "/api/action",
+        json!({"action": "stats", "sub": "ports", "pcap": log_arg}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{http_unsupported}");
+    assert_eq!(
+        http_unsupported,
+        json!({"ok": false, "text": "日志任务不支持该统计项", "kind": "log"})
+    );
 }

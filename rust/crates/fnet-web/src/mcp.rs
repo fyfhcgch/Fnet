@@ -1,10 +1,11 @@
 //! MCP (Model Context Protocol) stdio server — line-delimited JSON-RPC 2.0.
 //!
-//! Mirrors ``fnet/mcp_server.py``: thirteen tools (``list_features``,
+//! Mirrors ``fnet/mcp_server.py``: fourteen tools (``list_features``,
 //! ``analyze``, ``get_findings``, ``get_packet``, ``follow_stream``,
 //! ``compare_jobs``, ``get_report``, ``resume_job``, ``list_jobs``,
-//! ``decode``, ``get_topology``, ``get_annotations``, ``set_annotation``).
-//! stdout only carries protocol messages; diagnostics go to stderr.
+//! ``decode``, ``get_topology``, ``get_annotations``, ``set_annotation``,
+//! ``get_stats``). stdout only carries protocol messages; diagnostics go to
+//! stderr.
 
 use std::fs;
 use std::io::{BufRead, Write};
@@ -289,6 +290,31 @@ pub fn tool_definitions() -> Vec<Value> {
                 "required": ["seq"],
             },
         }),
+        json!({
+            "name": "get_stats",
+            "description": "对一个任务（缺省为最近一次任务）的抓包或日志执行统计（对应 POST /api/action action=stats）：抓包支持 ports/http_uri/ip/hierarchy/timeline/topology/protocol/timeline_packets，日志任务支持 timeline/hierarchy/ip/entities/topology/protocol/timeline_packets；返回与 HTTP stats 一致的 JSON。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "job_id": {"type": "string", "description": "任务 id；缺省为最近一次任务"},
+                    "sub": {
+                        "type": "string",
+                        "enum": services::STATS_SUBS,
+                        "description": "统计项：抓包支持 ports/http_uri/ip/hierarchy/timeline/topology/protocol/timeline_packets；日志任务支持 timeline/hierarchy/ip/entities/topology/protocol/timeline_packets",
+                    },
+                    "buckets": {"type": "integer", "description": "时间线分桶数（默认 60，timeline 用）"},
+                    "limit": {"type": "integer", "description": "返回条数上限（ip 默认 20，entities 默认 50，protocol 默认 300，timeline_packets 默认 200）"},
+                    "protocol": {"type": "string", "description": "协议名或日志级别/来源名称（protocol 用）"},
+                    "start": {"type": ["number", "string"], "description": "时间范围起点（秒，timeline_packets 用）"},
+                    "end": {"type": ["number", "string"], "description": "时间范围终点（秒，timeline_packets 用）"},
+                    "dimension": {"type": "string", "description": "实体统计维度（entities 用，如 client_id/user/client_ip/ip/网段）"},
+                    "success_regex": {"type": "string", "description": "成功匹配正则（entities 用）"},
+                    "fail_regex": {"type": "string", "description": "失败匹配正则（entities 用）"},
+                    "subnet_prefix": {"type": "integer", "description": "网段前缀 8-32（entities 用，默认 24）"},
+                },
+                "required": ["sub"],
+            },
+        }),
     ]
 }
 
@@ -376,7 +402,7 @@ impl McpServer {
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": {"tools": {"listChanged": false}},
                     "serverInfo": {"name": "fnet", "version": VERSION},
-                    "instructions": "Fnet 流量分析：先 list_features 选择功能，再用 analyze 分析流量包，get_findings/get_packet/follow_stream/get_report 查看结果，compare_jobs 对比任务，resume_job 续跑暂停/中断任务，list_jobs 查看任务历史，decode 解码文本（Base64/Hex/URL/Gzip 等），get_topology 查看端点拓扑，get_annotations/set_annotation 读写人工标注。",
+                    "instructions": "Fnet 流量分析：先 list_features 选择功能，再用 analyze 分析流量包，get_findings/get_packet/follow_stream/get_report 查看结果，compare_jobs 对比任务，resume_job 续跑暂停/中断任务，list_jobs 查看任务历史，decode 解码文本（Base64/Hex/URL/Gzip 等），get_stats 统计抓包/日志（端口、协议、时间线、实体等），get_topology 查看端点拓扑，get_annotations/set_annotation 读写人工标注。",
                 }),
             ));
         }
@@ -437,6 +463,7 @@ impl McpServer {
             "get_topology" => self.tool_get_topology(&arguments),
             "get_annotations" => self.tool_get_annotations(&arguments),
             "set_annotation" => self.tool_set_annotation(&arguments),
+            "get_stats" => self.tool_get_stats(&arguments),
             _ => return Err(format!("未知工具: {name}")),
         };
         let text = serde_json::to_string_pretty(&result).unwrap_or_else(|_| "{}".into());
@@ -1193,6 +1220,65 @@ impl McpServer {
             Ok(Some(result)) => result,
             Ok(None) => json!({"ok": false, "error": "任务不存在"}),
             Err(message) => json!({"ok": false, "error": message}),
+        }
+    }
+
+    fn tool_get_stats(&self, arguments: &Map<String, Value>) -> Value {
+        let sub = value_text(arguments.get("sub"));
+        if sub.trim().is_empty() {
+            return json!({
+                "ok": false,
+                "error": format!(
+                    "缺少 sub 参数；支持项: {}",
+                    services::STATS_SUBS.join(" / ")
+                ),
+            });
+        }
+        if !services::STATS_SUBS.contains(&sub.as_str()) {
+            return json!({
+                "ok": false,
+                "error": format!(
+                    "不支持的统计项: {sub}；支持项: {}",
+                    services::STATS_SUBS.join(" / ")
+                ),
+            });
+        }
+        let job_id = self.resolve_job_id(arguments);
+        if job_id.is_empty() {
+            return json!({"ok": false, "error": "没有可用任务（先调用 analyze）"});
+        }
+        let Some(pcap) = self.jobs.pcap_for(&job_id).filter(|path| !path.is_empty()) else {
+            return json!({"ok": false, "error": "任务不存在或流量包已被删除"});
+        };
+        if !Path::new(&pcap).is_file() {
+            return json!({"ok": false, "error": "任务不存在或流量包已被删除"});
+        }
+        match services::stats_action(&pcap, arguments, &self.toolbox) {
+            services::StatsOutcome::Payload(result) => {
+                if result.get("ok").and_then(Value::as_bool) == Some(false) {
+                    let message = result
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .filter(|text| !text.is_empty())
+                        .unwrap_or("统计失败");
+                    return json!({"ok": false, "error": message});
+                }
+                result
+            }
+            services::StatsOutcome::LogUnsupported => json!({
+                "ok": false,
+                "error": format!(
+                    "日志任务不支持该统计项: {sub}；日志任务支持项: {}",
+                    services::LOG_STATS_SUBS.join(" / ")
+                ),
+            }),
+            services::StatsOutcome::UnknownSub => json!({
+                "ok": false,
+                "error": format!(
+                    "抓包任务不支持该统计项: {sub}；抓包支持项: {}",
+                    services::PCAP_STATS_SUBS.join(" / ")
+                ),
+            }),
         }
     }
 }

@@ -526,7 +526,7 @@ fn require_token(
     }
 }
 
-fn value_text(value: Option<&Value>) -> String {
+pub(crate) fn value_text(value: Option<&Value>) -> String {
     match value {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(text)) => text.clone(),
@@ -576,7 +576,7 @@ fn truthy(value: Option<&Value>) -> bool {
     }
 }
 
-fn parse_int_value(value: Option<&Value>, default: i64) -> i64 {
+pub(crate) fn parse_int_value(value: Option<&Value>, default: i64) -> i64 {
     match value {
         Some(Value::Number(number)) => number.as_i64().unwrap_or(default),
         Some(Value::String(text)) => text.trim().parse::<i64>().unwrap_or(default),
@@ -3661,68 +3661,14 @@ fn action_blocking(state: &AppState, data: &Map<String, Value>) -> Response {
     let pcap = value_text(data.get("pcap"));
     match action_name.as_str() {
         "stats" => {
-            let sub = value_text(data.get("sub"));
-            if fnet_core::logfile::is_log_input(&pcap) {
-                let result = match sub.as_str() {
-                    "timeline" => services::log_timeline(&pcap, parse_int_value(data.get("buckets"), 60)),
-                    "hierarchy" => services::log_level_hierarchy(&pcap),
-                    "ip" => services::log_top_entities(&pcap, parse_int_value(data.get("limit"), 20)),
-                    "entities" => {
-                        let dimension = value_text(data.get("dimension"));
-                        let limit = parse_int_value(data.get("limit"), 50);
-                        let success_regex = value_text(data.get("success_regex"));
-                        let fail_regex = value_text(data.get("fail_regex"));
-                        let subnet = data.get("subnet_prefix");
-                        services::log_entity_stats(
-                            &pcap,
-                            &dimension,
-                            limit,
-                            &success_regex,
-                            subnet,
-                            &fail_regex,
-                        )
-                    }
-                    "topology" => services::log_topology(&pcap),
-                    "protocol" => services::log_protocol_detail(
-                        &pcap,
-                        &value_text(data.get("protocol")),
-                        parse_int_value(data.get("limit"), 300),
-                    ),
-                    "timeline_packets" => services::log_timeline_packets(
-                        &pcap,
-                        data.get("start"),
-                        data.get("end"),
-                        parse_int_value(data.get("limit"), 200),
-                    ),
-                    _ => json!({"ok": false, "text": "日志任务不支持该统计项", "kind": "log"}),
-                };
-                return json_reply(result);
-            }
-            let result = match sub.as_str() {
-                "ports" => services::port_scan(&pcap, &state.toolbox),
-                "http_uri" => services::http_uri_stats(&pcap, &state.toolbox),
-                "ip" => services::ip_conversations(&pcap, &state.toolbox),
-                "hierarchy" => services::protocol_hierarchy(&pcap, &state.toolbox),
-                "timeline" => services::traffic_timeline(
-                    &pcap,
-                    &state.toolbox,
-                    parse_int_value(data.get("buckets"), 60),
-                ),
-                "topology" => services::session_topology(&pcap, &state.toolbox),
-                "protocol" => services::protocol_detail(
-                    &pcap,
-                    &state.toolbox,
-                    &value_text(data.get("protocol")),
-                    parse_int_value(data.get("limit"), 300),
-                ),
-                "timeline_packets" => services::timeline_packets(
-                    &pcap,
-                    &state.toolbox,
-                    data.get("start"),
-                    data.get("end"),
-                    parse_int_value(data.get("limit"), 200),
-                ),
-                _ => return error_response(StatusCode::BAD_REQUEST, "未知统计项"),
+            let result = match services::stats_action(&pcap, data, &state.toolbox) {
+                services::StatsOutcome::Payload(result) => result,
+                services::StatsOutcome::LogUnsupported => {
+                    json!({"ok": false, "text": "日志任务不支持该统计项", "kind": "log"})
+                }
+                services::StatsOutcome::UnknownSub => {
+                    return error_response(StatusCode::BAD_REQUEST, "未知统计项");
+                }
             };
             json_reply(result)
         }
@@ -7307,7 +7253,8 @@ mod tests {
                 "decode",
                 "get_topology",
                 "get_annotations",
-                "set_annotation"
+                "set_annotation",
+                "get_stats"
             ]
         );
         let response = server
@@ -7371,7 +7318,23 @@ mod tests {
         assert!(payload["error"].as_str().unwrap().contains("不支持的报告格式"));
 
         let response = server
-            .handle_message(json!({"jsonrpc": "2.0", "id": 7, "method": "nope"}))
+            .handle_message(json!({
+                "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                "params": {"name": "get_stats", "arguments": {"sub": "hierarchy"}}
+            }))
+            .unwrap();
+        assert!(response.get("error").is_none(), "{response}");
+        assert_eq!(response["result"]["isError"], false, "{response}");
+        let payload: Value = serde_json::from_str(
+            response["result"]["content"][0]["text"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(payload["ok"], true, "{payload}");
+        assert_eq!(payload["kind"], "log");
+        assert!(payload["items"].as_array().unwrap().iter().any(|item| item["label"] == "info"));
+
+        let response = server
+            .handle_message(json!({"jsonrpc": "2.0", "id": 8, "method": "nope"}))
             .unwrap();
         assert_eq!(response["error"]["code"], -32601);
 
