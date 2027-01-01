@@ -418,8 +418,17 @@
           </select>
           <label class="inline switch-label"><input type="checkbox" id="auto-scroll" class="switch" checked> <span data-i18n="log_auto_scroll">自动滚动</span></label>
           <button id="clear-log" class="ghost small" type="button" data-i18n="clear_log">清空</button>
+          <button id="copy-log" class="ghost small" type="button" data-i18n="copy_log">复制日志</button>
           <button id="download-log" class="ghost small" type="button" data-i18n="download_log">下载日志</button>
           <span class="muted small toolbar-hint" data-i18n="log_frame_hint">帧号可点击定位</span>
+        </div>
+        <div id="log-meta" class="log-meta hidden">
+          <span id="log-count" class="muted small log-count"></span>
+          <span class="log-meta-actions">
+            <button id="log-load-earlier" class="ghost small hidden" type="button">加载更早</button>
+            <button id="log-new-logs" class="ghost small hidden" type="button"></button>
+            <button id="log-latest" class="ghost small hidden" type="button">回到最新</button>
+          </span>
         </div>
         <div id="log" class="log" tabindex="0" aria-label="分析日志" data-i18n-aria-label="tab_log"></div>
       </section>
