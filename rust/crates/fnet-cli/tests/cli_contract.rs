@@ -895,7 +895,8 @@ fn mcp_stdio_cli_handles_initialize_tools_and_analyze() {
     let log = home.path().join("mcp.log");
     std::fs::write(
         &log,
-        "2026-01-02T03:04:05Z info flag{mcp_stdio_ok}\n",
+        "2026-01-02T03:04:05Z info flag{mcp_stdio_ok}\n\
+         2026-01-02T03:04:06Z info client_ip=10.0.0.7 server=web01 GET / HTTP/1.1\n",
     )
     .unwrap();
     let log_arg = log.to_string_lossy().to_string();
@@ -928,6 +929,30 @@ fn mcp_stdio_cli_handles_initialize_tools_and_analyze() {
             "jsonrpc": "2.0", "id": 8, "method": "tools/call",
             "params": {"name": "decode", "arguments": {
                 "text": "ZmxhZ3ttY3Bfc3RkaW9fZGVjb2RlfQ=="
+            }}
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+            "params": {"name": "set_annotation", "arguments": {
+                "seq": 1, "status": "confirmed", "note": "mcp stdio note"
+            }}
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 10, "method": "tools/call",
+            "params": {"name": "get_annotations", "arguments": {}}
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 11, "method": "tools/call",
+            "params": {"name": "get_topology", "arguments": {}}
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 12, "method": "tools/call",
+            "params": {"name": "set_annotation", "arguments": {"seq": 0}}
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 13, "method": "tools/call",
+            "params": {"name": "get_annotations", "arguments": {
+                "job_id": "0123456789abcdef"
             }}
         }),
     ];
@@ -990,7 +1015,10 @@ fn mcp_stdio_cli_handles_initialize_tools_and_analyze() {
             "get_report",
             "resume_job",
             "list_jobs",
-            "decode"
+            "decode",
+            "get_topology",
+            "get_annotations",
+            "set_annotation"
         ]
     );
 
@@ -1049,4 +1077,52 @@ fn mcp_stdio_cli_handles_initialize_tools_and_analyze() {
         .unwrap()
         .iter()
         .any(|flag| flag == "flag{mcp_stdio_decode}"));
+
+    let saved: Value = serde_json::from_str(
+        by_id(9)["result"]["content"][0]["text"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(by_id(9)["result"]["isError"], false);
+    assert_eq!(saved["ok"], true, "{saved}");
+    assert_eq!(saved["text"], "已保存结果 #1 的标注");
+    assert_eq!(saved["annotations"]["1"]["status"], "confirmed");
+    assert_eq!(saved["annotations"]["1"]["note"], "mcp stdio note");
+
+    let annotations: Value = serde_json::from_str(
+        by_id(10)["result"]["content"][0]["text"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(by_id(10)["result"]["isError"], false);
+    assert_eq!(annotations["ok"], true, "{annotations}");
+    assert_eq!(annotations["job"], job_id);
+    assert_eq!(annotations["annotations"]["1"]["status"], "confirmed");
+
+    let topology: Value = serde_json::from_str(
+        by_id(11)["result"]["content"][0]["text"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(by_id(11)["result"]["isError"], false);
+    assert_eq!(topology["ok"], true, "{topology}");
+    assert_eq!(topology["job"], job_id);
+    let nodes = topology["nodes"].as_array().unwrap();
+    assert!(nodes.iter().any(|node| node["id"] == "10.0.0.7"), "{topology}");
+    assert!(nodes.iter().any(|node| node["id"] == "web01"), "{topology}");
+    assert!(!topology["links"].as_array().unwrap().is_empty(), "{topology}");
+    assert!(topology["text"].as_str().unwrap().contains("个节点"));
+
+    let invalid_seq: Value = serde_json::from_str(
+        by_id(12)["result"]["content"][0]["text"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(by_id(12)["result"]["isError"], true);
+    assert_eq!(invalid_seq["ok"], false);
+    assert_eq!(invalid_seq["error"], "seq 必须是正整数");
+
+    let missing_job: Value = serde_json::from_str(
+        by_id(13)["result"]["content"][0]["text"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(by_id(13)["result"]["isError"], true);
+    assert_eq!(missing_job["ok"], false);
+    assert_eq!(missing_job["error"], "任务不存在");
 }
