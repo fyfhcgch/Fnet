@@ -53,6 +53,8 @@
     textToolError: null,
     textToolBusy: false,
     textToolSeq: 0,
+    jwtVerify: null,
+    jwtVerifySeq: 0,
     localSeq: 0,
     featureCount: 0,
     selectedCount: 0,
@@ -491,6 +493,30 @@
       text_tool_jwt_sig_bytes: "签名字节数",
       text_tool_jwt_sig_hex: "签名十六进制",
       text_tool_jwt_sig_empty: "（空签名：未签名令牌，常见于 alg=none）",
+      text_tool_jwt_verify_title: "签名校验（可选）",
+      text_tool_jwt_verify_alg_idle: "算法：解码后自动识别",
+      text_tool_jwt_verify_alg: "算法：{alg}",
+      text_tool_jwt_verify_alg_unknown: "未知",
+      text_tool_jwt_verify_secret_label: "HMAC 密钥（HS256/HS384/HS512，按 UTF-8 字节）",
+      text_tool_jwt_verify_secret_ph: "输入 HMAC 密钥文本…",
+      text_tool_jwt_verify_pubkey_label: "RSA 公钥 PEM（RS256/RS384/RS512，SPKI / PKCS#1）",
+      text_tool_jwt_verify_pubkey_ph: "粘贴 PEM 公钥（-----BEGIN PUBLIC KEY-----）",
+      text_tool_jwt_verify_button: "校验签名",
+      text_tool_jwt_verify_hint: "签名校验为可选功能：解码时若已填写对应密钥/公钥会自动校验，也可单独点击“校验签名”。结果只显示在此区域，不会写入输出、复制或下载内容；密钥/公钥仅保存在当前页面内存中，不写入本地存储。HMAC 支持 HS256/HS384/HS512；RSA 支持 RS256/RS384/RS512，公钥为 SPKI（BEGIN PUBLIC KEY）或 PKCS#1（BEGIN RSA PUBLIC KEY）PEM。",
+      text_tool_jwt_verify_ok: "签名校验通过（算法：{alg}）",
+      text_tool_jwt_verify_mismatch: "签名不匹配：签名与令牌内容或密钥不一致（算法：{alg}）",
+      text_tool_jwt_verify_unsigned: "alg=none 未签名令牌：不校验签名，也不视为通过",
+      text_tool_jwt_verify_missing_key: "缺少密钥：请填写 HMAC 密钥或 RSA 公钥（算法：{alg}）",
+      text_tool_jwt_verify_unsupported: "不支持的签名算法：{alg}（仅支持 HS256/HS384/HS512 与 RS256/RS384/RS512）",
+      text_tool_jwt_verify_pem_reason_missing: "缺少 PEM 头尾标记",
+      text_tool_jwt_verify_pem_reason_type: "不支持的 PEM 类型 {type}",
+      text_tool_jwt_verify_pem_reason_empty: "PEM 内容为空",
+      text_tool_jwt_verify_pem_reason_base64: "PEM Base64 内容无效",
+      text_tool_jwt_verify_bad_pubkey_pem: "公钥解析失败：{reason}（请提供以 -----BEGIN PUBLIC KEY----- 或 -----BEGIN RSA PUBLIC KEY----- 开头的 PEM 公钥）",
+      text_tool_jwt_verify_bad_pubkey_import: "公钥解析失败：{error}（请确认是有效的 RSA SPKI 或 PKCS#1 PEM 公钥）",
+      text_tool_jwt_verify_unavailable: "当前环境不支持 Web Crypto，无法校验签名（需在 HTTPS 或 localhost 下使用）",
+      text_tool_jwt_verify_token_error: "无法校验：{error}",
+      text_tool_jwt_verify_failed: "签名校验失败：{error}",
       about_tagline: "面向 CTF 与流量取证的开源工具箱",
       about_p1: "Fnet 是一个面向 CTF 与流量取证的开源工具箱，把协议解析、凭据提取、文件还原、隐写/隐蔽信道检测与解密流程集中到一个本地 WebUI 和对应的命令行里。输入既可以是 pcap / pcapng 抓包，也可以是 <code>.log</code> / <code>.txt</code> / <code>.jsonl</code> / <code>.csv</code> 文本日志；抓包解析交给 tshark，日志由内置解析器处理。Fnet 使用 Rust 实现，运行时不需要任何第三方依赖。",
       about_p2: "分析全部在本机完成，不上传任何文件，也不执行抓包或日志中的代码。",
@@ -1120,6 +1146,30 @@
       text_tool_jwt_sig_bytes: "Bytes",
       text_tool_jwt_sig_hex: "Hex",
       text_tool_jwt_sig_empty: "(empty signature: unsigned token, usually alg=none)",
+      text_tool_jwt_verify_title: "Signature verification (optional)",
+      text_tool_jwt_verify_alg_idle: "Algorithm: detected after decoding",
+      text_tool_jwt_verify_alg: "Algorithm: {alg}",
+      text_tool_jwt_verify_alg_unknown: "unknown",
+      text_tool_jwt_verify_secret_label: "HMAC secret (HS256/HS384/HS512, UTF-8 bytes)",
+      text_tool_jwt_verify_secret_ph: "Enter the HMAC secret text…",
+      text_tool_jwt_verify_pubkey_label: "RSA public key PEM (RS256/RS384/RS512, SPKI / PKCS#1)",
+      text_tool_jwt_verify_pubkey_ph: "Paste a PEM public key (-----BEGIN PUBLIC KEY-----)",
+      text_tool_jwt_verify_button: "Verify signature",
+      text_tool_jwt_verify_hint: "Signature verification is optional: decoding verifies automatically when the matching secret/public key is filled in, or click “Verify signature”. Results appear only in this area and are never added to the output, copied or downloaded; secrets/public keys stay in page memory and are not written to local storage. HMAC supports HS256/HS384/HS512; RSA supports RS256/RS384/RS512 with an SPKI (BEGIN PUBLIC KEY) or PKCS#1 (BEGIN RSA PUBLIC KEY) PEM public key.",
+      text_tool_jwt_verify_ok: "Signature verified (algorithm: {alg})",
+      text_tool_jwt_verify_mismatch: "Signature mismatch: the signature does not match the token or key (algorithm: {alg})",
+      text_tool_jwt_verify_unsigned: "alg=none unsigned token: no signature to verify, not treated as verified",
+      text_tool_jwt_verify_missing_key: "Missing key: enter an HMAC secret or RSA public key (algorithm: {alg})",
+      text_tool_jwt_verify_unsupported: "Unsupported signature algorithm: {alg} (only HS256/HS384/HS512 and RS256/RS384/RS512 are supported)",
+      text_tool_jwt_verify_pem_reason_missing: "missing PEM header/footer",
+      text_tool_jwt_verify_pem_reason_type: "unsupported PEM type {type}",
+      text_tool_jwt_verify_pem_reason_empty: "PEM body is empty",
+      text_tool_jwt_verify_pem_reason_base64: "invalid PEM Base64 content",
+      text_tool_jwt_verify_bad_pubkey_pem: "Public key parse failed: {reason} (provide a PEM public key starting with -----BEGIN PUBLIC KEY----- or -----BEGIN RSA PUBLIC KEY-----)",
+      text_tool_jwt_verify_bad_pubkey_import: "Public key parse failed: {error} (make sure it is a valid RSA SPKI or PKCS#1 PEM public key)",
+      text_tool_jwt_verify_unavailable: "Web Crypto is unavailable, so signature verification cannot run (requires HTTPS or localhost)",
+      text_tool_jwt_verify_token_error: "Cannot verify: {error}",
+      text_tool_jwt_verify_failed: "Signature verification failed: {error}",
       about_tagline: "Open-source toolkit for CTF and traffic forensics",
       about_p1: "Fnet is an open-source toolkit for CTF and traffic forensics. It brings protocol parsing, credential extraction, file recovery, steganography/covert-channel detection and decryption into one local WebUI and matching CLI. Inputs can be pcap / pcapng captures or <code>.log</code> / <code>.txt</code> / <code>.jsonl</code> / <code>.csv</code> text logs; captures are parsed with tshark and logs by the built-in parser. Fnet is written in Rust and needs no third-party runtime dependencies.",
       about_p2: "All analysis runs locally. No files are uploaded and no code from captures or logs is executed.",
@@ -10512,6 +10562,313 @@
     return lines.join("\n");
   }
 
+  const JWT_HMAC_ALGS = { HS256: "SHA-256", HS384: "SHA-384", HS512: "SHA-512" };
+  const JWT_RSA_ALGS = { RS256: "SHA-256", RS384: "SHA-384", RS512: "SHA-512" };
+
+  const JWT_VERIFY_KIND_KEYS = {
+    verified: "text_tool_jwt_verify_ok",
+    mismatch: "text_tool_jwt_verify_mismatch",
+    unsigned: "text_tool_jwt_verify_unsigned",
+    missing_key: "text_tool_jwt_verify_missing_key",
+    unsupported: "text_tool_jwt_verify_unsupported",
+    bad_key_pem: "text_tool_jwt_verify_bad_pubkey_pem",
+    bad_key_import: "text_tool_jwt_verify_bad_pubkey_import",
+    unavailable: "text_tool_jwt_verify_unavailable",
+    token_error: "text_tool_jwt_verify_token_error",
+    failed: "text_tool_jwt_verify_failed",
+  };
+
+  const JWT_VERIFY_TONES = {
+    verified: "ok",
+    mismatch: "error",
+    unsigned: "warn",
+    missing_key: "warn",
+    unsupported: "warn",
+    bad_key_pem: "error",
+    bad_key_import: "error",
+    unavailable: "error",
+    token_error: "error",
+    failed: "error",
+  };
+
+  class JwtVerifyError extends Error {
+    constructor(kind, params = {}) {
+      super(kind);
+      this.name = "JwtVerifyError";
+      this.kind = kind;
+      this.params = params;
+    }
+  }
+
+  function jwtVerifyMessage(result) {
+    if (!result) return "";
+    const key = JWT_VERIFY_KIND_KEYS[result.kind] || "text_tool_jwt_verify_failed";
+    const params = { ...(result.params || {}) };
+    if (!params.alg) params.alg = result.alg || t("text_tool_jwt_verify_alg_unknown");
+    if (params.reasonKey) {
+      params.reason = formatMessage(params.reasonKey, params.reasonParams || {});
+    }
+    return formatMessage(key, params);
+  }
+
+  function parseJwtForVerify(input) {
+    const compact = String(input).replace(/\s+/g, "");
+    if (!compact) throw new TextToolError("text_tool_err_empty");
+    const segments = compact.split(".");
+    if (segments.length !== 3) {
+      throw new TextToolError("text_tool_err_jwt_segments", { count: segments.length });
+    }
+    const headerSeg = segments[0];
+    const payloadSeg = segments[1];
+    const signatureSeg = segments[2];
+    if (!headerSeg) throw new TextToolError("text_tool_err_jwt_empty_segment", { segment: "Header" });
+    if (!payloadSeg) throw new TextToolError("text_tool_err_jwt_empty_segment", { segment: "Payload" });
+    const header = parseJwtJson(base64UrlDecodeText(headerSeg, "Header"), "Header");
+    parseJwtJson(base64UrlDecodeText(payloadSeg, "Payload"), "Payload");
+    const signature = signatureSeg ? base64UrlToBytes(signatureSeg, "Signature") : new Uint8Array(0);
+    return { headerSeg, payloadSeg, signatureSeg, header, signature };
+  }
+
+  function jwtDerLength(length) {
+    if (length < 0x80) return [length];
+    const bytes = [];
+    let value = length;
+    while (value > 0) {
+      bytes.unshift(value & 0xff);
+      value = Math.floor(value / 256);
+    }
+    return [0x80 | bytes.length, ...bytes];
+  }
+
+  function jwtDerWrap(tag, content) {
+    return [tag, ...jwtDerLength(content.length), ...content];
+  }
+
+  function jwtPkcs1ToSpki(pkcs1) {
+    const algorithm = [
+      0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00,
+    ];
+    const bitString = jwtDerWrap(0x03, [0x00, ...pkcs1]);
+    return new Uint8Array(jwtDerWrap(0x30, [...algorithm, ...bitString]));
+  }
+
+  function pemToDer(pem) {
+    const text = String(pem || "").replace(/\r/g, "").trim();
+    const match = text.match(/^-----BEGIN ([A-Z0-9 ]+)-----([\s\S]*?)-----END \1-----$/);
+    if (!match) {
+      throw new JwtVerifyError("bad_key_pem", {
+        reasonKey: "text_tool_jwt_verify_pem_reason_missing",
+      });
+    }
+    const label = match[1];
+    if (label !== "PUBLIC KEY" && label !== "RSA PUBLIC KEY") {
+      throw new JwtVerifyError("bad_key_pem", {
+        reasonKey: "text_tool_jwt_verify_pem_reason_type",
+        reasonParams: { type: label },
+      });
+    }
+    const body = match[2].replace(/\s+/g, "");
+    if (!body) {
+      throw new JwtVerifyError("bad_key_pem", {
+        reasonKey: "text_tool_jwt_verify_pem_reason_empty",
+      });
+    }
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(body) || body.length % 4 !== 0) {
+      throw new JwtVerifyError("bad_key_pem", {
+        reasonKey: "text_tool_jwt_verify_pem_reason_base64",
+      });
+    }
+    let binary;
+    try {
+      binary = atob(body);
+    } catch (error) {
+      throw new JwtVerifyError("bad_key_pem", {
+        reasonKey: "text_tool_jwt_verify_pem_reason_base64",
+      });
+    }
+    const der = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) der[i] = binary.charCodeAt(i);
+    return label === "RSA PUBLIC KEY" ? jwtPkcs1ToSpki(der) : der;
+  }
+
+  function jwtSubtleCrypto() {
+    const cryptoObj = typeof crypto !== "undefined" ? crypto : null;
+    const subtle = cryptoObj ? cryptoObj.subtle : null;
+    if (!subtle || typeof subtle.importKey !== "function" || typeof subtle.verify !== "function") {
+      return null;
+    }
+    return subtle;
+  }
+
+  async function verifyJwtSignature(input, secret, publicKey) {
+    let token;
+    try {
+      token = parseJwtForVerify(input);
+    } catch (error) {
+      if (error instanceof TextToolError) {
+        return {
+          kind: "token_error",
+          alg: "",
+          params: { error: textToolErrorMessage(error) },
+        };
+      }
+      throw error;
+    }
+    const alg = typeof token.header.alg === "string" ? token.header.alg : "";
+    if (alg && alg.toLowerCase() === "none") {
+      return { kind: "unsigned", alg, params: {} };
+    }
+    const hmacHash = JWT_HMAC_ALGS[alg];
+    const rsaHash = JWT_RSA_ALGS[alg];
+    if (!hmacHash && !rsaHash) {
+      return { kind: "unsupported", alg, params: { alg } };
+    }
+    if (hmacHash) {
+      const secretText = String(secret || "");
+      if (secretText.length === 0) {
+        return { kind: "missing_key", alg, params: { alg } };
+      }
+      const subtle = jwtSubtleCrypto();
+      if (!subtle) {
+        return { kind: "unavailable", alg, params: {} };
+      }
+      const signingInput = utf8Encode(`${token.headerSeg}.${token.payloadSeg}`);
+      let key;
+      try {
+        key = await subtle.importKey(
+          "raw",
+          utf8Encode(secretText),
+          { name: "HMAC", hash: hmacHash },
+          false,
+          ["verify"],
+        );
+      } catch (error) {
+        return {
+          kind: "failed",
+          alg,
+          params: { error: String((error && error.message) || error) },
+        };
+      }
+      try {
+        const ok = await subtle.verify("HMAC", key, token.signature, signingInput);
+        return { kind: ok ? "verified" : "mismatch", alg, params: { alg } };
+      } catch (error) {
+        return {
+          kind: "failed",
+          alg,
+          params: { error: String((error && error.message) || error) },
+        };
+      }
+    }
+    const keyText = String(publicKey || "");
+    if (!keyText.trim()) {
+      return { kind: "missing_key", alg, params: { alg } };
+    }
+    const subtle = jwtSubtleCrypto();
+    if (!subtle) {
+      return { kind: "unavailable", alg, params: {} };
+    }
+    let der;
+    try {
+      der = pemToDer(keyText);
+    } catch (error) {
+      if (error instanceof JwtVerifyError) {
+        return { kind: error.kind, alg, params: error.params };
+      }
+      throw error;
+    }
+    let key;
+    try {
+      key = await subtle.importKey(
+        "spki",
+        der,
+        { name: "RSASSA-PKCS1-v1_5", hash: rsaHash },
+        false,
+        ["verify"],
+      );
+    } catch (error) {
+      return {
+        kind: "bad_key_import",
+        alg,
+        params: { error: String((error && error.message) || error) },
+      };
+    }
+    const signingInput = utf8Encode(`${token.headerSeg}.${token.payloadSeg}`);
+    try {
+      const ok = await subtle.verify("RSASSA-PKCS1-v1_5", key, token.signature, signingInput);
+      return { kind: ok ? "verified" : "mismatch", alg, params: { alg } };
+    } catch (error) {
+      return {
+        kind: "failed",
+        alg,
+        params: { error: String((error && error.message) || error) },
+      };
+    }
+  }
+
+  async function verifyJwtFromButton() {
+    if (state.textTool !== "jwt") return;
+    const inputEl = $("#text-tool-input");
+    const input = inputEl ? inputEl.value : "";
+    await runJwtVerify(input);
+  }
+
+  async function runJwtVerify(input) {
+    const verifySeq = ++state.jwtVerifySeq;
+    let result;
+    try {
+      const secretEl = $("#jwt-verify-secret");
+      const pubkeyEl = $("#jwt-verify-public-key");
+      const secret = secretEl ? secretEl.value : "";
+      const publicKey = pubkeyEl ? pubkeyEl.value : "";
+      result = await verifyJwtSignature(input, secret, publicKey);
+    } catch (error) {
+      result = {
+        kind: "failed",
+        alg: "",
+        params: { error: String((error && error.message) || error) },
+      };
+    }
+    if (verifySeq !== state.jwtVerifySeq || state.textTool !== "jwt") return;
+    state.jwtVerify = result;
+    renderJwtVerify();
+  }
+
+  function clearJwtVerifyState() {
+    state.jwtVerify = null;
+    state.jwtVerifySeq += 1;
+  }
+
+  function resetJwtVerify() {
+    clearJwtVerifyState();
+    const secret = $("#jwt-verify-secret");
+    const pubkey = $("#jwt-verify-public-key");
+    if (secret) secret.value = "";
+    if (pubkey) pubkey.value = "";
+  }
+
+  function renderJwtVerify() {
+    const tool = TEXT_TOOLS.includes(state.textTool) ? state.textTool : "base64";
+    const panel = $("#jwt-verify-panel");
+    if (panel) panel.hidden = tool !== "jwt";
+    const result = tool === "jwt" ? state.jwtVerify : null;
+    const alg = $("#jwt-verify-alg");
+    if (alg) {
+      alg.textContent = result && result.alg
+        ? formatMessage("text_tool_jwt_verify_alg", { alg: result.alg })
+        : t("text_tool_jwt_verify_alg_idle");
+    }
+    const status = $("#jwt-verify-status");
+    if (!status) return;
+    if (result) {
+      status.textContent = jwtVerifyMessage(result);
+      status.dataset.state = JWT_VERIFY_TONES[result.kind] || "error";
+    } else {
+      status.textContent = "";
+      delete status.dataset.state;
+    }
+  }
+
   function renderTextToolOutput() {
     const out = $("#text-tool-output");
     if (!out) return;
@@ -10576,6 +10933,7 @@
       }
     }
     renderTextToolOutput();
+    renderJwtVerify();
   }
 
   function setTextToolBusy(busy) {
@@ -10591,10 +10949,12 @@
 
   function selectTextTool(tool) {
     if (!TEXT_TOOLS.includes(tool)) return;
+    const changed = state.textTool !== tool;
     state.textTool = tool;
     state.textToolOp = TEXT_TOOL_DEFAULT_OP[tool] || "";
     state.textToolSeq += 1;
     state.textToolBusy = false;
+    if (changed) resetJwtVerify();
     resetTextToolOutput();
   }
 
@@ -10620,6 +10980,7 @@
       : new TextToolError("text_tool_err_generic", {
         error: String((error && error.message) || error),
       });
+    if (state.textTool === "jwt") clearJwtVerifyState();
     syncTextToolUI();
   }
 
@@ -10657,7 +11018,9 @@
       else if (tool === "json") result = jsonTransform(input, op);
       else if (tool === "jwt") result = decodeJwt(input);
       if (seq !== state.textToolSeq) return;
+      if (tool === "jwt") clearJwtVerifyState();
       setTextToolSuccess(result);
+      if (tool === "jwt") runJwtVerify(input).catch(() => {});
     } catch (error) {
       if (seq !== state.textToolSeq) return;
       showTextToolError(error);
@@ -10691,6 +11054,7 @@
   function clearTextTool() {
     const input = $("#text-tool-input");
     if (input) input.value = "";
+    resetJwtVerify();
     state.textToolSeq += 1;
     state.textToolBusy = false;
     resetTextToolOutput();
@@ -10788,6 +11152,7 @@
       if (input) input.value = text;
       state.textToolSeq += 1;
       state.textToolBusy = false;
+      clearJwtVerifyState();
       resetTextToolOutput();
       const message = formatMessage("text_tool_file_loaded", { name: file.name || "" });
       textToolStatus(message);
@@ -10838,8 +11203,25 @@
     }
     const download = $("#text-tool-download");
     if (download) download.addEventListener("click", downloadTextTool);
+    const verifyRun = $("#jwt-verify-run");
+    if (verifyRun) verifyRun.addEventListener("click", verifyJwtFromButton);
+    for (const id of ["jwt-verify-secret", "jwt-verify-public-key"]) {
+      const field = $(`#${id}`);
+      if (field) {
+        field.addEventListener("input", () => {
+          if (state.textTool !== "jwt") return;
+          clearJwtVerifyState();
+          renderJwtVerify();
+        });
+      }
+    }
     const input = $("#text-tool-input");
     if (input) {
+      input.addEventListener("input", () => {
+        if (state.textTool !== "jwt") return;
+        clearJwtVerifyState();
+        renderJwtVerify();
+      });
       input.addEventListener("keydown", (event) => {
         if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
           event.preventDefault();

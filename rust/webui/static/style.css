@@ -2052,6 +2052,65 @@ button.ghost.text-tool-op[aria-pressed="true"] {
   flex-wrap: wrap;
 }
 .text-tool-hint { margin: 0; line-height: 1.6; overflow-wrap: anywhere; }
+/* JWT 签名校验面板 */
+.jwt-verify {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px 10px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--surface-2) 60%, transparent);
+}
+.jwt-verify[hidden] { display: none !important; }
+.jwt-verify-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.jwt-verify-title { font-weight: 650; color: var(--text); }
+.jwt-verify-alg { overflow-wrap: anywhere; }
+.jwt-verify-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.jwt-verify-input {
+  width: 100%;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  border-radius: 10px;
+}
+.jwt-verify-pubkey { min-height: 76px; resize: vertical; }
+.jwt-verify-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.jwt-verify-hint { margin: 0; line-height: 1.6; overflow-wrap: anywhere; }
+.jwt-verify-status {
+  display: none;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  padding: 6px 9px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.jwt-verify-status:not(:empty) { display: block; }
+.jwt-verify-status[data-state="ok"] {
+  color: var(--accent2);
+  background: var(--ok-soft);
+  border-color: color-mix(in srgb, var(--accent2) 34%, var(--border));
+}
+.jwt-verify-status[data-state="warn"] {
+  color: var(--warn);
+  background: var(--warn-soft);
+  border-color: color-mix(in srgb, var(--warn) 32%, var(--border));
+}
+.jwt-verify-status[data-state="error"] {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 34%, var(--border));
+}
 #text-tool-load[aria-busy="true"],
 #text-tool-download[aria-busy="true"] { cursor: progress; }
 button.ghost:disabled:hover {
@@ -3064,6 +3123,9 @@ button.ghost.stream-format-btn[aria-pressed="true"] {
   button.ghost.text-tool-op { flex: 1 1 auto; }
   .text-tool-controls > .primary { flex: 1 1 100%; }
   .text-tool-input, .text-tool-output { min-height: 84px; }
+  .jwt-verify { padding: 8px; }
+  .jwt-verify-actions button { flex: 1 1 auto; }
+  .jwt-verify-pubkey { min-height: 64px; }
   .statusbar { gap: 8px; padding: 0 8px; font-size: 10px; }
   .status-version { display: none; }
   #status-job { max-width: 34vw; }
