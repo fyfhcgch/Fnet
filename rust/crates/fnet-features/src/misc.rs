@@ -1482,7 +1482,7 @@ pub fn ipid(ctx: &mut FeatureContext) {
         "ip.len",
         "ip.proto",
     ]);
-    let rows = common::tshark_rows(ctx, &fields, "ip", 200_000, None);
+    let rows = crate::query_cache::rows(ctx, &fields, "ip", 200_000, None);
     if rows.is_empty() {
         ctx.report("没有发现 IP 流量", "warn");
         return;

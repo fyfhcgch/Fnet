@@ -334,7 +334,7 @@ pub fn analyze(ctx: &mut FeatureContext) {
     let http_fields: Vec<String> = HTTP_FIELDS.iter().map(|f| f.to_string()).collect();
     let resp_fields: Vec<String> = RESP_FIELDS.iter().map(|f| f.to_string()).collect();
     let tcp_fields: Vec<String> = TCP_FIELDS.iter().map(|f| f.to_string()).collect();
-    let reqs = query_cache::rows(ctx, &http_fields, "http.request", 100_000, None);
+    let reqs = query_cache::http_request_rows(ctx, &http_fields, 100_000);
     let mut resps: Vec<HashMap<String, String>> = Vec::new();
     let mut resp_index: HashMap<String, usize> = HashMap::new();
     for raw in query_cache::rows(ctx, &resp_fields, "http.response", 100_000, None) {

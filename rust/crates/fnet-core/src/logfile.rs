@@ -702,7 +702,9 @@ fn trim_owned(mut text: String) -> String {
     text
 }
 
-fn is_normalized_key(key: &str) -> bool {
+/// True when ``key`` is already lower-case ASCII ``[a-z0-9_]`` with no
+/// leading/trailing/double underscores.
+pub fn is_normalized_key(key: &str) -> bool {
     !key.is_empty()
         && !key.starts_with('_')
         && !key.ends_with('_')
