@@ -450,6 +450,9 @@
             <button id="findings-copy-selected" class="ghost small" type="button" data-i18n="copy_selected" disabled>复制选中</button>
             <button id="findings-columns-btn" class="ghost small" type="button" aria-expanded="false" aria-controls="findings-columns" data-i18n="columns">列显示</button>
             <a id="findings-csv" class="button ghost small disabled" download aria-disabled="true" data-i18n="export_csv">导出 CSV</a>
+            <button id="findings-json" class="ghost small" type="button" data-i18n="export_json"
+                    aria-label="下载 JSON" data-i18n-aria-label="export_json"
+                    title="下载 JSON" data-i18n-title="export_json" disabled>下载 JSON</button>
           </div>
         </div>
         <div id="findings-columns" class="findings-columns hidden" role="group" aria-label="列显示" data-i18n-aria-label="columns"></div>
@@ -569,6 +572,9 @@
             <button id="viz-zoom-reset" class="ghost small" type="button" data-i18n="viz_zoom_reset">重置缩放</button>
             <button id="viz-export-svg" class="ghost small" type="button" data-i18n="viz_export_svg">导出 SVG</button>
             <button id="viz-export-png" class="ghost small" type="button" data-i18n="viz_export_png">导出 PNG</button>
+            <button id="viz-export-csv" class="ghost small" type="button" data-i18n="viz_export_csv"
+                    aria-label="导出当前时间线为 CSV" data-i18n-aria-label="viz_export_csv_title"
+                    title="导出当前时间线为 CSV" data-i18n-title="viz_export_csv_title" disabled>导出 CSV</button>
           </div>
         </div>
         <div class="muted small viz-hint" data-i18n="viz_hint">时间线支持滚轮缩放与拖拽框选；键盘可用左右方向键选择时间桶，Enter/空格打开该桶数据包（缩放后方向键平移、Shift+方向键选择，+/- 缩放、0/Home 重置、Esc 取消缩放）。点击协议条可下钻到对应数据包。</div>

@@ -242,7 +242,9 @@
       level_debug: "调试", level_info: "信息", level_good: "成功",
       level_warn: "警告", level_error: "错误",
       refresh: "刷新", copy_page: "复制本页", copy_selected: "复制选中",
-      columns: "列显示", export_csv: "导出 CSV",
+      columns: "列显示", export_csv: "导出 CSV", export_json: "下载 JSON",
+      findings_json_downloaded: "分析结果 JSON 已下载",
+      findings_json_failed: "下载 JSON 失败：{error}",
       findings_search_ph: "搜索摘要 / 详情 / 帧 / 功能",
       findings_search_label: "搜索分析结果",
       all_kinds: "全部类别", all_levels: "全部级别",
@@ -287,6 +289,15 @@
       history_empty_hint: "完成一次分析后会自动记录。",
       history_view: "查看报告", history_rerun: "重跑", history_delete: "删除",
       history_report_title: "任务报告",
+      report_copy: "复制报告",
+      report_copied: "报告已复制",
+      report_copy_failed: "复制失败，请手动选择文本",
+      report_copy_empty: "没有可复制的报告内容",
+      report_download_html: "下载 HTML",
+      report_download_markdown: "下载 Markdown",
+      report_html_downloaded: "HTML 报告已下载",
+      report_markdown_downloaded: "Markdown 报告已下载",
+      report_download_failed: "报告下载失败：{error}",
       history_search_ph: "搜索任务名 / ID / 功能 / 参数",
       history_search_label: "搜索历史任务",
       history_search_clear: "清除搜索",
@@ -310,6 +321,11 @@
       viz_buckets_120: "120 桶",
       viz_refresh: "刷新图表", viz_zoom_reset: "重置缩放",
       viz_export_svg: "导出 SVG", viz_export_png: "导出 PNG",
+      viz_export_csv: "导出 CSV",
+      viz_export_csv_title: "导出当前时间线为 CSV",
+      viz_export_csv_downloaded: "时间线 CSV 已导出",
+      viz_export_csv_failed: "时间线 CSV 导出失败：{error}",
+      viz_export_csv_empty: "当前没有可导出的时间线数据",
       viz_hint: "时间线支持滚轮缩放与拖拽框选；键盘可用左右方向键选择时间桶，Enter/空格打开该桶数据包（缩放后方向键平移、Shift+方向键选择，+/- 缩放、0/Home 重置、Esc 取消缩放）。点击协议条可下钻到对应数据包。",
       viz_timeline: "流量时间线", viz_topology: "会话拓扑", viz_protocols: "协议分层",
       viz_talkers: "Top 会话", viz_talkers_log: "Top 实体",
@@ -641,7 +657,9 @@
       level_debug: "Debug", level_info: "Info", level_good: "Success",
       level_warn: "Warning", level_error: "Error",
       refresh: "Refresh", copy_page: "Copy page", copy_selected: "Copy selected",
-      columns: "Columns", export_csv: "Export CSV",
+      columns: "Columns", export_csv: "Export CSV", export_json: "Download JSON",
+      findings_json_downloaded: "Findings JSON downloaded",
+      findings_json_failed: "JSON download failed: {error}",
       findings_search_ph: "Search summary / detail / frame / feature",
       findings_search_label: "Search findings",
       all_kinds: "All kinds", all_levels: "All levels",
@@ -687,6 +705,15 @@
       history_empty_hint: "Completed runs are recorded automatically.",
       history_view: "View report", history_rerun: "Re-run", history_delete: "Delete",
       history_report_title: "Job report",
+      report_copy: "Copy report",
+      report_copied: "Report copied",
+      report_copy_failed: "Copy failed; select the text manually",
+      report_copy_empty: "No report text to copy",
+      report_download_html: "Download HTML",
+      report_download_markdown: "Download Markdown",
+      report_html_downloaded: "HTML report downloaded",
+      report_markdown_downloaded: "Markdown report downloaded",
+      report_download_failed: "Report download failed: {error}",
       history_search_ph: "Search job name / ID / feature / params",
       history_search_label: "Search history jobs",
       history_search_clear: "Clear search",
@@ -710,6 +737,11 @@
       viz_buckets_120: "120 buckets",
       viz_refresh: "Refresh charts", viz_zoom_reset: "Reset zoom",
       viz_export_svg: "Export SVG", viz_export_png: "Export PNG",
+      viz_export_csv: "Export CSV",
+      viz_export_csv_title: "Export current timeline as CSV",
+      viz_export_csv_downloaded: "Timeline CSV exported",
+      viz_export_csv_failed: "Timeline CSV export failed: {error}",
+      viz_export_csv_empty: "No timeline data to export",
       viz_hint: "Timeline supports scroll zoom and drag-to-select; with the keyboard use Left/Right to pick a bucket and Enter/Space to open its packets (when zoomed, arrows pan and Shift+Arrows select; +/- zoom, 0/Home reset, Esc clears zoom). Click a protocol bar to drill into its packets.",
       viz_timeline: "Traffic timeline", viz_topology: "Conversation topology",
       viz_protocols: "Protocol hierarchy",
@@ -1035,6 +1067,15 @@
     } else {
       link.removeAttribute("aria-disabled");
     }
+  }
+
+  function exportFileTag(jobId) {
+    const job = String(jobId || "").trim();
+    if (job) return job.slice(0, 8);
+    const source = String(state.fileName || state.pcap || "").split(/[\\/]/).pop() || "";
+    const base = source.replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+    return base || "capture";
   }
 
   function fmtSize(bytes) {
@@ -2178,6 +2219,82 @@
     return `/api/report?${params.toString()}`;
   }
 
+  function dispositionFilename(header, fallback) {
+    const text = String(header || "");
+    const star = /filename\*=UTF-8''([^;]+)/i.exec(text);
+    if (star) {
+      try {
+        return decodeURIComponent(star[1].trim());
+      } catch (error) {}
+    }
+    const plain = /filename(?!\*)=\s*"?([^";]+)"?/i.exec(text);
+    return plain ? plain[1].trim() : fallback;
+  }
+
+  function reportDownloadFilename(header, jobId, format) {
+    const suffix = format === "markdown" || format === "md" ? "md" : "html";
+    return dispositionFilename(header,
+      `fnet-report-${exportFileTag(jobId)}.${suffix}`);
+  }
+
+  async function downloadReport(jobId, format, button) {
+    if (!jobId) { toast(msg("还没有分析任务", "No analysis job yet"), "warn"); return; }
+    if (button && button.disabled) return;
+    const restoreFocus = !!button && document.activeElement === button;
+    if (button) {
+      button.disabled = true;
+      button.setAttribute("aria-busy", "true");
+    }
+    try {
+      const response = await fetch(reportUrl(jobId, format), {
+        headers: { "X-Fnet-Token": TOKEN },
+      });
+      const type = response.headers.get("content-type") || "";
+      if (!response.ok) {
+        let message = `HTTP ${response.status}`;
+        if (type.includes("application/json")) {
+          try {
+            const data = await response.json();
+            message = data.error || message;
+          } catch (error) {}
+        }
+        throw new Error(message);
+      }
+      const blob = await response.blob();
+      const filename = reportDownloadFilename(
+        response.headers.get("content-disposition"), jobId, format);
+      downloadBlob(filename, blob);
+      const markdown = format === "markdown" || format === "md";
+      toast(t(markdown ? "report_markdown_downloaded" : "report_html_downloaded"),
+        "good", 2000);
+    } catch (error) {
+      const detail = (error && error.message) || String(error);
+      toast(t("report_download_failed").replace("{error}", () => detail), "error", 7000);
+    } finally {
+      if (button) {
+        button.disabled = false;
+        button.removeAttribute("aria-busy");
+        if (restoreFocus
+            && (document.activeElement === document.body || document.activeElement === null)) {
+          button.focus({ preventScroll: true });
+        }
+      }
+    }
+  }
+
+  async function copyReportText(text) {
+    if (!text) {
+      toast(t("report_copy_empty"), "warn");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(t("report_copied"), "good", 1800);
+    } catch (error) {
+      toast(t("report_copy_failed"), "warn");
+    }
+  }
+
 
   function statusLabel(status) {
     const keys = {
@@ -2459,11 +2576,32 @@
         : `${found.total} 条${kinds ? `（${kinds}）` : ""}` +
           (found.derived ? " · 由日志推断" : "");
     } catch (error) {}
+    const modalText = `${msg("参数", "Parameters")}: ${params}\n${msg("结构化结果", "Findings")}: ${findingsLine}\n${msg("产出", "Artifacts")}: ${files}\n\n${report}` +
+      (data.report_truncated ? msg("\n\n… 报告过长，已截断。", "\n\n… Report truncated.") : "");
     await openModal({
       title: `${t("history_report_title")} · ${String(jobId).slice(0, 8)}`,
-      text: `${msg("参数", "Parameters")}: ${params}\n${msg("结构化结果", "Findings")}: ${findingsLine}\n${msg("产出", "Artifacts")}: ${files}\n\n${report}` +
-        (data.report_truncated ? msg("\n\n… 报告过长，已截断。", "\n\n… Report truncated.") : ""),
+      text: modalText,
       hideCancel: true, okText: t("close"),
+      extraButtons: [
+        {
+          name: "report-copy", id: "report-copy", i18n: "report_copy",
+          ariaLabelI18n: "report_copy", titleI18n: "report_copy",
+          className: "modal-export-btn",
+          onClick: () => copyReportText(modalText),
+        },
+        {
+          name: "report-html", id: "report-html", i18n: "report_download_html",
+          ariaLabelI18n: "report_download_html", titleI18n: "report_download_html",
+          className: "modal-export-btn",
+          onClick: (button) => downloadReport(jobId, "html", button),
+        },
+        {
+          name: "report-markdown", id: "report-markdown", i18n: "report_download_markdown",
+          ariaLabelI18n: "report_download_markdown", titleI18n: "report_download_markdown",
+          className: "modal-export-btn",
+          onClick: (button) => downloadReport(jobId, "markdown", button),
+        },
+      ],
     });
   }
 
@@ -3047,6 +3185,8 @@
     if (!box) return;
     const data = state.viz.timeline;
     const all = (data && data.points) || [];
+    const csvButton = $("#viz-export-csv");
+    if (csvButton) csvButton.disabled = all.length === 0;
     if (!all.length) {
       box.classList.add("muted");
       box.innerHTML = emptyState((data && data.text) || t("viz_no_timeline"), "", "history");
@@ -3483,7 +3623,7 @@
       // historical jobs replottable even after the pcap picker moves on.
       state.viz.topologyApi = null;
       const jobId = packetJob();
-      if (jobId) {
+      if (jobId && !state.viz.log) {
         try {
           const data = await api(`/api/topology?job=${encodeURIComponent(jobId)}`);
           if (data.ok && (data.nodes || []).length) state.viz.topologyApi = data;
@@ -3660,6 +3800,58 @@
         ? msg(`仅显示前 ${items.length} 条（共 ${data.total} 条），完整数据见 log_entities.csv`,
           `Showing the first ${items.length} of ${data.total}; full data in log_entities.csv`)
         : (data.text || "");
+    }
+  }
+
+  function csvCell(value) {
+    const text = value == null ? "" : String(value);
+    if (/[",\r\n]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
+    return text;
+  }
+
+  function csvSeconds(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return "";
+    return String(Number(number.toFixed(6)));
+  }
+
+  // Full current timeline (all buckets, including log jobs). ``time`` is the
+  // raw bucket timestamp (relative seconds for captures, epoch seconds for
+  // logs); ``elapsed_seconds`` is relative to the timeline start.
+  function buildTimelineCsv(data) {
+    const points = (data && data.points) || [];
+    const start = Number(data && data.start) || 0;
+    const kind = data && data.kind === "log" ? "log" : "pcap";
+    const rows = [["index", "time", "elapsed_seconds", "frames", "bytes", "kind"]];
+    points.forEach((point, index) => {
+      const time = Number(point && point.time);
+      rows.push([
+        index,
+        csvSeconds(time),
+        csvSeconds(Number.isFinite(time) ? time - start : NaN),
+        Math.max(0, Math.trunc(Number(point && point.frames) || 0)),
+        Math.max(0, Math.trunc(Number(point && point.bytes) || 0)),
+        kind,
+      ]);
+    });
+    return rows.map((row) => row.map(csvCell).join(",")).join("\r\n") + "\r\n";
+  }
+
+  function downloadTimelineCsv() {
+    const data = state.viz.timeline;
+    const points = (data && data.points) || [];
+    if (!points.length) {
+      toast(t("viz_export_csv_empty"), "warn", 2400);
+      return;
+    }
+    try {
+      const csv = buildTimelineCsv(data);
+      downloadText(`fnet-timeline-${exportFileTag(packetJob())}.csv`, csv,
+        "text/csv;charset=utf-8");
+      toast(t("viz_export_csv_downloaded"), "good", 1800);
+    } catch (error) {
+      const detail = (error && error.message) || String(error);
+      toast(t("viz_export_csv_failed").replace("{error}", () => detail), "error", 7000);
     }
   }
 
@@ -6253,6 +6445,8 @@
       csv.href = `/api/findings?job=${encodeURIComponent(id)}&format=csv&token=${
         encodeURIComponent(TOKEN)}`;
       setLinkDisabled(csv, false);
+      const jsonButton = $("#findings-json");
+      if (jsonButton) jsonButton.disabled = false;
       renderFindings();
     } catch (error) {
       if (!options.quiet) {
@@ -6277,6 +6471,8 @@
     setText("#findings-visible", "");
     setText("#findings-summary", "");
     setLinkDisabled($("#findings-csv"), true);
+    const jsonButton = $("#findings-json");
+    if (jsonButton) jsonButton.disabled = true;
     const box = $("#findings");
     if (box) {
       box.scrollTop = 0;
@@ -6334,6 +6530,53 @@
     }
   }
 
+  async function downloadFindingsJson(button) {
+    const job = state.findingsJob || state.jobId || "";
+    if (!job) {
+      toast(msg("还没有分析任务", "No analysis job yet"), "warn");
+      return;
+    }
+    if (button && button.disabled) return;
+    const restoreFocus = !!button && document.activeElement === button;
+    if (button) {
+      button.disabled = true;
+      button.setAttribute("aria-busy", "true");
+    }
+    try {
+      // Same scope as the CSV export: the whole job, independent of the
+      // current table filter/sort/page.
+      const response = await fetch(
+        `/api/findings?job=${encodeURIComponent(job)}&format=json`,
+        { headers: { "X-Fnet-Token": TOKEN } });
+      const type = response.headers.get("content-type") || "";
+      if (!response.ok) {
+        let message = `HTTP ${response.status}`;
+        if (type.includes("application/json")) {
+          try {
+            const data = await response.json();
+            message = data.error || message;
+          } catch (error) {}
+        }
+        throw new Error(message);
+      }
+      const blob = await response.blob();
+      downloadBlob(`fnet-findings-${exportFileTag(job)}.json`, blob);
+      toast(t("findings_json_downloaded"), "good", 2000);
+    } catch (error) {
+      const detail = (error && error.message) || String(error);
+      toast(t("findings_json_failed").replace("{error}", () => detail), "error", 7000);
+    } finally {
+      if (button) {
+        button.disabled = !state.findingsJob;
+        button.removeAttribute("aria-busy");
+        if (restoreFocus && !button.disabled
+            && (document.activeElement === document.body || document.activeElement === null)) {
+          button.focus({ preventScroll: true });
+        }
+      }
+    }
+  }
+
   /* ------------------------------------------------------- compare / rules */
   function buildCompareSummary(data) {
     const counts = data.counts || {};
@@ -6369,16 +6612,7 @@
   }
 
   function compareDownloadFilename(header, base, target, format) {
-    const fallback = `fnet-compare-${base}-${target}.${format}`;
-    const text = String(header || "");
-    const star = /filename\*=UTF-8''([^;]+)/i.exec(text);
-    if (star) {
-      try {
-        return decodeURIComponent(star[1].trim());
-      } catch (error) {}
-    }
-    const plain = /filename(?!\*)=\s*"?([^";]+)"?/i.exec(text);
-    return plain ? plain[1].trim() : fallback;
+    return dispositionFilename(header, `fnet-compare-${base}-${target}.${format}`);
   }
 
   function downloadBlob(filename, blob) {
@@ -7134,6 +7368,7 @@
       renderTimeline();
     });
     $("#viz-export-svg").addEventListener("click", downloadSvg);
+    $("#viz-export-csv").addEventListener("click", downloadTimelineCsv);
     $("#viz-export-png").addEventListener("click", () => {
       downloadPng().catch((error) => toast(error.message, "error", 7000));
     });
@@ -7298,6 +7533,12 @@
     $("#findings-copy").addEventListener("click", () => copyFindings("page"));
     $("#findings-copy-selected").addEventListener("click",
       () => copyFindings("selected"));
+    const findingsJson = $("#findings-json");
+    if (findingsJson) {
+      findingsJson.addEventListener("click", () => {
+        downloadFindingsJson(findingsJson);
+      });
+    }
     const columnsBtn = $("#findings-columns-btn");
     if (columnsBtn) {
       columnsBtn.addEventListener("click", () => {
@@ -8147,8 +8388,8 @@
     }
   }
 
-  function downloadText(filename, text) {
-    const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+  function downloadText(filename, text, type = "text/plain;charset=utf-8") {
+    const blob = new Blob([text], { type });
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
     link.download = filename;
