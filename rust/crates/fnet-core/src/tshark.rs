@@ -277,6 +277,10 @@ fn write_stdin(mut stdin: impl Write + Send + 'static, data: Vec<u8>) {
     });
 }
 
+fn echo_command_line(cmd: &[String]) -> String {
+    format!("执行: {}", cmd.join(" "))
+}
+
 /// Run ``cmd`` and return ``(returncode, combined output)``.
 ///
 /// ``stderr`` is merged into the returned text (stdout first, then stderr)
@@ -294,7 +298,7 @@ pub fn run(
         return (127, "找不到可执行文件: ".to_string());
     }
     if echo {
-        eprintln!("执行: {}", cmd.join(" "));
+        let _ = crate::output::stderr_line(&echo_command_line(cmd));
     }
     let mut command = Command::new(&cmd[0]);
     command.args(&cmd[1..]);
@@ -2619,6 +2623,24 @@ mod tests {
         assert_eq!(decode_field("\"a\"\"b\""), "a\"b");
         assert_eq!(decode_field("\"plain\""), "plain");
         assert_eq!(decode_field("plain"), "plain");
+    }
+
+    #[test]
+    fn echo_command_line_matches_original_format() {
+        let cmd = vec![
+            "tshark".to_string(),
+            "-r".to_string(),
+            "cap with space.pcap".to_string(),
+        ];
+        let mut buffer = Vec::new();
+        assert_eq!(
+            crate::output::write_line(&mut buffer, &echo_command_line(&cmd)),
+            crate::output::WriteOutcome::Ok
+        );
+        assert_eq!(
+            String::from_utf8(buffer).unwrap(),
+            "执行: tshark -r cap with space.pcap\n"
+        );
     }
 
     #[test]
