@@ -2700,6 +2700,49 @@ async fn static_file(
 // Meta / config
 // ---------------------------------------------------------------------------
 
+fn sample_catalogue() -> Vec<Value> {
+    let samples_dir = paths::assets_dir().join("samples");
+    let entries: [(&str, &str, &str, &str, &str, &str, &str, &[&str]); 2] = [
+        (
+            "pcap",
+            "pcap",
+            "示例抓包：HTTP NTLM 认证",
+            "Sample capture: HTTP NTLM authentication",
+            "包含 HTTP Basic/NTLM 认证流量的抓包，可体验关键字检测、HTTP 数据提取与 NTLM 哈希提取。",
+            "Capture with HTTP Basic/NTLM authentication traffic; try keyword scan, HTTP extraction and NTLM hash extraction.",
+            "http_ntlm.pcap",
+            &["checkBox_10", "checkBox_30", "checkBox_39"],
+        ),
+        (
+            "log",
+            "log",
+            "示例日志：SSH 爆破与可疑命令",
+            "Sample log: SSH brute force and suspicious commands",
+            "包含多次 SSH 失败登录、一次成功登录、sudo 与可疑命令的认证日志，可体验日志概览、实体统计、异常检测、IOC 提取与高危命令识别。",
+            "Auth log with repeated SSH failures, a successful login, sudo and suspicious commands; try log overview, entity stats, anomaly detection, IOC extraction and risky-command tracing.",
+            "auth_sample.log",
+            &["checkBox_61", "checkBox_62", "checkBox_63", "checkBox_64", "checkBox_65"],
+        ),
+    ];
+    entries
+        .into_iter()
+        .map(|(id, kind, title, title_en, description, description_en, file, features)| {
+            let path = samples_dir.join(file);
+            json!({
+                "id": id,
+                "kind": kind,
+                "title": title,
+                "title_en": title_en,
+                "description": description,
+                "description_en": description_en,
+                "path": path.to_string_lossy(),
+                "available": path.is_file(),
+                "features": features,
+            })
+        })
+        .collect()
+}
+
 async fn meta(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2739,6 +2782,7 @@ async fn meta(
         "theme": if theme.is_empty() { "dark".to_string() } else { theme },
         "language": if language.is_empty() { "zh".to_string() } else { language },
         "tools": tools,
+        "samples": sample_catalogue(),
         "plugins": plugins_list(&config),
         "rules": {
             "file": config.get("rules_file", "paths", ""),
@@ -6309,6 +6353,101 @@ mod tests {
         assert_eq!(body["features"].as_array().unwrap().len(), 57);
         assert_eq!(body["categories"].as_array().unwrap().len(), 14);
         assert_eq!(body["initial"], json!({"pcap": "", "features": []}));
+    }
+
+    #[tokio::test]
+    async fn meta_exposes_builtin_samples_with_valid_features() {
+        let (_dir, state) = test_state();
+        let router = build_router(state);
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/meta")
+                    .header("X-Fnet-Token", "test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        let samples = body["samples"].as_array().expect("meta.samples array");
+        assert_eq!(samples.len(), 2);
+        let ids: Vec<&str> = samples
+            .iter()
+            .map(|sample| sample["id"].as_str().expect("sample id"))
+            .collect();
+        assert_eq!(ids, vec!["pcap", "log"]);
+        let known: std::collections::HashSet<&str> =
+            FEATURES.iter().map(|feature| feature.checkbox).collect();
+        let samples_dir = paths::assets_dir().join("samples");
+        for sample in samples {
+            for field in [
+                "kind",
+                "title",
+                "title_en",
+                "description",
+                "description_en",
+                "path",
+            ] {
+                assert!(
+                    sample[field]
+                        .as_str()
+                        .map(|value| !value.trim().is_empty())
+                        .unwrap_or(false),
+                    "sample field {field} missing or empty: {sample}"
+                );
+            }
+            let path = Path::new(sample["path"].as_str().unwrap());
+            assert!(path.is_file(), "sample file missing: {}", path.display());
+            assert!(
+                path.starts_with(&samples_dir),
+                "sample path should live under {}: {}",
+                samples_dir.display(),
+                path.display()
+            );
+            assert_eq!(sample["available"], true);
+            let features = sample["features"].as_array().expect("sample features");
+            assert!(!features.is_empty(), "sample features should not be empty");
+            for feature in features {
+                let name = feature.as_str().expect("sample feature string");
+                assert!(
+                    known.contains(name),
+                    "sample feature {name} is not a valid checkBox"
+                );
+            }
+        }
+        let pcap = &samples[0];
+        let pcap_features: Vec<&str> = pcap["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect();
+        for required in ["checkBox_10", "checkBox_30", "checkBox_39"] {
+            assert!(
+                pcap_features.contains(&required),
+                "pcap sample missing {required}"
+            );
+        }
+        let log = &samples[1];
+        let log_features: Vec<&str> = log["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect();
+        for required in ["checkBox_61", "checkBox_62", "checkBox_63", "checkBox_64"] {
+            assert!(
+                log_features.contains(&required),
+                "log sample missing {required}"
+            );
+        }
+        assert_eq!(pcap["kind"], "pcap");
+        assert_eq!(log["kind"], "log");
+        assert_eq!(pcap["title_en"], "Sample capture: HTTP NTLM authentication");
+        assert!(log["title"].as_str().unwrap().contains("示例日志"));
     }
 
     #[tokio::test]
