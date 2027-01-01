@@ -2360,9 +2360,9 @@
     let justDragged = false;
     const finishDrag = (commit) => {
       if (!drag) return;
-      const { start, current, pointerId } = drag;
+      const { start, current, pointerId, captureTarget } = drag;
       drag = null;
-      try { svg.releasePointerCapture(pointerId); } catch (error) {}
+      try { (captureTarget || svg).releasePointerCapture(pointerId); } catch (error) {}
       const box = svg.querySelector("#tl-select");
       const low = Math.min(start, current);
       const high = Math.max(start, current);
@@ -2377,8 +2377,9 @@
     };
     svg.addEventListener("pointerdown", (event) => {
       if (event.button !== 0) return;
-      drag = { start: indexAt(event), current: indexAt(event), pointerId: event.pointerId };
-      try { svg.setPointerCapture(event.pointerId); } catch (error) {}
+      const captureTarget = event.target instanceof Element ? event.target : svg;
+      drag = { start: indexAt(event), current: indexAt(event), pointerId: event.pointerId, captureTarget };
+      try { captureTarget.setPointerCapture(event.pointerId); } catch (error) {}
       const box = svg.querySelector("#tl-select");
       if (box) box.classList.remove("hidden");
     });
@@ -6717,6 +6718,7 @@
       if (button) handleDecodeAction(button);
     });
     $("#modal-body").addEventListener("keydown", (event) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key !== "Enter" || event.shiftKey || event.ctrlKey
           || event.metaKey || event.altKey) return;
       const target = event.target;
