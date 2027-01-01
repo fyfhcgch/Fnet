@@ -240,10 +240,7 @@ pub fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "text": {
                         "type": "string",
-                        "description": format!(
-                            "待解码文本（最多 {} 字符）",
-                            services::DECODE_MAX_CHARS
-                        ),
+                        "description": "待解码文本（最多 2 MiB，UTF-8 字节）",
                     },
                     "mode": {
                         "type": "string",

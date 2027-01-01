@@ -895,14 +895,14 @@ fn mcp_decode_contracts() {
         assert!(error.contains(&needle), "mode={bad_mode}: {error}");
     }
 
-    let huge = "a".repeat(2_000_001);
+    let huge = "a".repeat(fnet_web::MAX_DECODE_TEXT + 1);
     let result = call_tool_response(&mut server, "decode", json!({"text": huge}));
     assert_eq!(result["isError"], true, "{result}");
     let payload: Value =
         serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(payload, result["structuredContent"]);
     assert_eq!(payload["ok"], false);
-    assert_eq!(payload["error"], "文本过长");
+    assert_eq!(payload["error"], "文本过长（上限 2 MiB）");
 
     for (arguments, expected) in [
         (json!({"text": "zz", "mode": "hex"}), "Hex 解码失败"),

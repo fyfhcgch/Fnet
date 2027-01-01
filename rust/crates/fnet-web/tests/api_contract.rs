@@ -651,10 +651,10 @@ async fn decode_gzip_zlib_base64_and_limits() {
     assert_eq!(body["candidates"][0]["value"], "");
     assert_eq!(body["flags"], json!([]));
 
-    let huge = "a".repeat(2_000_001);
+    let huge = "a".repeat(fnet_web::MAX_DECODE_TEXT + 1);
     let (status, body) = post_json(&router, "/api/decode", json!({"text": huge})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(body["error"], "文本过长");
+    assert_eq!(body["error"], "文本过长（上限 2 MiB）");
 
     let (status, body) = post_raw(
         &router,
@@ -914,7 +914,7 @@ async fn config_action_batch_and_generic_error_paths() {
     }
 
     // Oversized JSON body (both Content-Length and streamed length paths).
-    let (status, _headers, bytes) = send(
+    let (status, headers, bytes) = send(
         &router,
         "POST",
         "/api/config",
@@ -926,14 +926,16 @@ async fn config_action_batch_and_generic_error_paths() {
         b"{}".to_vec(),
     )
     .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_security_headers(&headers);
+    assert_no_store(&headers);
     let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "请求体过大");
     let mut huge = Vec::with_capacity(fnet_web::MAX_JSON + 32);
     huge.extend_from_slice(b"{\"text\":\"");
     huge.extend(std::iter::repeat(b'a').take(fnet_web::MAX_JSON));
     huge.extend_from_slice(b"\"}");
-    let (status, _headers, bytes) = send(
+    let (status, headers, bytes) = send(
         &router,
         "POST",
         "/api/decode",
@@ -942,8 +944,10 @@ async fn config_action_batch_and_generic_error_paths() {
         huge,
     )
     .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_security_headers(&headers);
+    assert_no_store(&headers);
     let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "请求体过大");
 
     let (status, body) = post_json(&router, "/api/shutdown", json!({})).await;
