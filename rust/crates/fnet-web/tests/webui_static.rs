@@ -5792,3 +5792,726 @@ fn builtin_samples_dom_flow_i18n_and_responsive_contract() {
         .expect("missing reduced motion breakpoint")..];
     assert!(reduced.contains(".sample-btn:hover { transform: none !important; }"));
 }
+
+#[test]
+fn maintenance_menu_dialog_api_i18n_and_responsive_contract() {
+    let settings_start = INDEX_HTML
+        .find("id=\"menu-settings\"")
+        .expect("index.html is missing #menu-settings");
+    let settings_end = INDEX_HTML[settings_start..]
+        .find("id=\"menu-tools\"")
+        .expect("index.html is missing #menu-tools")
+        + settings_start;
+    let settings_menu = &INDEX_HTML[settings_start..settings_end];
+    let menu_button = html_tags(settings_menu)
+        .into_iter()
+        .find(|tag| attr_value(tag, "data-action") == Some("maintenance"))
+        .expect("#menu-settings is missing the maintenance entry");
+    assert_eq!(attr_value(menu_button, "type"), Some("button"));
+    assert_eq!(attr_value(menu_button, "data-i18n"), Some("menu_maintenance"));
+    assert!(
+        settings_menu.contains("data-action=\"maintenance\" data-i18n=\"menu_maintenance\">存储与清理…</button>"),
+        "maintenance menu entry should keep its Chinese label"
+    );
+
+    for marker in [
+        "if (action === \"maintenance\")",
+        "await openMaintenanceDialog(trigger);",
+        "function openMaintenanceDialog(trigger = null)",
+        "function maintenanceUsageHtml(usage, ui = {})",
+        "function refreshMaintenanceLanguage()",
+        "let activeMaintenance = null;",
+        "refreshMaintenanceLanguage();",
+        "\"#maintenance-panel\"",
+        "id=\"maintenance-total\"",
+        "id=\"maintenance-clean-tshark\"",
+        "id=\"maintenance-clean-jobs\"",
+        "data-maintenance-action=\"clean\"",
+        "data-maintenance-target=\"tshark_cache\"",
+        "data-maintenance-target=\"completed_jobs\"",
+        "data-maintenance-action=\"confirm\"",
+        "data-maintenance-action=\"cancel\"",
+        "data-maintenance-item=\"tshark_cache\"",
+        "data-maintenance-item=\"completed_jobs\"",
+        "data-maintenance-item=\"uploads\"",
+        "class=\"maintenance-confirm\"",
+        "class=\"maintenance-hint\"",
+        "maintenance_active_block",
+        "maintenance_confirm_tshark",
+        "maintenance_confirm_jobs",
+        "maintenance_clean_tshark",
+        "maintenance_clean_jobs",
+        "maintenance_jobs_meta",
+        "api(\"/api/maintenance\")",
+        "api(\"/api/maintenance/clean\"",
+        "method: \"POST\"",
+        "body: { targets: [target] }",
+        "cleaned.bytes_freed",
+        "cleaned.jobs_deleted",
+        "Number(ctx.usage && ctx.usage.jobs && ctx.usage.jobs.active) > 0",
+        "ctx.busy",
+        "ctx.confirming",
+        "disabled",
+        "hideCancel: true",
+        "returnFocus",
+        "okText: t(\"close\")",
+        "await pending;",
+        "toast(t(\"maintenance_cleaned\")",
+        "toast(t(\"maintenance_cleaned_jobs\")",
+        "toast(t(\"maintenance_failed\")",
+        ".replace(\"{size}\", () => size)",
+        ".replace(\"{count}\", () => String(deleted))",
+        ".replace(\"{error}\", () => detail)",
+        "maintenance_title",
+        "maintenance_total",
+        "maintenance_loading",
+        "maintenance_retry",
+        "maintenance_tshark_cache",
+        "maintenance_jobs",
+        "maintenance_uploads",
+        "maintenance_path",
+        "maintenance_files",
+        "maintenance_confirm",
+        "maintenance_cancel",
+        "maintenance_busy",
+        "maintenance_load_failed",
+        "maintenance_cleaned",
+        "maintenance_cleaned_jobs",
+        "maintenance_failed",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "app.js is missing maintenance contract marker {marker}"
+        );
+    }
+    let refresh = slice_between(
+        APP_JS,
+        "function refreshLanguageDependentUI() {",
+        "function refreshJobStateBadge() {",
+    );
+    assert!(
+        refresh.contains("refreshMaintenanceLanguage();"),
+        "language switching must re-render the maintenance dialog"
+    );
+
+    let zh = dictionary_keys(i18n_section(APP_JS, "zh"));
+    let en = dictionary_keys(i18n_section(APP_JS, "en"));
+    for key in [
+        "menu_maintenance",
+        "maintenance_title",
+        "maintenance_total",
+        "maintenance_loading",
+        "maintenance_retry",
+        "maintenance_tshark_cache",
+        "maintenance_jobs",
+        "maintenance_uploads",
+        "maintenance_path",
+        "maintenance_files",
+        "maintenance_jobs_meta",
+        "maintenance_clean_tshark",
+        "maintenance_clean_jobs",
+        "maintenance_confirm_tshark",
+        "maintenance_confirm_jobs",
+        "maintenance_confirm",
+        "maintenance_cancel",
+        "maintenance_busy",
+        "maintenance_active_block",
+        "maintenance_cleaned",
+        "maintenance_cleaned_jobs",
+        "maintenance_failed",
+        "maintenance_load_failed",
+    ] {
+        assert!(zh.contains(key), "missing zh maintenance key {key}");
+        assert!(en.contains(key), "missing en maintenance key {key}");
+    }
+    assert!(html_i18n_keys(INDEX_HTML).contains("menu_maintenance"));
+    let zh_section = i18n_section(APP_JS, "zh");
+    let en_section = i18n_section(APP_JS, "en");
+    for needle in [
+        "存储与清理…",
+        "总占用",
+        "tshark 缓存",
+        "已完成任务",
+        "上传临时文件",
+        "清理 tshark 缓存",
+        "清理已完成任务",
+        "确认清理 tshark 缓存？",
+        "确认清理已完成任务？",
+        "有活跃任务正在排队或运行",
+        "清理完成，已释放 {size}",
+        "清理失败：{error}",
+    ] {
+        assert!(
+            zh_section.contains(needle),
+            "zh dictionary is missing maintenance text {needle}"
+        );
+    }
+    for needle in [
+        "Storage & cleanup…",
+        "Total usage",
+        "tshark cache",
+        "Completed jobs",
+        "Uploaded temporary files",
+        "Clean tshark cache",
+        "Clean completed jobs",
+        "Confirm cleaning the tshark cache?",
+        "Confirm cleaning completed jobs?",
+        "Active jobs are queued or running",
+        "Cleanup complete, freed {size}",
+        "Cleanup failed: {error}",
+    ] {
+        assert!(
+            en_section.contains(needle),
+            "en dictionary is missing maintenance text {needle}"
+        );
+    }
+
+    let css = slice_between(STYLE_CSS, ".maintenance-panel {", ".compare-swap-row {");
+    for marker in [
+        ".maintenance-panel {",
+        ".maintenance-summary {",
+        ".maintenance-total-value {",
+        ".maintenance-items {",
+        ".maintenance-item {",
+        ".maintenance-item-head {",
+        ".maintenance-item-title {",
+        ".maintenance-item-size {",
+        ".maintenance-item-meta {",
+        ".maintenance-path {",
+        ".maintenance-item-actions {",
+        ".maintenance-hint {",
+        ".maintenance-confirm {",
+        ".maintenance-confirm-text {",
+        ".maintenance-confirm-actions {",
+        ".maintenance-error {",
+        ".maintenance-status {",
+        "var(--surface-2)",
+        "var(--line-soft)",
+        "var(--muted)",
+        "var(--accent)",
+        "var(--danger)",
+        "var(--danger-soft)",
+        "var(--warn-soft)",
+        "var(--mono)",
+        "font-variant-numeric: tabular-nums;",
+        "overflow-wrap: anywhere;",
+        "word-break: break-word;",
+        "min-width: 0;",
+        "flex-wrap: wrap;",
+    ] {
+        assert!(
+            css.contains(marker),
+            "maintenance CSS is missing marker {marker}"
+        );
+    }
+    assert!(
+        !css.contains('#'),
+        "maintenance CSS should use theme tokens instead of hard-coded hex colours"
+    );
+    let mobile = slice_between(
+        STYLE_CSS,
+        "@media (max-width: 560px)",
+        "@media (prefers-reduced-motion: reduce)",
+    );
+    for marker in [
+        ".maintenance-summary { padding: 8px; }",
+        ".maintenance-item { padding: 9px; }",
+        ".maintenance-item-head { align-items: flex-start; }",
+        ".maintenance-item-size { white-space: normal; }",
+        ".maintenance-item-actions button,",
+        ".maintenance-confirm-actions button {",
+        "flex: 1 1 100%;",
+        "min-width: 0;",
+        "white-space: normal;",
+    ] {
+        assert!(
+            mobile.contains(marker),
+            "390px maintenance rule is missing {marker}"
+        );
+    }
+}
+
+fn contains_hex_color(css: &str) -> bool {
+    let bytes = css.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'#' {
+            i += 1;
+            continue;
+        }
+        let start = i + 1;
+        let mut end = start;
+        while end < bytes.len() && bytes[end].is_ascii_hexdigit() {
+            end += 1;
+        }
+        let len = end - start;
+        if len == 3 || len == 4 || len == 6 || len == 8 {
+            return true;
+        }
+        i = start;
+    }
+    false
+}
+
+#[test]
+fn command_palette_dom_shortcut_functions_and_a11y_contract() {
+    let palette = tag_with_id(INDEX_HTML, "command-palette");
+    assert_eq!(attr_value(palette, "role"), Some("dialog"));
+    assert_eq!(attr_value(palette, "aria-modal"), Some("true"));
+    assert_eq!(
+        attr_value(palette, "aria-labelledby"),
+        Some("command-palette-title")
+    );
+    assert_eq!(
+        attr_value(palette, "aria-describedby"),
+        Some("command-palette-hint")
+    );
+    let class = attr_value(palette, "class").expect("#command-palette class");
+    assert!(class.contains("modal"), "palette should reuse the modal overlay: {class}");
+    assert!(class.contains("command-palette"));
+    assert!(class.contains("hidden"));
+
+    for id in [
+        "command-palette-title",
+        "command-palette-hint",
+        "command-input",
+        "command-list",
+        "command-empty",
+        "command-overflow",
+        "command-status",
+        "command-close",
+        "command-palette-btn",
+    ] {
+        assert!(
+            INDEX_HTML.contains(&format!("id=\"{id}\"")),
+            "index.html is missing #{id}"
+        );
+    }
+
+    let input = tag_with_id(INDEX_HTML, "command-input");
+    assert_eq!(attr_value(input, "role"), Some("combobox"));
+    assert_eq!(attr_value(input, "aria-controls"), Some("command-list"));
+    assert_eq!(attr_value(input, "aria-autocomplete"), Some("list"));
+    assert_eq!(
+        attr_value(input, "data-i18n-aria-label"),
+        Some("command_input_label")
+    );
+    assert_eq!(
+        attr_value(input, "data-i18n-placeholder"),
+        Some("command_placeholder")
+    );
+
+    let list = tag_with_id(INDEX_HTML, "command-list");
+    assert_eq!(attr_value(list, "role"), Some("listbox"));
+    assert_eq!(
+        attr_value(list, "data-i18n-aria-label"),
+        Some("command_list_label")
+    );
+    assert_eq!(attr_value(list, "aria-label"), Some("命令列表"));
+
+    let status = tag_with_id(INDEX_HTML, "command-status");
+    assert_eq!(attr_value(status, "role"), Some("status"));
+    assert_eq!(attr_value(status, "aria-live"), Some("polite"));
+    assert_eq!(attr_value(status, "aria-atomic"), Some("true"));
+
+    let close = tag_with_id(INDEX_HTML, "command-close");
+    assert_eq!(attr_value(close, "type"), Some("button"));
+    assert_eq!(
+        attr_value(close, "data-i18n-aria-label"),
+        Some("command_close")
+    );
+    assert_eq!(attr_value(close, "data-i18n-title"), Some("command_close"));
+
+    let top_btn = tag_with_id(INDEX_HTML, "command-palette-btn");
+    assert_eq!(attr_value(top_btn, "type"), Some("button"));
+    assert_eq!(attr_value(top_btn, "title"), Some("命令面板 (Ctrl+Shift+P)"));
+    assert_eq!(
+        attr_value(top_btn, "aria-label"),
+        Some("命令面板 (Ctrl+Shift+P)")
+    );
+    assert_eq!(
+        attr_value(top_btn, "data-i18n-title"),
+        Some("command_palette_button")
+    );
+    assert_eq!(
+        attr_value(top_btn, "data-i18n-aria-label"),
+        Some("command_palette_button")
+    );
+
+    let help_start = INDEX_HTML.find("id=\"menu-help\"").expect("menu-help");
+    let help = &INDEX_HTML[help_start..help_start + 900.min(INDEX_HTML.len() - help_start)];
+    assert!(help.contains("data-action=\"command-palette\""));
+    assert!(help.contains("data-i18n=\"menu_help_command_palette\""));
+
+    let empty = tag_with_id(INDEX_HTML, "command-empty");
+    assert!(attr_value(empty, "class").is_some_and(|value| value.contains("hidden")));
+    assert!(INDEX_HTML.contains("data-i18n=\"command_empty_title\""));
+    assert!(INDEX_HTML.contains("data-i18n=\"command_empty_hint\""));
+    assert!(INDEX_HTML.contains("data-i18n=\"command_foot_navigate\""));
+    assert!(INDEX_HTML.contains("data-i18n=\"command_foot_run\""));
+    assert!(INDEX_HTML.contains("data-i18n=\"command_foot_close\""));
+
+    for marker in [
+        "commandPalette: { query: \"\", activeIndex: 0, shown: [], recent: [] }",
+        "const COMMAND_MAX_RESULTS = 60;",
+        "const COMMAND_RECENT_KEY = \"fnet.commands.recent\";",
+        "const COMMAND_RECENT_LIMIT = 5;",
+        "function restoreRecentCommands()",
+        "function rememberCommand(id)",
+        "function buildCommandGroups()",
+        "function commandMatchScore(item, query)",
+        "function commandIconHtml(item)",
+        "function renderCommandPalette()",
+        "function setCommandOverflow(count)",
+        "function setCommandActive(index, scroll = true)",
+        "function moveCommandSelection(delta)",
+        "function toggleFeatureFromCommand(checkbox)",
+        "function executeCommandIndex(index)",
+        "function openCommandPalette()",
+        "function closeCommandPalette({ restoreFocus = true } = {})",
+        "function bindCommandPalette()",
+        "bindCommandPalette();",
+        "restoreRecentCommands();",
+        "event.shiftKey && !event.altKey",
+        "event.key.toLowerCase() === \"p\" || event.code === \"KeyP\"",
+        "if (!activeModal) openCommandPalette();",
+        "else if (activeModal.id === \"command-palette\")",
+        "if (activeModal.id === \"command-palette\") closeCommandPalette();",
+        "if (action === \"command-palette\") { openCommandPalette(); return; }",
+        "commandPaletteReturnFocus = document.activeElement;",
+        "restore.focus({ preventScroll: true });",
+        "syncBackgroundInert();",
+        "t(\"command_group_recent\")",
+        "t(\"command_group_actions\")",
+        "t(\"command_group_nav\")",
+        "t(\"command_group_presets\")",
+        "t(\"command_group_features\")",
+        "id: `action:${id}`",
+        "addAction(\"pick-file\"",
+        "addAction(\"start\"",
+        "addAction(\"pause\"",
+        "addAction(\"cancel\"",
+        "addAction(\"report-view\"",
+        "addAction(\"report-export\"",
+        "addAction(\"export-objects\"",
+        "addAction(\"rules\"",
+        "addAction(\"live\"",
+        "addAction(\"shortcuts\"",
+        "addAction(\"about\"",
+        "addAction(\"open-source\"",
+        "addAction(\"update-check\"",
+        "addAction(\"config-export\"",
+        "addAction(\"config-import\"",
+        "addAction(`theme-${theme.key}`",
+        "addAction(`lang-${code}`",
+        "t(\"command_theme_item\")",
+        "t(\"command_lang_item\")",
+        "t(\"command_nav_item\")",
+        "t(\"command_preset_item\")",
+        "id: `nav:${name}`",
+        "activateTab(tab)",
+        "switchTab(name)",
+        "id: `preset:${preset.id}`",
+        "applyPreset(preset.id)",
+        "id: `feature:${feature.checkbox}`",
+        "feature.title_en",
+        "feature.description_en",
+        "feature.handler",
+        "feature.checkbox",
+        "toggleFeatureFromCommand(feature.checkbox)",
+        "group.open = true;",
+        "item.scrollIntoView({",
+        "rememberFeatures([checkbox]);",
+        "input.dispatchEvent(new Event(\"change\", { bubbles: true }));",
+        "event.key === \"ArrowDown\"",
+        "event.key === \"ArrowUp\"",
+        "event.key === \"Enter\"",
+        "event.key === \"Escape\"",
+        "aria-selected=\"${active}\"",
+        "role=\"option\"",
+        "role=\"group\" aria-labelledby=\"${groupId}\"",
+        "aria-activedescendant",
+        "input.removeAttribute(\"aria-activedescendant\")",
+        "setAttribute(\"aria-activedescendant\"",
+        "list.addEventListener(\"mousemove\"",
+        "list.addEventListener(\"click\"",
+        "t(\"command_result_count\")",
+        "t(\"command_overflow\")",
+        "localStorage.setItem(COMMAND_RECENT_KEY",
+        "localStorage.getItem(COMMAND_RECENT_KEY)",
+        "t(\"command_start_unavailable\")",
+        "t(\"command_no_active_job\")",
+        "keys: \"Ctrl / Cmd + Shift + P\"",
+        "descKey: \"shortcuts_global_command_palette\"",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "app.js is missing command palette marker {marker}"
+        );
+    }
+
+    let visible_modal = slice_between(
+        APP_JS,
+        "function visibleModal() {",
+        "function focusableIn(root) {",
+    );
+    assert!(visible_modal.contains("\"#command-palette\""));
+    assert!(visible_modal.contains("\"#modal\", \"#packet-modal\", \"#live-modal\""));
+    let open = slice_between(
+        APP_JS,
+        "function openCommandPalette() {",
+        "function closeCommandPalette(",
+    );
+    assert!(open.contains("syncBackgroundInert();"));
+    assert!(open.contains("input.focus();"));
+    let close = slice_between(
+        APP_JS,
+        "function closeCommandPalette(",
+        "function bindCommandPalette()",
+    );
+    assert!(close.contains("syncBackgroundInert();"));
+    assert!(close.contains("restore.focus({ preventScroll: true });"));
+    let keydown = slice_between(
+        APP_JS,
+        "if ((event.ctrlKey || event.metaKey) && event.shiftKey",
+        "if (activeModal) return;",
+    );
+    assert!(keydown.contains("event.key.toLowerCase() === \"p\""));
+    assert!(keydown.contains("openCommandPalette();"));
+}
+
+#[test]
+fn command_palette_css_token_responsive_and_motion_contract() {
+    for marker in [
+        ".command-palette {",
+        ".command-box {",
+        ".command-head {",
+        ".command-head:focus-within {",
+        "#command-input {",
+        ".command-list {",
+        ".command-group {",
+        ".command-group-title {",
+        ".command-option {",
+        ".command-option:hover {",
+        ".command-option.active {",
+        ".command-icon {",
+        ".command-label {",
+        ".command-meta {",
+        ".command-trailing {",
+        ".command-check {",
+        ".command-shortcut {",
+        ".command-empty {",
+        ".command-foot {",
+        ".command-overflow {",
+        ".feature-item.command-target {",
+        "@keyframes command-in",
+    ] {
+        assert!(
+            STYLE_CSS.contains(marker),
+            "style.css is missing command palette marker {marker}"
+        );
+    }
+    let css = slice_between(
+        STYLE_CSS,
+        "/* ------------------------------------------------------ command palette */",
+        "/* Two balanced cards on wide screens for the text toolkit. */",
+    );
+    for token in [
+        "var(--panel)",
+        "var(--line)",
+        "var(--line-soft)",
+        "var(--line-strong)",
+        "var(--shadow-lg)",
+        "var(--accent)",
+        "var(--accent-soft)",
+        "var(--accent2)",
+        "var(--muted)",
+        "var(--warn)",
+        "var(--radius-xl)",
+        "var(--radius-sm)",
+        "backdrop-filter: blur(",
+        "color-mix(in srgb,",
+    ] {
+        assert!(
+            css.contains(token),
+            "command palette CSS should use token {token}"
+        );
+    }
+    assert!(
+        !contains_hex_color(css),
+        "command palette CSS should not hard-code hex colors"
+    );
+    assert!(css.contains("max-width: 100%;"));
+    assert!(css.contains("min-width: 0;"));
+    assert!(css.contains("overflow-x: hidden;"));
+    assert!(css.contains("grid-template-columns: 28px minmax(0, 1fr) auto;"));
+    assert!(css.contains("text-overflow: ellipsis;"));
+    assert!(css.contains("white-space: nowrap;"));
+    assert!(css.contains("overflow-wrap: anywhere;"));
+
+    let mobile = slice_between(
+        STYLE_CSS,
+        "@media (max-width: 560px)",
+        "@media (prefers-reduced-motion: reduce)",
+    );
+    for marker in [
+        ".command-palette { padding: 8px; }",
+        ".command-box {",
+        "max-height: calc(100dvh - var(--topbar-h) - 16px);",
+        ".command-head { padding: 10px; gap: 8px; }",
+        ".command-kbd { display: none; }",
+        ".command-option {",
+        "grid-template-columns: 24px minmax(0, 1fr) auto;",
+        ".command-foot { padding: 8px 10px; gap: 5px 10px; }",
+    ] {
+        assert!(
+            mobile.contains(marker),
+            "390px command palette rules are missing {marker}"
+        );
+    }
+    let tablet = slice_between(
+        STYLE_CSS,
+        "@media (max-width: 720px)",
+        "@media (max-width: 560px)",
+    );
+    assert!(tablet.contains(".command-palette {"));
+    assert!(tablet.contains(".command-box {"));
+    assert!(tablet.contains("max-height: 88dvh;"));
+
+    let rm_start = STYLE_CSS
+        .rfind("@media (prefers-reduced-motion: reduce)")
+        .expect("missing reduced motion breakpoint");
+    let reduced = &STYLE_CSS[rm_start..];
+    assert!(reduced.contains(".command-box { animation: none !important; }"));
+    assert!(reduced.contains(".command-option, .command-head { transition: none !important; }"));
+}
+
+#[test]
+fn command_palette_i18n_keys_and_copy_are_paired() {
+    let zh_section = i18n_section(APP_JS, "zh");
+    let en_section = i18n_section(APP_JS, "en");
+    let zh = dictionary_keys(zh_section);
+    let en = dictionary_keys(en_section);
+    for key in [
+        "command_palette_title",
+        "command_palette_button",
+        "command_palette_hint",
+        "command_placeholder",
+        "command_input_label",
+        "command_close",
+        "command_list_label",
+        "command_empty_title",
+        "command_empty_hint",
+        "command_foot_navigate",
+        "command_foot_run",
+        "command_foot_close",
+        "command_group_recent",
+        "command_group_actions",
+        "command_group_nav",
+        "command_group_presets",
+        "command_group_features",
+        "command_current",
+        "command_theme_item",
+        "command_lang_item",
+        "command_lang_zh",
+        "command_lang_en",
+        "command_nav_item",
+        "command_preset_item",
+        "command_resume",
+        "command_feature_checked",
+        "command_result_count",
+        "command_overflow",
+        "command_start_unavailable",
+        "command_no_active_job",
+        "menu_help_command_palette",
+        "shortcuts_global_command_palette",
+    ] {
+        assert!(zh.contains(key), "missing zh command palette key {key}");
+        assert!(en.contains(key), "missing en command palette key {key}");
+    }
+    for key in html_i18n_keys(INDEX_HTML) {
+        if key.starts_with("command_") || key == "menu_help_command_palette" {
+            assert!(
+                zh.contains(&key),
+                "html i18n key {key} missing from zh dictionary"
+            );
+            assert!(
+                en.contains(&key),
+                "html i18n key {key} missing from en dictionary"
+            );
+        }
+    }
+    for (zh_text, en_text) in [
+        (
+            "command_palette_title: \"命令面板\"",
+            "command_palette_title: \"Command palette\"",
+        ),
+        (
+            "command_palette_button: \"命令面板 (Ctrl+Shift+P)\"",
+            "command_palette_button: \"Command palette (Ctrl+Shift+P)\"",
+        ),
+        (
+            "command_group_recent: \"最近使用\"",
+            "command_group_recent: \"Recently used\"",
+        ),
+        (
+            "command_group_actions: \"操作\"",
+            "command_group_actions: \"Actions\"",
+        ),
+        (
+            "command_group_nav: \"导航\"",
+            "command_group_nav: \"Navigation\"",
+        ),
+        (
+            "command_group_presets: \"场景预设\"",
+            "command_group_presets: \"Scene presets\"",
+        ),
+        (
+            "command_group_features: \"功能\"",
+            "command_group_features: \"Features\"",
+        ),
+        (
+            "command_theme_item: \"切换主题：{name}\"",
+            "command_theme_item: \"Switch theme: {name}\"",
+        ),
+        (
+            "command_lang_item: \"切换语言：{name}\"",
+            "command_lang_item: \"Switch language: {name}\"",
+        ),
+        (
+            "command_nav_item: \"切换到「{name}」\"",
+            "command_nav_item: \"Switch to {name}\"",
+        ),
+        (
+            "command_preset_item: \"应用预设：{title}\"",
+            "command_preset_item: \"Apply preset: {title}\"",
+        ),
+        (
+            "command_result_count: \"共 {count} 条结果\"",
+            "command_result_count: \"{count} results\"",
+        ),
+        (
+            "command_empty_title: \"没有匹配的命令\"",
+            "command_empty_title: \"No matching commands\"",
+        ),
+        (
+            "command_start_unavailable: \"请先选择文件并至少勾选一个功能\"",
+            "command_start_unavailable: \"Choose a file and select at least one feature first\"",
+        ),
+        (
+            "command_no_active_job: \"当前没有正在运行的任务\"",
+            "command_no_active_job: \"No active job is running\"",
+        ),
+        (
+            "shortcuts_global_command_palette: \"打开命令面板\"",
+            "shortcuts_global_command_palette: \"Open the command palette\"",
+        ),
+        (
+            "menu_help_command_palette: \"命令面板…\"",
+            "menu_help_command_palette: \"Command palette…\"",
+        ),
+    ] {
+        assert!(zh_section.contains(zh_text), "zh dictionary is missing {zh_text}");
+        assert!(en_section.contains(en_text), "en dictionary is missing {en_text}");
+    }
+}
