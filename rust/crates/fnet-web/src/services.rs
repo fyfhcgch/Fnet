@@ -13,6 +13,7 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::UNIX_EPOCH;
 
+use fnet_core::logger::{JobLog, LogRecord};
 use fnet_core::tshark::{self, TShark, ToolBox};
 use fnet_core::{flag, logfile, paths};
 use parking_lot::Mutex;
@@ -2300,6 +2301,136 @@ pub fn log_timeline_packets(
 }
 
 // ---------------------------------------------------------------------------
+// Job log reading (GET /api/jobs/<id>, GET /api/log?job= and MCP get_log)
+// ---------------------------------------------------------------------------
+
+/// Log levels accepted by the MCP `get_log` level filter.
+pub const LOG_LEVELS: &[&str] = &["debug", "info", "warn", "error"];
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct JobLogQuery<'a> {
+    pub since: u64,
+    pub limit: Option<usize>,
+    pub level: Option<&'a str>,
+    pub query: Option<&'a str>,
+}
+
+#[derive(Debug, Clone)]
+pub struct JobLogPage {
+    pub records: Vec<LogRecord>,
+    pub log_total: usize,
+    pub matched: usize,
+    pub log_seq: u64,
+    pub next_cursor: u64,
+    pub has_more: bool,
+}
+
+fn normalized_log_filters(level: Option<&str>, query: Option<&str>) -> (Option<String>, Option<String>) {
+    let level = level
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_lowercase);
+    let query = query
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_lowercase);
+    (level, query)
+}
+
+fn select_log_records<'a, I>(
+    records: I,
+    since: u64,
+    level: Option<&str>,
+    query: Option<&str>,
+    limit: usize,
+) -> (Vec<LogRecord>, usize)
+where
+    I: Iterator<Item = &'a LogRecord>,
+{
+    let mut selected = Vec::new();
+    let mut matched = 0usize;
+    for record in records {
+        if record.seq <= since {
+            continue;
+        }
+        if let Some(level) = level {
+            if !record.level.eq_ignore_ascii_case(level) {
+                continue;
+            }
+        }
+        if let Some(query) = query {
+            if !record.text.to_lowercase().contains(query) {
+                continue;
+            }
+        }
+        matched += 1;
+        if selected.len() < limit {
+            selected.push(record.clone());
+        }
+    }
+    (selected, matched)
+}
+
+fn finish_log_page(
+    records: Vec<LogRecord>,
+    log_total: usize,
+    matched: usize,
+    log_seq: u64,
+    since: u64,
+) -> JobLogPage {
+    let has_more = records.len() < matched;
+    let next_cursor = if has_more {
+        records.last().map(|record| record.seq).unwrap_or(since)
+    } else {
+        log_seq.max(since)
+    };
+    JobLogPage {
+        records,
+        log_total,
+        matched,
+        log_seq,
+        next_cursor,
+        has_more,
+    }
+}
+
+/// Select records from a live job's log buffer (same source as HTTP
+/// `/api/jobs/<id>` and `/api/log?job=`), optionally filtered by level and a
+/// case-insensitive substring query.
+pub fn job_log_page(log: &JobLog, filter: &JobLogQuery<'_>) -> JobLogPage {
+    let (level, query) = normalized_log_filters(filter.level, filter.query);
+    let limit = filter.limit.unwrap_or(usize::MAX).max(1);
+    let (records, log_total, matched) = log.with_records_since(0, None, |all| {
+        let (records, matched) = select_log_records(
+            all.iter().copied(),
+            filter.since,
+            level.as_deref(),
+            query.as_deref(),
+            limit,
+        );
+        (records, all.len(), matched)
+    });
+    let log_seq = log.last_seq();
+    finish_log_page(records, log_total, matched, log_seq, filter.since)
+}
+
+/// Same selection over an already-materialized record list (used for
+/// historical jobs whose logs are parsed from report.txt).
+pub fn job_log_slice(records: &[LogRecord], filter: &JobLogQuery<'_>) -> JobLogPage {
+    let (level, query) = normalized_log_filters(filter.level, filter.query);
+    let limit = filter.limit.unwrap_or(usize::MAX).max(1);
+    let (selected, matched) = select_log_records(
+        records.iter(),
+        filter.since,
+        level.as_deref(),
+        query.as_deref(),
+        limit,
+    );
+    let log_seq = records.last().map(|record| record.seq).unwrap_or(0);
+    finish_log_page(selected, records.len(), matched, log_seq, filter.since)
+}
+
+// ---------------------------------------------------------------------------
 // Shared stats dispatch (POST /api/action action=stats and MCP get_stats)
 // ---------------------------------------------------------------------------
 
@@ -3950,5 +4081,192 @@ esac
         assert!(decode_text_exceeds_limit(&huge));
         assert!(!decode_text_exceeds_limit(&"a".repeat(DECODE_MAX_BYTES)));
         assert_eq!(decode_text_with_mode(&huge, None).unwrap_err(), "文本过长（上限 2 MiB）");
+    }
+
+    #[test]
+    fn job_log_page_filters_paginates_and_tracks_cursors() {
+        use fnet_core::logger::LogSink;
+
+        let log = JobLog::new("job123", 100);
+        log.debug("调试：中文 debug");
+        log.info("Info 用户 Alice 登录");
+        log.warn("警告 Warn 登录失败");
+        log.error("错误 ERROR 数据库失败");
+        log.info("第二条 Info 信息");
+        log.good("成功 Good 完成");
+
+        let all = job_log_page(&log, &JobLogQuery::default());
+        assert_eq!(all.records.len(), 6);
+        assert_eq!(all.log_total, 6);
+        assert_eq!(all.matched, 6);
+        assert_eq!(all.log_seq, 6);
+        assert_eq!(all.next_cursor, 6);
+        assert!(!all.has_more);
+        assert_eq!(
+            all.records.iter().map(|record| record.seq).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4, 5, 6]
+        );
+
+        let errors = job_log_page(
+            &log,
+            &JobLogQuery {
+                since: 0,
+                limit: Some(10),
+                level: Some("ERROR"),
+                query: None,
+            },
+        );
+        assert_eq!(errors.records.len(), 1);
+        assert_eq!(errors.records[0].seq, 4);
+        assert_eq!(errors.matched, 1);
+        assert!(!errors.has_more);
+
+        let queried = job_log_page(
+            &log,
+            &JobLogQuery {
+                since: 0,
+                limit: None,
+                level: None,
+                query: Some("info"),
+            },
+        );
+        assert_eq!(
+            queried
+                .records
+                .iter()
+                .map(|record| record.seq)
+                .collect::<Vec<_>>(),
+            vec![2, 5]
+        );
+        let chinese = job_log_page(
+            &log,
+            &JobLogQuery {
+                since: 0,
+                limit: None,
+                level: None,
+                query: Some("数据库"),
+            },
+        );
+        assert_eq!(chinese.records.len(), 1);
+        assert_eq!(chinese.records[0].seq, 4);
+
+        let first = job_log_page(
+            &log,
+            &JobLogQuery {
+                since: 0,
+                limit: Some(2),
+                level: None,
+                query: None,
+            },
+        );
+        assert_eq!(
+            first.records.iter().map(|record| record.seq).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert_eq!(first.matched, 6);
+        assert!(first.has_more);
+        assert_eq!(first.next_cursor, 2);
+        let second = job_log_page(
+            &log,
+            &JobLogQuery {
+                since: first.next_cursor,
+                limit: Some(2),
+                level: None,
+                query: None,
+            },
+        );
+        assert_eq!(
+            second.records.iter().map(|record| record.seq).collect::<Vec<_>>(),
+            vec![3, 4]
+        );
+        assert!(second.has_more);
+        assert_eq!(second.next_cursor, 4);
+        let tail = job_log_page(
+            &log,
+            &JobLogQuery {
+                since: second.next_cursor,
+                limit: Some(2),
+                level: None,
+                query: None,
+            },
+        );
+        assert_eq!(
+            tail.records.iter().map(|record| record.seq).collect::<Vec<_>>(),
+            vec![5, 6]
+        );
+        assert!(!tail.has_more);
+        assert_eq!(tail.next_cursor, 6);
+
+        let filtered_page = job_log_page(
+            &log,
+            &JobLogQuery {
+                since: 0,
+                limit: Some(1),
+                level: Some("info"),
+                query: Some("info"),
+            },
+        );
+        assert_eq!(filtered_page.records.len(), 1);
+        assert_eq!(filtered_page.records[0].seq, 2);
+        assert_eq!(filtered_page.matched, 2);
+        assert!(filtered_page.has_more);
+        assert_eq!(filtered_page.next_cursor, 2);
+        let filtered_tail = job_log_page(
+            &log,
+            &JobLogQuery {
+                since: filtered_page.next_cursor,
+                limit: Some(1),
+                level: Some("info"),
+                query: Some("info"),
+            },
+        );
+        assert_eq!(filtered_tail.records.len(), 1);
+        assert_eq!(filtered_tail.records[0].seq, 5);
+        assert!(!filtered_tail.has_more);
+        assert_eq!(filtered_tail.next_cursor, 6);
+
+        let none = job_log_page(
+            &log,
+            &JobLogQuery {
+                since: 0,
+                limit: None,
+                level: None,
+                query: Some("不存在"),
+            },
+        );
+        assert!(none.records.is_empty());
+        assert_eq!(none.matched, 0);
+        assert!(!none.has_more);
+        assert_eq!(none.next_cursor, 6);
+
+        let beyond = job_log_page(
+            &log,
+            &JobLogQuery {
+                since: 99,
+                limit: None,
+                level: None,
+                query: None,
+            },
+        );
+        assert!(beyond.records.is_empty());
+        assert_eq!(beyond.next_cursor, 99);
+
+        let slice = job_log_slice(
+            &log.records(),
+            &JobLogQuery {
+                since: 2,
+                limit: Some(2),
+                level: Some("info"),
+                query: Some("INFO"),
+            },
+        );
+        assert_eq!(
+            slice.records.iter().map(|record| record.seq).collect::<Vec<_>>(),
+            vec![5]
+        );
+        assert_eq!(slice.log_seq, 6);
+        assert_eq!(slice.log_total, 6);
+        assert!(!slice.has_more);
+        assert_eq!(slice.next_cursor, 6);
     }
 }

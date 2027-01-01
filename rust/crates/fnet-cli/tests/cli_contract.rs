@@ -1020,6 +1020,10 @@ fn mcp_stdio_cli_handles_initialize_tools_and_analyze() {
             "jsonrpc": "2.0", "id": 14, "method": "tools/call",
             "params": {"name": "get_stats", "arguments": {"sub": "hierarchy"}}
         }),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 15, "method": "tools/call",
+            "params": {"name": "get_log", "arguments": {"limit": 100}}
+        }),
     ];
     let mut child = Command::new(env!("CARGO_BIN_EXE_fnet"))
         .current_dir(repo_root())
@@ -1084,7 +1088,8 @@ fn mcp_stdio_cli_handles_initialize_tools_and_analyze() {
             "get_topology",
             "get_annotations",
             "set_annotation",
-            "get_stats"
+            "get_stats",
+            "get_log"
         ]
     );
 
@@ -1205,4 +1210,24 @@ fn mcp_stdio_cli_handles_initialize_tools_and_analyze() {
         .unwrap()
         .iter()
         .any(|item| item["label"] == "info" && item["frames"] == 2));
+
+    let log: Value = serde_json::from_str(
+        by_id(15)["result"]["content"][0]["text"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(by_id(15)["result"]["isError"], false);
+    assert_eq!(log, by_id(15)["result"]["structuredContent"]);
+    assert_eq!(log["ok"], true, "{log}");
+    assert_eq!(log["job_id"], job_id);
+    assert!(!log["lines"].as_array().unwrap().is_empty(), "{log}");
+    assert_eq!(log["lines"], log["logs"]);
+    assert!(log["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|line| line["seq"].is_u64()
+            && line["time"].is_string()
+            && line["level"].is_string()
+            && line["tag"].is_string()
+            && line["text"].is_string()));
 }

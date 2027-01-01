@@ -1,11 +1,11 @@
 //! MCP (Model Context Protocol) stdio server — line-delimited JSON-RPC 2.0.
 //!
-//! Mirrors ``fnet/mcp_server.py``: fourteen tools (``list_features``,
+//! Mirrors ``fnet/mcp_server.py``: fifteen tools (``list_features``,
 //! ``analyze``, ``get_findings``, ``get_packet``, ``follow_stream``,
 //! ``compare_jobs``, ``get_report``, ``resume_job``, ``list_jobs``,
 //! ``decode``, ``get_topology``, ``get_annotations``, ``set_annotation``,
-//! ``get_stats``). stdout only carries protocol messages; diagnostics go to
-//! stderr.
+//! ``get_stats``, ``get_log``). stdout only carries protocol messages;
+//! diagnostics go to stderr.
 
 use std::fs;
 use std::io::{BufRead, Write};
@@ -32,6 +32,8 @@ pub const MCP_JOB_TIMEOUT: u64 = 900;
 pub const MCP_REPORT_MAX_CHARS: usize = 200_000;
 pub const MCP_LIST_JOBS_DEFAULT: i64 = 20;
 pub const MCP_LIST_JOBS_MAX: i64 = 200;
+pub const MCP_GET_LOG_DEFAULT: i64 = 200;
+pub const MCP_GET_LOG_MAX: i64 = 5000;
 
 const JSONRPC_VERSION: &str = "2.0";
 const PARSE_ERROR: i64 = -32700;
@@ -88,6 +90,76 @@ fn positive_int(value: Option<&Value>, default: i64, maximum: Option<i64>) -> i6
         number = number.min(maximum);
     }
     number
+}
+
+fn log_since(value: Option<&Value>) -> Result<u64, String> {
+    match value {
+        None | Some(Value::Null) => Ok(0),
+        Some(Value::String(text)) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return Ok(0);
+            }
+            trimmed
+                .parse::<u64>()
+                .map_err(|_| "since 必须是非负整数".to_string())
+        }
+        Some(Value::Number(number)) => number
+            .as_u64()
+            .ok_or_else(|| "since 必须是非负整数".to_string()),
+        Some(_) => Err("since 必须是非负整数".to_string()),
+    }
+}
+
+fn log_limit(value: Option<&Value>) -> Result<usize, String> {
+    let error = || format!("limit 必须是正整数（最大 {MCP_GET_LOG_MAX}）");
+    let parsed = match value {
+        None | Some(Value::Null) => MCP_GET_LOG_DEFAULT,
+        Some(Value::String(text)) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                MCP_GET_LOG_DEFAULT
+            } else {
+                trimmed.parse::<i64>().map_err(|_| error())?
+            }
+        }
+        Some(Value::Number(number)) => number.as_i64().ok_or_else(error)?,
+        Some(_) => return Err(error()),
+    };
+    if parsed < 1 {
+        return Err(error());
+    }
+    Ok(parsed.min(MCP_GET_LOG_MAX) as usize)
+}
+
+fn log_level(value: Option<&Value>) -> Result<Option<String>, String> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => {
+            let raw = text.trim().to_lowercase();
+            if raw.is_empty() {
+                return Ok(None);
+            }
+            if services::LOG_LEVELS.contains(&raw.as_str()) {
+                Ok(Some(raw))
+            } else {
+                Err(format!(
+                    "不支持的日志级别: {}（支持 {}）",
+                    text.trim(),
+                    services::LOG_LEVELS.join(" / ")
+                ))
+            }
+        }
+        Some(_) => Err("level 必须是字符串".to_string()),
+    }
+}
+
+fn log_query(value: Option<&Value>) -> Result<String, String> {
+    match value {
+        None | Some(Value::Null) => Ok(String::new()),
+        Some(Value::String(text)) => Ok(text.trim().to_string()),
+        Some(_) => Err("query 必须是字符串".to_string()),
+    }
 }
 
 /// JSON schemas for the exposed tools (``tools/list`` payload).
@@ -315,6 +387,29 @@ pub fn tool_definitions() -> Vec<Value> {
                 "required": ["sub"],
             },
         }),
+        json!({
+            "name": "get_log",
+            "description": "读取一个任务（缺省为最近一次任务）的运行日志（与 GET /api/log?job=<id>&cursor= 同源字段 seq/time/level/tag/text），支持按级别、文本过滤以及 since 增量分页。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "job_id": {"type": "string", "description": "任务 id；缺省为最近一次任务"},
+                    "since": {"type": "integer", "description": "只返回序号大于 since 的日志（与 /api/log 的 cursor 语义一致，默认 0）"},
+                    "limit": {
+                        "type": "integer",
+                        "description": format!(
+                            "最多返回条数（默认 {MCP_GET_LOG_DEFAULT}，最大 {MCP_GET_LOG_MAX}）"
+                        ),
+                    },
+                    "level": {
+                        "type": "string",
+                        "enum": services::LOG_LEVELS,
+                        "description": "按日志级别过滤（debug/info/warn/error，可选）",
+                    },
+                    "query": {"type": "string", "description": "文本子串过滤（大小写不敏感，支持中文，可选）"},
+                },
+            },
+        }),
     ]
 }
 
@@ -402,7 +497,7 @@ impl McpServer {
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": {"tools": {"listChanged": false}},
                     "serverInfo": {"name": "fnet", "version": VERSION},
-                    "instructions": "Fnet 流量分析：先 list_features 选择功能，再用 analyze 分析流量包，get_findings/get_packet/follow_stream/get_report 查看结果，compare_jobs 对比任务，resume_job 续跑暂停/中断任务，list_jobs 查看任务历史，decode 解码文本（Base64/Hex/URL/Gzip 等），get_stats 统计抓包/日志（端口、协议、时间线、实体等），get_topology 查看端点拓扑，get_annotations/set_annotation 读写人工标注。",
+                    "instructions": "Fnet 流量分析：先 list_features 选择功能，再用 analyze 分析流量包，get_findings/get_packet/follow_stream/get_report 查看结果，compare_jobs 对比任务，resume_job 续跑暂停/中断任务，list_jobs 查看任务历史，decode 解码文本（Base64/Hex/URL/Gzip 等），get_stats 统计抓包/日志（端口、协议、时间线、实体等），get_log 查看任务日志（级别/文本过滤与 since 增量），get_topology 查看端点拓扑，get_annotations/set_annotation 读写人工标注。",
                 }),
             ));
         }
@@ -464,6 +559,7 @@ impl McpServer {
             "get_annotations" => self.tool_get_annotations(&arguments),
             "set_annotation" => self.tool_set_annotation(&arguments),
             "get_stats" => self.tool_get_stats(&arguments),
+            "get_log" => self.tool_get_log(&arguments),
             _ => return Err(format!("未知工具: {name}")),
         };
         let text = serde_json::to_string_pretty(&result).unwrap_or_else(|_| "{}".into());
@@ -1280,6 +1376,85 @@ impl McpServer {
                 ),
             }),
         }
+    }
+
+    fn tool_get_log(&self, arguments: &Map<String, Value>) -> Value {
+        let explicit_job = match arguments.get("job_id").or_else(|| arguments.get("job")) {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) => {
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                }
+            }
+            Some(_) => return json!({"ok": false, "error": "job_id 必须是字符串"}),
+        };
+        let since = match log_since(arguments.get("since")) {
+            Ok(value) => value,
+            Err(error) => return json!({"ok": false, "error": error}),
+        };
+        let limit = match log_limit(arguments.get("limit")) {
+            Ok(value) => value,
+            Err(error) => return json!({"ok": false, "error": error}),
+        };
+        let level = match log_level(arguments.get("level")) {
+            Ok(value) => value,
+            Err(error) => return json!({"ok": false, "error": error}),
+        };
+        let query = match log_query(arguments.get("query")) {
+            Ok(value) => value,
+            Err(error) => return json!({"ok": false, "error": error}),
+        };
+        let job_id = match explicit_job {
+            Some(job_id) => job_id,
+            None => self.resolve_job_id(arguments),
+        };
+        if job_id.is_empty() {
+            return json!({"ok": false, "error": "没有可用任务（先调用 analyze）"});
+        }
+        let filter = services::JobLogQuery {
+            since,
+            limit: Some(limit),
+            level: level.as_deref(),
+            query: if query.is_empty() {
+                None
+            } else {
+                Some(query.as_str())
+            },
+        };
+        let page = if let Some(live) = self.jobs.get(&job_id) {
+            let log = live.lock().log.clone();
+            services::job_log_page(&log, &filter)
+        } else if let Some(source) = webapi::report_source(&self.jobs, &job_id) {
+            services::job_log_slice(&source.logs, &filter)
+        } else {
+            return json!({"ok": false, "error": format!("任务不存在: {job_id}")});
+        };
+        let lines = Value::Array(
+            page.records
+                .iter()
+                .map(|record| record.as_dict())
+                .collect(),
+        );
+        json!({
+            "ok": true,
+            "job_id": job_id,
+            "lines": lines.clone(),
+            "logs": lines,
+            "count": page.records.len(),
+            "total": page.matched,
+            "log_total": page.log_total,
+            "since": since,
+            "limit": limit,
+            "level": level.unwrap_or_default(),
+            "query": query,
+            "cursor": page.log_seq,
+            "next_cursor": page.next_cursor,
+            "has_more": page.has_more,
+            "truncated": page.has_more,
+        })
     }
 }
 
