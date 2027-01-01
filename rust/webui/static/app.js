@@ -63,7 +63,7 @@
     uploading: false,
     inputKind: "",
     batch: { ids: [], jobs: [], timer: null, active: false, summary: null, drag: null },
-    viz: { timeline: null, hierarchy: null, talkers: null, topology: null, topologyApi: null, zoom: null, active: null, svg: "", log: false, entityData: null },
+    viz: { timeline: null, hierarchy: null, talkers: null, topology: null, topologyApi: null, zoom: null, active: null, svg: "", log: false, entityData: null, cancelDrag: null },
     tlsKeyKind: "keylog",
     language: "zh",
     featureSearch: "",
@@ -465,6 +465,36 @@
       modal_title: "设置", modal_cancel: "取消", modal_ok: "确定", close: "关闭",
       shortcuts_title: "键盘快捷键",
       shortcuts_body: "Ctrl / Cmd + K\t聚焦功能搜索\n/\t聚焦功能搜索\nCtrl / Cmd + Enter\t开始分析\n?\t显示快捷键\nEsc\t关闭弹窗 / 菜单 / 侧栏\n时间线：滚轮缩放，拖拽框选，双击重置；方向键选择时间桶，Enter/空格下钻，+/- 缩放，0/Home 重置，Esc 取消缩放",
+      shortcuts_group_global: "全局",
+      shortcuts_group_findings: "分析结果",
+      shortcuts_group_timeline: "时间线",
+      shortcuts_group_text: "文本工具",
+      shortcuts_group_nav: "菜单与列表",
+      shortcuts_global_search: "聚焦功能搜索",
+      shortcuts_global_search_slash: "在输入框外聚焦功能搜索",
+      shortcuts_global_run: "开始分析",
+      shortcuts_global_help: "打开快捷键帮助",
+      shortcuts_global_escape: "关闭弹窗 / 菜单 / 侧栏，取消上传或拖拽",
+      shortcuts_findings_sort: "在可排序表头上切换升序 / 降序 / 默认排序",
+      shortcuts_findings_open: "在结果行上打开结果详情",
+      shortcuts_findings_frame: "在帧号输入框中跳转到指定帧",
+      shortcuts_timeline_select: "选择相邻时间桶；缩放后方向键平移",
+      shortcuts_timeline_shift: "缩放后仍按时间桶选择",
+      shortcuts_timeline_drill: "下钻查看当前时间桶的数据包",
+      shortcuts_timeline_zoom: "放大 / 缩小时间线",
+      shortcuts_timeline_reset: "重置缩放",
+      shortcuts_timeline_cancel: "取消缩放或正在进行的框选拖拽",
+      shortcuts_timeline_mouse: "滚轮缩放、拖拽框选、双击重置",
+      shortcuts_key_mouse: "滚轮 / 拖拽 / 双击",
+      shortcuts_text_run: "在文本工具输入框中执行当前工具（不触发全局开始分析）",
+      shortcuts_text_buttons: "复制结果、交换输入/输出、清空输入与输出",
+      shortcuts_key_text_buttons: "复制 / 交换 / 清空",
+      shortcuts_nav_menu: "在打开的菜单中移动焦点",
+      shortcuts_nav_tabs: "在功能面板标签间切换",
+      shortcuts_nav_batch: "聚焦批量队列拖动手柄时调整排队顺序",
+      shortcuts_nav_clear_search: "在功能搜索或历史搜索框中清除搜索",
+      shortcuts_nav_drop: "在文件拖放区打开文件选择",
+      shortcuts_nav_path: "在服务器本地路径输入框中应用路径",
       ws_type: "解密类型", ws_off: "关闭 Webshell 解密", ws_auto: "自动识别类型及密钥",
       ws_godzilla: "哥斯拉 Godzilla", ws_behinder: "冰蝎 Behinder",
       ws_antsword: "蚁剑 AntSword", ws_caidao: "菜刀 Caidao", ws_tianxie: "天蝎 Tianxie",
@@ -552,6 +582,8 @@
       menu_special_flag_deep: "深度 flag 扫描（流重组/解码/文件）",
       menu_special_correlate: "跨协议凭据关联（去重/白名单）",
       menu_special_timeline: "认证与横向移动时间线",
+      menu_help_shortcuts: "快捷键",
+      menu_help_shortcuts_title: "快捷键（?）",
       menu_help_oss: "开源说明",
       menu_help_repo: "项目仓库",
       menu_help_update: "检查更新",
@@ -953,6 +985,36 @@
       modal_title: "Settings", modal_cancel: "Cancel", modal_ok: "OK", close: "Close",
       shortcuts_title: "Keyboard shortcuts",
       shortcuts_body: "Ctrl / Cmd + K\tFocus feature search\n/\tFocus feature search\nCtrl / Cmd + Enter\tStart analysis\n?\tShow shortcuts\nEsc\tClose dialogs / menus / sidebar\nTimeline: scroll to zoom, drag to select, double-click to reset; arrows select a bucket, Enter/Space drills down, +/- zoom, 0/Home reset, Esc clears zoom",
+      shortcuts_group_global: "Global",
+      shortcuts_group_findings: "Findings",
+      shortcuts_group_timeline: "Timeline",
+      shortcuts_group_text: "Text tools",
+      shortcuts_group_nav: "Menus & lists",
+      shortcuts_global_search: "Focus feature search",
+      shortcuts_global_search_slash: "Focus feature search outside inputs",
+      shortcuts_global_run: "Start analysis",
+      shortcuts_global_help: "Open keyboard shortcuts help",
+      shortcuts_global_escape: "Close dialogs / menus / sidebar; cancel upload or drag",
+      shortcuts_findings_sort: "Toggle ascending / descending / default sort on a sortable header",
+      shortcuts_findings_open: "Open finding details from a result row",
+      shortcuts_findings_frame: "Jump to a frame from the frame input",
+      shortcuts_timeline_select: "Select adjacent buckets; arrows pan when zoomed",
+      shortcuts_timeline_shift: "Keep selecting buckets while zoomed",
+      shortcuts_timeline_drill: "Drill down into packets of the current bucket",
+      shortcuts_timeline_zoom: "Zoom in / out of the timeline",
+      shortcuts_timeline_reset: "Reset zoom",
+      shortcuts_timeline_cancel: "Clear zoom or cancel an in-progress drag selection",
+      shortcuts_timeline_mouse: "Scroll to zoom, drag to select, double-click to reset",
+      shortcuts_key_mouse: "Wheel / Drag / Double-click",
+      shortcuts_text_run: "Run the current text tool from its input (does not trigger global Start)",
+      shortcuts_text_buttons: "Copy the result, swap input/output, clear input and output",
+      shortcuts_key_text_buttons: "Copy / Swap / Clear",
+      shortcuts_nav_menu: "Move focus within an open menu",
+      shortcuts_nav_tabs: "Switch between panel tabs",
+      shortcuts_nav_batch: "Reorder queued jobs when the batch grip is focused",
+      shortcuts_nav_clear_search: "Clear the feature search or history search input",
+      shortcuts_nav_drop: "Open the file picker from the drop zone",
+      shortcuts_nav_path: "Apply the server-local path input",
       ws_type: "Decryption type", ws_off: "Disable Webshell decryption", ws_auto: "Auto-detect type and key",
       ws_godzilla: "Godzilla", ws_behinder: "Behinder",
       ws_antsword: "AntSword", ws_caidao: "Caidao", ws_tianxie: "Tianxie",
@@ -1042,6 +1104,8 @@
       menu_special_flag_deep: "Deep flag scan (reassembly/decoding/files)",
       menu_special_correlate: "Cross-protocol credential correlation",
       menu_special_timeline: "Auth & lateral movement timeline",
+      menu_help_shortcuts: "Keyboard shortcuts",
+      menu_help_shortcuts_title: "Keyboard shortcuts (?)",
       menu_help_oss: "Open-source notice",
       menu_help_repo: "Repository",
       menu_help_update: "Check for updates",
@@ -1163,6 +1227,16 @@
   }
 
   /* ------------------------------------------------------------ helpers */
+  function isEditableTarget(target) {
+    if (!target) return false;
+    if (typeof target.closest === "function") {
+      if (target.closest("input, textarea, select")) return true;
+      const editable = target.closest("[contenteditable]");
+      if (editable && editable.getAttribute("contenteditable") !== "false") return true;
+    }
+    return !!target.isContentEditable;
+  }
+
   async function api(path, options = {}) {
     const opts = { ...options };
     const headers = { "X-Fnet-Token": TOKEN, ...(opts.headers || {}) };
@@ -3330,6 +3404,7 @@
   function renderTimeline() {
     const box = $("#viz-timeline");
     if (!box) return;
+    state.viz.cancelDrag = null;
     const data = state.viz.timeline;
     const all = (data && data.points) || [];
     const csvButton = $("#viz-export-csv");
@@ -3460,6 +3535,7 @@
       if (!drag) return;
       const { start, current, pointerId, captureTarget } = drag;
       drag = null;
+      state.viz.cancelDrag = null;
       try { (captureTarget || svg).releasePointerCapture(pointerId); } catch (error) {}
       const box = svg.querySelector("#tl-select");
       const low = Math.min(start, current);
@@ -3477,6 +3553,7 @@
       if (event.button !== 0) return;
       const captureTarget = event.target instanceof Element ? event.target : svg;
       drag = { start: indexAt(event), current: indexAt(event), pointerId: event.pointerId, captureTarget };
+      state.viz.cancelDrag = () => finishDrag(false);
       try { captureTarget.setPointerCapture(event.pointerId); } catch (error) {}
       const box = svg.querySelector("#tl-select");
       if (box) box.classList.remove("hidden");
@@ -3544,8 +3621,12 @@
           openTimelineBucket(Number(point.time), Number(point.time) + duration);
         }
       } else if (event.key === "Escape") {
-        state.viz.zoom = null;
-        renderTimeline();
+        if (drag) {
+          finishDrag(false);
+        } else {
+          state.viz.zoom = null;
+          renderTimeline();
+        }
       } else {
         handled = false;
       }
@@ -7462,11 +7543,9 @@
       });
     }
     document.addEventListener("keydown", (event) => {
-      const tag = (event.target && event.target.tagName || "").toLowerCase();
       if (event.key === "/" && !event.ctrlKey && !event.metaKey
           && !event.altKey && !visibleModal()
-          && !["input", "textarea", "select"].includes(tag)
-          && !(event.target && event.target.isContentEditable)) {
+          && !isEditableTarget(event.target)) {
         event.preventDefault();
         if (!globalSearch) return;
         globalSearch.focus();
@@ -7983,6 +8062,7 @@
           else if (activeModal.id === "live-modal") closeLiveDialog();
           return;
         }
+        if (state.viz.cancelDrag) { state.viz.cancelDrag(); return; }
         if ($(".menu.open")) { closeMenus(true); return; }
         if (isMobileLayout() && $("#sidebar")?.classList.contains("open")) {
           closeSidebarDrawer();
@@ -8003,14 +8083,10 @@
         }
         return;
       }
-      const tag = (event.target && event.target.tagName || "").toLowerCase();
       if (event.key === "?" && !event.ctrlKey && !event.metaKey && !event.altKey
-          && !["input", "textarea", "select"].includes(tag)) {
+          && !event.isComposing && !isEditableTarget(event.target)) {
         event.preventDefault();
-        openModal({
-          title: t("shortcuts_title"), text: t("shortcuts_body"),
-          hideCancel: true, okText: t("close"),
-        });
+        openShortcutsHelp();
       }
     });
 
@@ -8106,6 +8182,7 @@
         return;
       }
       if (action === "about") { switchTab("about"); return; }
+      if (action === "shortcuts") { openShortcutsHelp(); return; }
       if (action === "open-source") { switchTab("about"); return; }
       if (action === "github" || action === "open-url") {
         const url = dataset.url || "https://github.com/fyfhcgch/Fnet";
@@ -8413,6 +8490,94 @@
       event.preventDefault();
       first.focus();
     }
+  }
+
+  const SHORTCUT_GROUPS = [
+    {
+      id: "shortcuts-group-global",
+      titleKey: "shortcuts_group_global",
+      rows: [
+        { keys: "Ctrl / Cmd + K", descKey: "shortcuts_global_search" },
+        { keys: "/", descKey: "shortcuts_global_search_slash" },
+        { keys: "Ctrl / Cmd + Enter", descKey: "shortcuts_global_run" },
+        { keys: "?", descKey: "shortcuts_global_help" },
+        { keys: "Esc", descKey: "shortcuts_global_escape" },
+      ],
+    },
+    {
+      id: "shortcuts-group-findings",
+      titleKey: "shortcuts_group_findings",
+      rows: [
+        { keys: "Enter / Space", descKey: "shortcuts_findings_sort" },
+        { keys: "Enter / Space", descKey: "shortcuts_findings_open" },
+        { keys: "Enter", descKey: "shortcuts_findings_frame" },
+      ],
+    },
+    {
+      id: "shortcuts-group-timeline",
+      titleKey: "shortcuts_group_timeline",
+      rows: [
+        { keys: "← / →", descKey: "shortcuts_timeline_select" },
+        { keys: "Shift + ← / →", descKey: "shortcuts_timeline_shift" },
+        { keys: "Enter / Space", descKey: "shortcuts_timeline_drill" },
+        { keys: "+ / -", descKey: "shortcuts_timeline_zoom" },
+        { keys: "0 / Home", descKey: "shortcuts_timeline_reset" },
+        { keys: "Esc", descKey: "shortcuts_timeline_cancel" },
+        { keysKey: "shortcuts_key_mouse", descKey: "shortcuts_timeline_mouse" },
+      ],
+    },
+    {
+      id: "shortcuts-group-text",
+      titleKey: "shortcuts_group_text",
+      rows: [
+        { keys: "Ctrl / Cmd + Enter", descKey: "shortcuts_text_run" },
+        { keysKey: "shortcuts_key_text_buttons", descKey: "shortcuts_text_buttons" },
+      ],
+    },
+    {
+      id: "shortcuts-group-nav",
+      titleKey: "shortcuts_group_nav",
+      rows: [
+        { keys: "↑ / ↓ / Home / End", descKey: "shortcuts_nav_menu" },
+        { keys: "← / → / Home / End", descKey: "shortcuts_nav_tabs" },
+        { keys: "↑ / ↓", descKey: "shortcuts_nav_batch" },
+        { keys: "Esc", descKey: "shortcuts_nav_clear_search" },
+        { keys: "Enter / Space", descKey: "shortcuts_nav_drop" },
+        { keys: "Enter", descKey: "shortcuts_nav_path" },
+      ],
+    },
+  ];
+
+  function shortcutKeyHtml(keys) {
+    return String(keys).split(" + ").map((part) => `<kbd>${esc(part)}</kbd>`).join(" + ");
+  }
+
+  function shortcutsHelpHtml() {
+    const groups = SHORTCUT_GROUPS.map((group) => {
+      const rows = group.rows.map((row) => {
+        const keys = row.keysKey ? t(row.keysKey) : row.keys;
+        return `<div class="shortcuts-row">
+          <dt class="shortcuts-keys">${shortcutKeyHtml(keys)}</dt>
+          <dd class="shortcuts-desc">${esc(t(row.descKey))}</dd>
+        </div>`;
+      }).join("");
+      return `<section class="shortcuts-group" aria-labelledby="${group.id}">
+        <h4 id="${group.id}">${esc(t(group.titleKey))}</h4>
+        <dl class="shortcuts-list">${rows}</dl>
+      </section>`;
+    }).join("");
+    return `<div id="shortcuts-help" class="shortcuts-help" role="group"
+      aria-label="${esc(t("shortcuts_title"))}">${groups}</div>`;
+  }
+
+  function openShortcutsHelp() {
+    closeMenus();
+    return openModal({
+      title: t("shortcuts_title"),
+      html: shortcutsHelpHtml(),
+      hideCancel: true,
+      okText: t("close"),
+    });
   }
 
   function openModal({ title, fields = [], text = "", html = "",
