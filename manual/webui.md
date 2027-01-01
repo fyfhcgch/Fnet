@@ -224,7 +224,8 @@ TCP 流与密码。
 时间线用左右键选择时间桶、Enter/空格下钻，缩放后用方向键平移、Shift+方向键
 选桶，`+`/`-`/`0`/Home/Esc 缩放重置（活动桶高亮并带读屏提示），拓扑节点可键盘
 下钻过滤；全局快捷键
-为 `Ctrl+K` 聚焦功能搜索、`Ctrl+Enter` 开始分析、`Esc` 关闭弹窗/取消拖拽。
+为 `Ctrl+K` 聚焦功能搜索、`Ctrl+Enter` 开始分析、`?` 打开快捷键帮助、`Esc` 关闭弹窗/取消拖拽。
+帮助菜单的“快捷键”入口会列出全局、分析结果、时间线、文本工具与菜单/列表的完整键位。
 
 ## 安全提示
 
@@ -234,7 +235,8 @@ TCP 流与密码。
 - WebUI 响应带 `X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options`、
   `Permissions-Policy`、`Cross-Origin-Resource-Policy`、`Cross-Origin-Opener-Policy`、
   `X-Permitted-Cross-Domain-Policies` 安全头；`/api/*` 与首页禁止缓存，静态资源用 ETag 校验
-  热更新（未变更返回 304）
+  热更新（未变更返回 304）；客户端支持时静态资源与较大 JSON 响应使用 gzip 压缩
+  （`Vary: Accept-Encoding`，流式/小响应/错误不压缩）
 - 默认回环绑定只接受 `localhost`/`127.0.0.1`/`[::1]` 的 Host，并拒绝跨站 Origin
   写请求；本机反代自定义域名可在配置里添加 `allowed_hosts`，代理需保留 Host 头
 

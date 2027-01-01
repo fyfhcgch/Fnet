@@ -62,18 +62,19 @@ Fnet 是纯 Rust 实现的 CTF/流量取证工具（`rust/` Cargo workspace）�
   `Permissions-Policy`/`Cross-Origin-Resource-Policy`/`Cross-Origin-Opener-Policy`/
   `X-Permitted-Cross-Domain-Policies` 中间件；JSON 请求体上限 4 MiB（413），
   解码输入上限 2 MiB；`/api/*` 与首页 `no-store`；静态资源 `no-cache` +
-  ETag/304。Host/Origin 中间件阻止 DNS rebinding 与跨站写请求（回环绑定仅允许
+  ETag/304；客户端支持时静态资源与 ≥1 KiB JSON API 做 gzip 压缩
+  （`Vary: Accept-Encoding` 与编码区分 ETag，流式/小响应/错误不压缩）。Host/Origin 中间件阻止 DNS rebinding 与跨站写请求（回环绑定仅允许
   loopback Host，`allowed_hosts` 可配置白名单）。`/api/stream` 按帧跟随
   TCP/UDP 流（ascii/raw，4 MiB 上限）；WebUI/MCP/PCAP-over-IP 与 core logger/
   tshark echo 使用管道安全输出 helper。
-- `--mcp` 提供 MCP stdio 14 个工具（含 `follow_stream`、`decode`、`get_stats`、`get_topology`、
-  `get_annotations` 与 `set_annotation`）；`--pcap-over-ip` 监听
+- `--mcp` 提供 MCP stdio 15 个工具（含 `follow_stream`、`decode`、`get_stats`、`get_log`、
+  `get_topology`、`get_annotations` 与 `set_annotation`）；`--pcap-over-ip` 监听
   端口接收 pcap 字节流并落盘后自动创建分析任务。
 
 ## 测试、CI 与容器
 
-- `cd rust && cargo test --workspace --locked`：630 项测试（core 166、features 334、
-  web 100、cli 27、bench 3），夹具位于 `tests/data/`。
+- `cd rust && cargo test --workspace --locked`：643 项测试（core 166、features 334、
+  web 113、cli 27、bench 3），夹具位于 `tests/data/`。
 - CI：ubuntu-24.04 安装 `tshark` 后运行 `cargo test --workspace --locked`、release
   构建、CLI 冒烟；macOS arm64 / Windows x86_64 job 做 release 构建与 CLI 冒烟；
   Docker job 构建镜像并冒烟 `/api/health`；标签/手动触发发布 GHCR 镜像；
