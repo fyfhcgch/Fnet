@@ -71,6 +71,8 @@ FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet \
 | `capture` | 要分析的抓包（pcap / pcapng / cap / dmp / etl）或文本日志（.log / .txt / .jsonl / .csv） |
 | `-C`, `--cli` | 不启动 WebUI，直接在终端运行 |
 | `--features a,b` | 逗号分隔的功能，可写复选框编号或功能名 |
+| `--preset ID` | 应用场景预设（`web`/`creds`/`c2`/`ics`/`logs`/`full`）；与 `--features` 同用时取并集（预设在前），`--all` 仍全选 |
+| `--list-presets` | 列出 6 个场景预设（搭配 `--json` 输出结构化结果） |
 | `--all` | 运行全部 57 个功能 |
 | `--param KEY=VALUE` | 传给功能的参数，可重复 |
 | `--json` | 结束后只向 stdout 输出 JSON（任务、findings、统计与产出） |
@@ -97,6 +99,9 @@ FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet \
 
 - 复选框编号：`checkBox_10`、`checkBox_24`
 - 功能名：`http.extract`、`tls.decrypt`、`protocols.smb2`
+
+`--preset` 可选 `web`、`creds`、`c2`、`ics`、`logs`、`full`，展开为对应复选框集合；
+WebUI 侧栏的“场景预设”胶囊条与 `GET /api/meta` 的 `presets` 使用同一份 Rust 注册表。
 
 带点的功能名即使没有复选框也能直接运行，例如
 `--features protocols.redis,forensics.correlate`。

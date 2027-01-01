@@ -17,7 +17,8 @@ Fnet 是纯 Rust 实现的 CTF/流量取证工具（`rust/` Cargo workspace）�
 
 1. **输入**：`fnet -C <pcap|log>` 或 WebUI 上传/路径/批量队列创建任务。
 2. **任务**：`fnet-core::job::JobManager` 为每个任务创建独立输出目录
-   `<FNET_HOME>/cache/jobs/<id>/`，按功能顺序执行并写 `job.json`（断点状态）、
+   `<FNET_HOME>/cache/jobs/<id>/`，按功能顺序执行并写 `job.json`（断点状态、
+   `feature_status` 与每功能毫秒耗时 `feature_timings`）、
    `findings.json`/`findings.csv`、`report.txt`/`.md`/`.html` 与各功能产出。
 3. **抓包功能**：通过 `fnet-features/src/common.rs` 的 `tshark_rows` / `table` /
    `csv_rows` 调用 `tshark`（字段发现、超时重试、磁盘/内存缓存）；`checkBox_10`
@@ -30,7 +31,7 @@ Fnet 是纯 Rust 实现的 CTF/流量取证工具（`rust/` Cargo workspace）�
 ## 注册表与处理器约定
 
 - `fnet-core/src/registry.rs` 是唯一功能目录（57 功能 / 14 分类 / 2 抓包默认 /
-  5 日志默认）；复选框 ID 为稀疏固定编号，不要重编号。
+  5 日志默认，另有 6 个 `PRESETS` 场景预设）；复选框 ID 为稀疏固定编号，不要重编号。
 - `fnet-features/src/lib.rs:handler_registry()` 把 handler 名映射到模块函数；
   `KNOWN_EXTRA_HANDLERS` 列出无复选框但可直接选择的处理器。
 - 任务调度：`JobManager` 按 `feature_parallelism` 并行执行独立功能（默认
@@ -73,8 +74,8 @@ Fnet 是纯 Rust 实现的 CTF/流量取证工具（`rust/` Cargo workspace）�
 
 ## 测试、CI 与容器
 
-- `cd rust && cargo test --workspace --locked`：724 项测试（core 172、features 347、
-  web 157、cli 45、bench 3），夹具位于 `tests/data/`。
+- `cd rust && cargo test --workspace --locked`：740 项测试（core 179、features 347、
+  web 162、cli 49、bench 3），夹具位于 `tests/data/`。
 - CI：ubuntu-24.04 安装 `tshark` 后运行 `cargo test --workspace --locked`、release
   构建、CLI 冒烟；macOS arm64 / Windows x86_64 job 做 release 构建与 CLI 冒烟；
   Docker job 构建镜像并冒烟 `/api/health`；标签/手动触发发布 GHCR 镜像；

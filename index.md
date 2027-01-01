@@ -40,7 +40,7 @@ description: Rust 重写的 CTF 与流量取证工具箱：把 pcap 或文本日
   （`FieldMap` 紧凑存储与 summary 单趟在线聚合）把峰值 RSS 从 187 MB 降到
   168 / 170 MB（-10.1% / -8.9%）；静态资源 gzip 有界缓存把 `app.js` 压缩响应从
   10 ms 降到 0.12 ms。
-- **可验证**：`cargo test --workspace --locked` 724 项测试通过；CI 在 Linux 运行
+- **可验证**：`cargo test --workspace --locked` 740 项测试通过；CI 在 Linux 运行
   全量测试、release 构建、CLI 冒烟与 Docker 镜像冒烟，macOS arm64 / Windows
   x86_64 做跨平台构建冒烟；标签或手动触发发布多平台归档与 GitHub Release。
 - **怎么用**：见 [Rust 加速版]({{ '/manual/rust/' | relative_url }}) 与
@@ -62,17 +62,18 @@ description: Rust 重写的 CTF 与流量取证工具箱：把 pcap 或文本日
 - **结果可交付**：findings 支持人工标注、误报标记与批量标注，报告三格式同步渲染，任务可暂停/
   续跑与对比；`--json`、`--rules`、`--compare`、`--mcp`、`--pcap-over-ip` 便于自动化；
   WebUI 采用现代石墨视觉重设计（电光蓝强调色、毛玻璃顶栏、胶囊标签与等宽日志控制台），
-  支持完整中英文界面、五套高对比配色、键盘操作与快捷键帮助、findings 虚拟滚动、
+  支持 6 个场景预设一键切换、内置示例抓包/日志一键体验、每功能耗时“运行诊断”面板、
+  完整中英文界面、五套高对比配色、键盘操作与快捷键帮助、findings 虚拟滚动、
   标注筛选与批量标注、配置导入导出、文本工具文件读写、纯前端 JWT 解码与 HS*/RS* 签名校验、日志分页窗口与全量导出、gzip 压缩与安全
-  响应头/ETag 缓存、实时抓包与批量队列；CLI `--compare` 与 WebUI 对比弹窗均支持 text/json/csv/html/markdown 输出与下载，
+  响应头/ETag 缓存、实时抓包与批量队列；CLI `--preset`/`--list-presets` 与 WebUI 共用预设，`--compare` 与 WebUI 对比弹窗均支持 text/json/csv/html/markdown 输出与下载，
   对比弹窗还支持互换基准/目标与全部/仅新增/仅消失/共有筛选，
   `--list-features`/`--list-tools`/`--doctor` 支持 `--json` 机器可读输出。
 
 <p class="shot">
   <img src="{{ '/assets/images/webui.webp' | relative_url }}?v={{ site.time | date: '%Y%m%d%H%M%S' }}"
-       alt="Fnet WebUI：左侧 57 个功能的勾选面板，右侧分析结果表格">
+       alt="Fnet WebUI：左侧场景预设与内置示例，右侧分析日志与运行诊断">
 </p>
-<p class="shot-caption">真实界面截图：石墨（暖夜）主题下的分析结果页</p>
+<p class="shot-caption">真实界面截图：石墨（暖夜）主题下的主界面（场景预设、内置示例与运行诊断）</p>
 
 ## 为什么用它
 
@@ -83,7 +84,7 @@ description: Rust 重写的 CTF 与流量取证工具箱：把 pcap 或文本日
   </div>
   <div class="card">
     <h3>按赛题组织功能</h3>
-    <p>57 个分析功能分成 14 类：从 flag 扫描、文本日志、HTTP 与 Webshell，到工控、无线、TLS 解密。</p>
+    <p>57 个分析功能分成 14 类，并提供 Web / 凭据 / C2 / 工控 / 日志 / 全量 6 个场景预设一键切换；内置示例抓包与日志可直接体验。</p>
   </div>
   <div class="card">
     <h3>结果能带走</h3>

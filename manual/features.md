@@ -210,6 +210,19 @@ findings 的“自定义规则”类别，包含规则名、帧号、协议与�
 CSV 导出与任务对比。WebUI 导入的路径保存在 `paths.rules_file`，后续任务
 自动沿用。
 
+## 场景预设
+
+WebUI 侧栏“场景预设”和 CLI `--preset` / `--list-presets` 共用同一份注册表，提供 6 个预设，一键替换（CLI 为展开）对应功能；应用后仍可手动增减：
+
+| 预设 | ID | 功能数 | 覆盖 |
+| --- | --- | ---: | --- |
+| Web 攻击排查 | `web` | 9 | HTTP 提取/文件、Shiro、SQL 盲注、WinRM、NTLM |
+| 凭据与横向移动 | `creds` | 14 | NTLM/Kerberos、协议凭据、SMB 链路、密码候选 |
+| C2 与远控 | `c2` | 8 | Cobalt Strike、Meterpreter/Sliver、HTTP/NTLM/WinRM |
+| 工控与物联 | `ics` | 13 | Modbus/S7comm/MMS 等工控、USB、蓝牙/Wi-Fi |
+| 日志审计 | `logs` | 5 | 日志概览/实体/异常/IOC/跨源关联 |
+| 全量深度分析 | `full` | 57 | 全部功能 |
+
 ## 选择建议
 
 | 场景 | 建议勾选 |

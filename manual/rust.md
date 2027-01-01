@@ -10,7 +10,7 @@ Fnet 使用 **Rust** 实现（`rust/` Cargo workspace，二进制 **`fnet`**）�
 
 - 57 个复选框功能**全部**实现，另有 9 个 `protocols.*` 处理器与 7 个额外处理器
   （共 73 个已注册 handler）。
-- `cargo test --workspace --locked` 共 **724 项**单元/集成/契约/快照测试通过。
+- `cargo test --workspace --locked` 共 **740 项**单元/集成/契约/快照测试通过。
 - WebUI、MCP stdio、PCAP-over-IP 与实时抓包均为 Rust 原生实现，前端静态资源位于
   `rust/webui/static`，内置字典/密钥/默认配置位于 `rust/assets`。
 
@@ -33,7 +33,7 @@ cd Fnet/rust
 cargo build --release
 # 产物：rust/target/release/fnet
 
-cargo test --workspace --locked  # 可选：运行 724 项单元/集成/契约/快照测试
+cargo test --workspace --locked  # 可选：运行 740 项单元/集成/契约/快照测试
 ```
 
 从仓库根目录运行 `fnet`，程序会自动找到 `rust/assets` 与 `rust/webui/static`；
@@ -65,9 +65,10 @@ FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet \
 
 - `--features` 接受复选框编号（`checkBox_10`）与处理器名
   （`protocols.http2`、`protocols.detect`、`webshell.decrypt` 等）。
-- 支持 `--all`、`--param`、`--rules`、`--resume`、`--compare`、`--list-features`、
-  `--list-tools`、`--doctor`、`--clean-cache`、`--version`；`--list-features`、
-  `--list-tools`、`--doctor` 搭配 `--json` 可输出机器可读 JSON。
+- 支持 `--all`、`--preset`、`--param`、`--rules`、`--resume`、`--compare`、
+  `--list-features`、`--list-presets`、`--list-tools`、`--doctor`、`--clean-cache`、
+  `--version`；`--list-features`、`--list-presets`、`--list-tools`、`--doctor` 搭配
+  `--json` 可输出机器可读 JSON。
 - `--json` 输出 `{ok, job, findings, count, kinds, artifacts}`；任务产出写入
   `<FNET_HOME>/cache/jobs/<id>/`（`findings.json`、`report.txt` 等）。
 - 说明：`--shards N` 会对标记 `shardable` 的功能（当前为关键字扫描
@@ -87,8 +88,8 @@ FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet --mcp
 FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet --pcap-over-ip 18000
 ```
 
-WebUI 的界面、上传/批量、分析结果表格、帧定位（含跟随 TCP/UDP 流）、报告、
-历史、设置、实时抓包、主题切换与语言切换见
+WebUI 的界面、上传/批量、场景预设、内置示例、运行诊断（每功能耗时）、分析结果
+表格、帧定位（含跟随 TCP/UDP 流）、报告、历史、设置、实时抓包、主题切换与语言切换见
 [WebUI 使用]({{ '/manual/webui/' | relative_url }})。WebUI 默认只接受 loopback
 Host 并校验跨站写请求 Origin（`allowed_hosts` 可配置额外 Host），
 WebUI/MCP/PCAP-over-IP/logger 输出在管道关闭时不会 panic；CLI 其它输出写失败会
@@ -111,7 +112,7 @@ tshark）、日志解析缓存、原生 TCP 流重组与协议解析、加解密
 
 ```bash
 cd rust
-cargo test --workspace --locked   # 724 项测试
+cargo test --workspace --locked   # 740 项测试
 cargo build --release --workspace --locked
 cd ..
 node --check rust/webui/static/app.js
@@ -152,8 +153,8 @@ RSS 持平）；T 波日志内存优化把 64 MB 日志 4 项 / 含关联 5 项�
 - 认证/协议深层处理器（Kerberos、WinRM、SSH、SNMP、Meterpreter、NTLM verify、
   SMB password）已有单元测试与合成样本覆盖，仍建议在真实抓包上抽样验证。
 - 非法 `success_regex` 的错误详情使用 Rust `regex` 引擎文案。
-- CI 中 `Rust workspace` job 安装 tshark 后运行 `cargo test --workspace --locked`、
-  release 构建与 CLI 冒烟；`cross-platform` job 在 macOS arm64 / Windows x86_64
+- CI 中 `Rust workspace` job 先运行 `node --check rust/webui/static/app.js`，安装
+  tshark 后执行 `cargo test --workspace --locked`、release 构建与 CLI 冒烟（含 `--list-presets`）；`cross-platform` job 在 macOS arm64 / Windows x86_64
   上构建并冒烟；`Docker image` job 构建并冒烟测试容器镜像；`Release` workflow
   为 Linux x86_64、macOS x86_64/aarch64、Windows x86_64 生成归档与 SHA256。
 

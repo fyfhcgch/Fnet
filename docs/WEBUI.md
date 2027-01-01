@@ -46,6 +46,19 @@ fnet access.log --features checkBox_61,checkBox_64
 - **全局搜索**：顶栏搜索框匹配功能名称、说明、分类
   与 handler；命中时自动展开分组并显示匹配数量，按 `Ctrl+K` 或 `/` 聚焦。
   常用功能会出现在“最近使用”快捷标签中。
+- **场景预设**：侧栏功能列表上方渲染 `GET /api/meta` 的 `presets` 胶囊条
+  （Web 攻击排查、凭据与横向移动、C2 与远控、工控与物联、日志审计、全量深度分析，
+  共 6 个，含中英文标题/说明与功能数徽标）。点击预设会精确替换勾选、展开对应分类、
+  刷新计数与最近使用并 toast 提示；当前勾选与某预设完全一致时高亮，手动增减后自动
+  取消高亮。CLI `--preset` 与 `--list-presets` 共用同一份 Rust 注册表。
+- **内置示例**：拖拽区提供「没有样本？试试内置示例」卡片，读取 `GET /api/meta` 的
+  `samples`（随 `rust/assets/samples` 打包的示例抓包与示例日志）。点击按钮会填入
+  服务端路径、按示例建议的 features 替换勾选并直接开始分析，运行中/上传中/示例不可用
+  时给出安全提示；适合首次体验与演示。
+- **运行诊断**：任务完成后在分析日志页显示可折叠「运行诊断」卡片，读取 job JSON 的
+  `feature_timings`（每个功能毫秒耗时，key 与 `feature_status` 一致）与 `feature_status`，
+  按耗时降序列出功能名称、状态、耗时和相对耗时横条，并显示功能数与总耗时；旧任务
+  无 timing 时自动隐藏，轮询更新、任务切换与中英文切换时同步刷新。
 - **语言切换**：顶栏下拉框切换中文 / English，覆盖菜单、设置、toast、结果表、
   历史、批量、图表、主题名与 aria/title/placeholder；日志、finding 证据与报告
   正文保持中文，语言选择写入配置并持久化。
@@ -196,7 +209,7 @@ fnet access.log --features checkBox_61,checkBox_64
 | GET | `/` | 单页应用（注入 token/version） |
 | GET | `/static/*` | CSS/JS/图标 |
 | GET | `/api/health` | `{"ok":true,"version":"..."}`，无需 token |
-| GET | `/api/meta` | 功能、分类、主题、工具、配置、路径、`initial` |
+| GET | `/api/meta` | 功能、分类、主题、工具、配置、路径、`presets`（场景预设）、`samples`（内置示例）、`initial` |
 | GET | `/api/config` | 当前配置快照 |
 | POST | `/api/config` | 保存某个 section 的键值；热更新到后续任务与 tshark 设置（无需重启） |
 | GET | `/api/jobs` | 任务列表 |
