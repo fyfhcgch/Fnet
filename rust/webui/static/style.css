@@ -1213,7 +1213,8 @@ select:focus-visible, textarea:focus-visible { outline: none; }
   gap: 7px;
   padding: 0 0 8px;
 }
-.findings-toolbar select { max-width: 150px; height: 32px; font-size: 11.5px; }
+.findings-toolbar select { max-width: 150px; min-width: 0; height: 32px; font-size: 11.5px; }
+.findings-toolbar select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .findings-toolbar .frame-input { width: 84px; height: 32px; font-size: 11.5px; }
 .findings-toolbar button.small { height: 32px; }
 
@@ -1327,6 +1328,55 @@ select:focus-visible, textarea:focus-visible { outline: none; }
 }
 .findings-table .finding-summary { color: var(--text); }
 .findings-table .finding-detail { color: var(--muted); }
+.finding-summary-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.finding-summary-cell .finding-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.finding-ann {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--line-soft);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.finding-ann svg { width: 10px; height: 10px; flex: 0 0 auto; }
+.finding-ann.confirmed {
+  color: var(--accent2);
+  border-color: color-mix(in srgb, var(--accent2) 34%, var(--border));
+  background: var(--ok-soft);
+}
+.finding-ann.false_positive {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 34%, var(--border));
+  background: var(--danger-soft);
+}
+.finding-ann.starred {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 34%, var(--border));
+  background: var(--warn-soft);
+}
+.finding-ann.note {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
+  background: var(--accent-soft);
+}
 .finding-level {
   display: inline-flex;
   align-items: center;
@@ -2540,6 +2590,7 @@ button.ghost.stream-format-btn[aria-pressed="true"] {
   .findings-actions select { flex: 1 1 40%; max-width: none; }
   .history-toolbar select { flex: 1 1 40%; }
   .history-toolbar button.small { flex: 1 1 auto; }
+  .findings-toolbar select { flex: 1 1 calc(50% - 4px); min-width: 0; }
   .findings-toolbar .frame-input { flex: 1 1 80px; width: auto; }
   .modal-foot { padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px)); }
   .modal-foot button { flex: 1; }

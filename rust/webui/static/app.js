@@ -109,7 +109,7 @@
       status_idle: "空闲", status_running: "运行中", status_paused: "已暂停",
       status_done: "完成", status_cancelled: "已取消", status_error: "错误",
       ann_status: "标注状态", ann_none: "无标注",
-      ann_confirmed: "已确认", ann_false_positive: "误报", ann_starred: "星标",
+      ann_all: "全部", ann_confirmed: "已确认", ann_false_positive: "误报", ann_starred: "星标",
       ann_note: "备注", ann_save: "保存标注", ann_saved: "标注已保存",
       decode_panel_title: "检测到疑似编码串", decode_run: "一键解码",
       decode_copy: "复制结果", decode_cyberchef: "在 CyberChef 中打开",
@@ -255,6 +255,7 @@
       findings_search_label: "搜索分析结果",
       all_kinds: "全部类别", all_levels: "全部级别",
       findings_kind_label: "结果类别", findings_level_label: "结果级别",
+      findings_annotation_label: "标注状态", findings_annotation_title: "按标注状态筛选",
       page_size_label: "每页条数", page_size_50: "50 条/页", page_size_100: "100 条/页",
       page_size_200: "200 条/页", page_size_500: "500 条/页",
       frame_placeholder: "帧号", frame_jump_label: "跳转帧号", jump_frame: "跳转帧",
@@ -619,7 +620,7 @@
       status_idle: "Idle", status_running: "Running", status_paused: "Paused",
       status_done: "Done", status_cancelled: "Cancelled", status_error: "Error",
       ann_status: "Annotation", ann_none: "None",
-      ann_confirmed: "Confirmed", ann_false_positive: "False positive",
+      ann_all: "All", ann_confirmed: "Confirmed", ann_false_positive: "False positive",
       ann_starred: "Starred",
       ann_note: "Note", ann_save: "Save annotation", ann_saved: "Annotation saved",
       decode_panel_title: "Suspected encoded strings", decode_run: "Decode",
@@ -772,6 +773,8 @@
       findings_search_label: "Search findings",
       all_kinds: "All kinds", all_levels: "All levels",
       findings_kind_label: "Finding kind", findings_level_label: "Finding level",
+      findings_annotation_label: "Annotation status",
+      findings_annotation_title: "Filter by annotation status",
       page_size_label: "Rows per page", page_size_50: "50 / page", page_size_100: "100 / page",
       page_size_200: "200 / page", page_size_500: "500 / page",
       frame_placeholder: "Frame", frame_jump_label: "Jump to frame", jump_frame: "Jump",
@@ -1335,6 +1338,9 @@
     chevronsRight: '<path d="m6 6 6 6-6 6M13 6l6 6-6 6"/>',
     file: '<path d="M6 3.5h7l4.5 4.5V20a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1z"/><path d="M13 3.5V8h4.5"/>',
     check: '<path d="m5 12.5 4.5 4.5L19 7"/>',
+    close: '<path d="m6 6 12 12M18 6 6 18"/>',
+    star: '<path d="m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9L3.5 9.7l5.9-.8z"/>',
+    note: '<path d="M5 4.5h14v15H5z"/><path d="M8.5 9h7M8.5 13h7M8.5 17h4"/>',
     alert: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5M12 16h.01"/>',
     warn: '<path d="M12 4 21 19H3z"/><path d="M12 9v4M12 16.5h.01"/>',
     info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 7.5h.01"/>',
@@ -1408,6 +1414,7 @@
         .map((kind) => [kind.key, kind.name]));
     refreshKindLabels();
     renderFindingsKindOptions();
+    renderFindingsAnnotationOptions();
 
     // Feature list grouped by category.
     state.features = meta.features || [];
@@ -4486,9 +4493,82 @@
 
   let findingsSortCache = { source: null, key: null, dir: null, lang: null, items: null };
   let findingsFilterCache = {
-    source: null, kind: null, level: null, query: null, lang: null, items: null,
+    source: null, kind: null, level: null, annotation: null, query: null, lang: null, items: null,
   };
   let findingsScrollRaf = null;
+
+  const ANNOTATION_STATUSES = ["confirmed", "false_positive", "starred"];
+  const ANNOTATION_FILTERS = [
+    ["all", "ann_all"], ["none", "ann_none"], ["confirmed", "ann_confirmed"],
+    ["false_positive", "ann_false_positive"], ["starred", "ann_starred"],
+  ];
+
+  function findingAnnotationRecord(item) {
+    const record = item && item.annotation;
+    if (!record || typeof record !== "object" || Array.isArray(record)) {
+      return { status: "", note: "" };
+    }
+    return {
+      status: String(record.status ?? "").trim().toLowerCase(),
+      note: String(record.note ?? "").trim(),
+    };
+  }
+
+  function findingAnnotationStatus(item) {
+    const status = findingAnnotationRecord(item).status;
+    return ANNOTATION_STATUSES.includes(status) ? status : "";
+  }
+
+  function findingAnnotationKind(item) {
+    const { status, note } = findingAnnotationRecord(item);
+    if (ANNOTATION_STATUSES.includes(status)) return status;
+    if (status || note) return "note";
+    return "";
+  }
+
+  function findingAnnotationBucket(item) {
+    const kind = findingAnnotationKind(item);
+    if (!kind) return "none";
+    return kind === "note" ? "other" : kind;
+  }
+
+  function findingAnnotationCounts() {
+    const counts = { all: state.findings.length, none: 0, confirmed: 0, false_positive: 0, starred: 0 };
+    state.findings.forEach((item) => {
+      const bucket = findingAnnotationBucket(item);
+      if (Object.prototype.hasOwnProperty.call(counts, bucket)) counts[bucket] += 1;
+    });
+    return counts;
+  }
+
+  function renderFindingsAnnotationOptions() {
+    const select = $("#findings-annotation");
+    if (!select) return;
+    const current = select.value || "all";
+    const counts = findingAnnotationCounts();
+    select.innerHTML = ANNOTATION_FILTERS.map(([value, key]) =>
+      `<option value="${value}">${esc(t(key))} (${counts[value] ?? 0})</option>`).join("");
+    select.value = ANNOTATION_FILTERS.some(([value]) => value === current) ? current : "all";
+  }
+
+  function findingAnnotationBadge(item) {
+    const kind = findingAnnotationKind(item);
+    if (!kind) return "";
+    const record = findingAnnotationRecord(item);
+    const status = findingAnnotationStatus(item);
+    const label = status ? t(`ann_${status}`)
+      : record.status ? clip(record.status, 24) : t("ann_note");
+    const titleParts = [];
+    if (status) titleParts.push(t(`ann_${status}`));
+    else if (record.status) titleParts.push(record.status);
+    else titleParts.push(t("ann_note"));
+    if (record.note) titleParts.push(`${t("ann_note")}: ${clip(record.note, 160)}`);
+    const iconName = status === "confirmed" ? "check"
+      : status === "false_positive" ? "close"
+        : status === "starred" ? "star" : "note";
+    return `<span class="finding-ann ${esc(kind)}" title="${esc(titleParts.join(" · "))}">`
+      + `${icon(iconName)}<span>${esc(label)}</span></span>`;
+  }
 
   function findingValue(item, key) {
     if (key === "kind") return kindLabel(item.kind) || "";
@@ -4504,6 +4584,8 @@
   function findingMatches(item, criteria) {
     if (criteria.kind !== "all" && item.kind !== criteria.kind) return false;
     if (criteria.level !== "all" && item.level !== criteria.level) return false;
+    if (criteria.annotation && criteria.annotation !== "all"
+        && findingAnnotationBucket(item) !== criteria.annotation) return false;
     if (!criteria.query) return true;
     return FINDING_COLUMNS.some(([key]) =>
       findingValue(item, key).toLowerCase().includes(criteria.query))
@@ -4541,16 +4623,20 @@
   function filteredFindings(sorted) {
     const kind = val("findings-kind") || "all";
     const level = val("findings-level") || "all";
+    const annotation = val("findings-annotation") || "all";
     const query = val("findings-search").toLowerCase();
     const cache = findingsFilterCache;
     if (cache.source === sorted && cache.kind === kind
-        && cache.level === level && cache.query === query
+        && cache.level === level && cache.annotation === annotation
+        && cache.query === query
         && cache.lang === state.language && cache.items) {
       return cache.items;
     }
-    const criteria = { kind, level, query };
+    const criteria = { kind, level, annotation, query };
     const items = sorted.filter((item) => findingMatches(item, criteria));
-    findingsFilterCache = { source: sorted, kind, level, query, lang: state.language, items };
+    findingsFilterCache = {
+      source: sorted, kind, level, annotation, query, lang: state.language, items,
+    };
     return items;
   }
 
@@ -4588,7 +4674,9 @@
       return `<span class="finding-level ${level}">${esc(levelName(level))}</span>`;
     }
     if (key === "summary") {
-      return `<span class="finding-summary">${highlightFlags(esc(clip(item.summary, 180)))}</span>`;
+      const badge = findingAnnotationBadge(item);
+      const summary = `<span class="finding-summary">${highlightFlags(esc(clip(item.summary, 180)))}</span>`;
+      return badge ? `<div class="finding-summary-cell">${badge}${summary}</div>` : summary;
     }
     if (key === "detail") {
       return `<span class="mono muted finding-detail">${esc(clip(item.detail, 160))}</span>`;
@@ -4609,7 +4697,8 @@
       const title = findingCellTitle(item, key);
       return `<td${classes.length ? ` class="${classes.join(" ")}"` : ""}${title ? ` title="${esc(title)}"` : ""}>${findingCell(item, key)}</td>`;
     }).join("");
-    return `<tr data-seq="${esc(seq)}" tabindex="0" class="lvl-${level}${selected ? " selected" : ""}">
+    const annotationKind = findingAnnotationKind(item);
+    return `<tr data-seq="${esc(seq)}" data-ann="${esc(annotationKind)}" tabindex="0" class="lvl-${level}${selected ? " selected" : ""}">
       <td class="select-cell"><input type="checkbox" class="finding-select" data-seq="${esc(seq)}"
         ${selected ? "checked" : ""} aria-label="${esc(t("select_finding").replace("{seq}", seq))}"></td>
       ${cells}</tr>`;
@@ -4803,6 +4892,7 @@
     if (!box) return;
     const focus = captureFindingsFocus();
     renderFlagBar();
+    renderFindingsAnnotationOptions();
     const sorted = sortedFindings();
     state.findingsVisible = filteredFindings(sorted);
     const total = state.findings.length;
@@ -6826,6 +6916,7 @@
     setText("#findings-count", "0");
     setText("#findings-visible", "");
     setText("#findings-summary", "");
+    renderFindingsAnnotationOptions();
     setLinkDisabled($("#findings-csv"), true);
     const jsonButton = $("#findings-json");
     if (jsonButton) jsonButton.disabled = true;
@@ -7869,6 +7960,11 @@
       renderFindings();
     });
     $("#findings-level").addEventListener("change", () => {
+      state.findingsPage = 1;
+      resetFindingsScroll();
+      renderFindings();
+    });
+    $("#findings-annotation").addEventListener("change", () => {
       state.findingsPage = 1;
       resetFindingsScroll();
       renderFindings();

@@ -303,6 +303,17 @@ fn has_cjk(value: &str) -> bool {
         .any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch))
 }
 
+fn slice_between<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
+    let from = source
+        .find(start)
+        .unwrap_or_else(|| panic!("missing marker {start}"));
+    let rest = &source[from..];
+    let to = rest
+        .find(end)
+        .unwrap_or_else(|| panic!("missing end marker {end} after {start}"));
+    &rest[..to]
+}
+
 #[test]
 fn translatable_static_attributes_have_i18n_hooks() {
     let mut missing = Vec::new();
@@ -2008,4 +2019,473 @@ fn shortcuts_help_menu_modal_i18n_and_css_contract() {
         );
     }
     assert!(STYLE_CSS.contains("button:focus-visible"));
+}
+
+#[test]
+fn findings_annotation_filter_dom_and_i18n_contract() {
+    let select = tag_with_id(INDEX_HTML, "findings-annotation");
+    assert!(
+        select.starts_with("<select"),
+        "#findings-annotation should be a select control"
+    );
+    assert_eq!(attr_value(select, "aria-label"), Some("标注状态"));
+    assert_eq!(
+        attr_value(select, "data-i18n-aria-label"),
+        Some("findings_annotation_label")
+    );
+    assert_eq!(attr_value(select, "title"), Some("按标注状态筛选"));
+    assert_eq!(
+        attr_value(select, "data-i18n-title"),
+        Some("findings_annotation_title")
+    );
+
+    let toolbar_pos = INDEX_HTML.find("<div class=\"findings-toolbar\">").unwrap();
+    let kind_pos = INDEX_HTML.find("id=\"findings-kind\"").unwrap();
+    let level_pos = INDEX_HTML.find("id=\"findings-level\"").unwrap();
+    let annotation_pos = INDEX_HTML.find("id=\"findings-annotation\"").unwrap();
+    let page_size_pos = INDEX_HTML.find("id=\"findings-page-size\"").unwrap();
+    let flag_bar_pos = INDEX_HTML.find("<div id=\"flag-bar\"").unwrap();
+    assert!(
+        toolbar_pos < kind_pos
+            && kind_pos < level_pos
+            && level_pos < annotation_pos
+            && annotation_pos < page_size_pos
+            && page_size_pos < flag_bar_pos,
+        "annotation filter should sit in the findings toolbar next to kind/level"
+    );
+
+    let options = slice_between(INDEX_HTML, "id=\"findings-annotation\"", "</select>");
+    let mut last = 0;
+    for (value, key, label) in [
+        ("all", "ann_all", "全部"),
+        ("none", "ann_none", "无标注"),
+        ("confirmed", "ann_confirmed", "已确认"),
+        ("false_positive", "ann_false_positive", "误报"),
+        ("starred", "ann_starred", "星标"),
+    ] {
+        let needle = format!("<option value=\"{value}\" data-i18n=\"{key}\">{label}</option>");
+        let pos = options
+            .find(&needle)
+            .unwrap_or_else(|| panic!("missing annotation filter option {needle}"));
+        assert!(
+            pos >= last,
+            "annotation filter options should keep the expected order at {value}"
+        );
+        last = pos + needle.len();
+    }
+
+    let zh = dictionary_keys(i18n_section(APP_JS, "zh"));
+    let en = dictionary_keys(i18n_section(APP_JS, "en"));
+    for key in [
+        "ann_all",
+        "ann_none",
+        "ann_confirmed",
+        "ann_false_positive",
+        "ann_starred",
+        "ann_note",
+        "ann_status",
+        "findings_annotation_label",
+        "findings_annotation_title",
+        "findings_no_match_title",
+        "findings_no_match_hint",
+    ] {
+        assert!(zh.contains(key), "missing zh key {key}");
+        assert!(en.contains(key), "missing en key {key}");
+    }
+    let zh_section = i18n_section(APP_JS, "zh");
+    let en_section = i18n_section(APP_JS, "en");
+    for (zh_text, en_text) in [
+        ("ann_all: \"全部\"", "ann_all: \"All\""),
+        ("ann_none: \"无标注\"", "ann_none: \"None\""),
+        ("ann_confirmed: \"已确认\"", "ann_confirmed: \"Confirmed\""),
+        (
+            "ann_false_positive: \"误报\"",
+            "ann_false_positive: \"False positive\"",
+        ),
+        ("ann_starred: \"星标\"", "ann_starred: \"Starred\""),
+        (
+            "findings_annotation_label: \"标注状态\"",
+            "findings_annotation_label: \"Annotation status\"",
+        ),
+        (
+            "findings_annotation_title: \"按标注状态筛选\"",
+            "findings_annotation_title: \"Filter by annotation status\"",
+        ),
+        (
+            "findings_no_match_title: \"没有匹配的结果\"",
+            "findings_no_match_title: \"No matching findings\"",
+        ),
+        (
+            "findings_no_match_hint: \"试试调整关键字或筛选条件。\"",
+            "findings_no_match_hint: \"Try adjusting the keyword or filters.\"",
+        ),
+    ] {
+        assert!(
+            zh_section.contains(zh_text),
+            "zh dictionary is missing annotation filter text: {zh_text}"
+        );
+        assert!(
+            en_section.contains(en_text),
+            "en dictionary is missing annotation filter text: {en_text}"
+        );
+    }
+
+    for marker in [
+        "const ANNOTATION_STATUSES = [\"confirmed\", \"false_positive\", \"starred\"];",
+        "const ANNOTATION_FILTERS = [",
+        "[\"all\", \"ann_all\"], [\"none\", \"ann_none\"], [\"confirmed\", \"ann_confirmed\"],",
+        "[\"false_positive\", \"ann_false_positive\"], [\"starred\", \"ann_starred\"],",
+        "function renderFindingsAnnotationOptions()",
+        "select.innerHTML = ANNOTATION_FILTERS.map(([value, key]) =>",
+        r#"`<option value="${value}">${esc(t(key))} (${counts[value] ?? 0})</option>`"#,
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "app.js is missing annotation filter marker {marker}"
+        );
+    }
+}
+
+#[test]
+fn findings_annotation_filter_logic_state_and_export_scope_contract() {
+    for marker in [
+        "function findingAnnotationRecord(item)",
+        "function findingAnnotationStatus(item)",
+        "function findingAnnotationKind(item)",
+        "function findingAnnotationBucket(item)",
+        "function findingAnnotationCounts()",
+        "function findingAnnotationBadge(item)",
+        "source: null, kind: null, level: null, annotation: null, query: null, lang: null, items: null,",
+        "const counts = { all: state.findings.length, none: 0, confirmed: 0, false_positive: 0, starred: 0 };",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "app.js is missing annotation filter logic marker {marker}"
+        );
+    }
+
+    let counts = slice_between(
+        APP_JS,
+        "function findingAnnotationCounts()",
+        "function renderFindingsAnnotationOptions()",
+    );
+    for marker in [
+        "all: state.findings.length",
+        "state.findings.forEach((item) => {",
+        "const bucket = findingAnnotationBucket(item);",
+        "if (Object.prototype.hasOwnProperty.call(counts, bucket)) counts[bucket] += 1;",
+    ] {
+        assert!(
+            counts.contains(marker),
+            "findingAnnotationCounts is missing {marker}"
+        );
+    }
+
+    let matches = slice_between(
+        APP_JS,
+        "function findingMatches(item, criteria)",
+        "function sortedFindings()",
+    );
+    let kind_check = matches
+        .find("criteria.kind !== \"all\" && item.kind !== criteria.kind")
+        .expect("findingMatches should filter by kind");
+    let level_check = matches
+        .find("criteria.level !== \"all\" && item.level !== criteria.level")
+        .expect("findingMatches should filter by level");
+    let annotation_check = matches
+        .find("criteria.annotation && criteria.annotation !== \"all\"")
+        .expect("findingMatches should filter by annotation");
+    let query_check = matches
+        .find("if (!criteria.query)")
+        .expect("findingMatches should filter by query");
+    assert!(
+        kind_check < level_check && level_check < annotation_check && annotation_check < query_check,
+        "findingMatches should combine kind, level, annotation and query with AND semantics"
+    );
+    assert!(
+        matches.contains("findingAnnotationBucket(item) !== criteria.annotation"),
+        "annotation filter should compare the normalized annotation bucket"
+    );
+
+    let filtered = slice_between(
+        APP_JS,
+        "function filteredFindings(sorted)",
+        "function clip(",
+    );
+    for marker in [
+        "const annotation = val(\"findings-annotation\") || \"all\";",
+        "cache.annotation === annotation",
+        "const criteria = { kind, level, annotation, query };",
+        "const items = sorted.filter((item) => findingMatches(item, criteria));",
+        "source: sorted, kind, level, annotation, query, lang: state.language, items,",
+    ] {
+        assert!(
+            filtered.contains(marker),
+            "filteredFindings is missing annotation filter marker {marker}"
+        );
+    }
+
+    let render = slice_between(
+        APP_JS,
+        "function renderFindings()",
+        "function highlightFlags(",
+    );
+    let options_pos = render
+        .find("renderFindingsAnnotationOptions();")
+        .expect("renderFindings should refresh annotation option counts");
+    let filter_pos = render
+        .find("filteredFindings(sorted)")
+        .expect("renderFindings should apply filters");
+    assert!(
+        options_pos < filter_pos,
+        "annotation option counts should render before filtered rows"
+    );
+    for marker in [
+        "state.findingsVisible = filteredFindings(sorted);",
+        "const page = pageSlice(state.findingsVisible);",
+        "state.findingsVisible.length} / ${total} matched",
+        "state.findingsVisible.length} / ${total} 条",
+        "if (!state.findingsVisible.length)",
+        "emptyState(t(\"findings_no_match_title\"), t(\"findings_no_match_hint\"), \"search\")",
+    ] {
+        assert!(
+            render.contains(marker),
+            "renderFindings is missing filtered count/empty-state marker {marker}"
+        );
+    }
+
+    let reset = slice_between(
+        APP_JS,
+        "function resetFindings()",
+        "function restoreFindingsColumns()",
+    );
+    assert!(reset.contains("renderFindingsAnnotationOptions();"));
+    assert!(reset.contains("setText(\"#findings-visible\", \"\");"));
+
+    let listener = slice_between(
+        APP_JS,
+        "$(\"#findings-annotation\").addEventListener(\"change\", () => {",
+        "$(\"#findings-page-size\").addEventListener",
+    );
+    for marker in [
+        "state.findingsPage = 1;",
+        "resetFindingsScroll();",
+        "renderFindings();",
+    ] {
+        assert!(
+            listener.contains(marker),
+            "annotation filter change handler is missing {marker}"
+        );
+    }
+
+    let show = slice_between(
+        APP_JS,
+        "async function showFinding(seq)",
+        "/* --------------------------------------------------------------- SMB3 */",
+    );
+    let post_pos = show
+        .find("await api(\"/api/annotations\", {")
+        .expect("showFinding should save annotations through the API");
+    let reload_pos = show
+        .find("await loadFindings(job, { quiet: true });")
+        .expect("showFinding should reload findings after saving annotations");
+    assert!(
+        post_pos < reload_pos,
+        "saving or clearing an annotation should refresh findings so filter results and counts update"
+    );
+    for marker in [
+        "status: values.status || \"\"",
+        "note: values.note || \"\"",
+    ] {
+        assert!(show.contains(marker), "annotation save payload missing {marker}");
+    }
+
+    let cell = slice_between(
+        APP_JS,
+        "function findingCell(item, key)",
+        "function findingRowHtml(item, columns)",
+    );
+    for marker in [
+        "const badge = findingAnnotationBadge(item);",
+        "`<div class=\"finding-summary-cell\">${badge}${summary}</div>`",
+    ] {
+        assert!(
+            cell.contains(marker),
+            "finding summary cell should render the annotation badge: missing {marker}"
+        );
+    }
+    let row = slice_between(
+        APP_JS,
+        "function findingRowHtml(item, columns)",
+        "function pageSlice(items)",
+    );
+    assert!(row.contains("const annotationKind = findingAnnotationKind(item);"));
+    assert!(row.contains("data-ann=\"${esc(annotationKind)}\""));
+    let badge = slice_between(
+        APP_JS,
+        "function findingAnnotationBadge(item)",
+        "function findingValue(item, key)",
+    );
+    for marker in [
+        "const kind = findingAnnotationKind(item);",
+        "if (!kind) return \"\";",
+        "t(`ann_${status}`)",
+        "record.status ? clip(record.status, 24) : t(\"ann_note\")",
+        r#"`<span class="finding-ann ${esc(kind)}" title="${esc(titleParts.join(" · "))}">`"#,
+        "${icon(iconName)}<span>${esc(label)}</span></span>",
+        "const iconName = status === \"confirmed\" ? \"check\"",
+    ] {
+        assert!(
+            badge.contains(marker),
+            "findingAnnotationBadge is missing marker {marker}"
+        );
+    }
+
+    // Export scope stays whole-job (independent of filters); page copy stays
+    // filtered-page scoped and selected copy stays selection scoped.
+    let load = slice_between(
+        APP_JS,
+        "async function loadFindings(jobId, options = {})",
+        "function resetFindings()",
+    );
+    assert!(load.contains(
+        "csv.href = `/api/findings?job=${encodeURIComponent(id)}&format=csv&token=${"
+    ));
+    for forbidden in [
+        "findings-annotation",
+        "format=csv&kind=",
+        "format=csv&level=",
+        "format=csv&q=",
+        "format=csv&annotation=",
+    ] {
+        assert!(
+            !load.contains(forbidden),
+            "CSV export must stay whole-job and ignore table filters: found {forbidden}"
+        );
+    }
+    let json_export = slice_between(
+        APP_JS,
+        "async function downloadFindingsJson(button)",
+        "/* ------------------------------------------------------- compare / rules */",
+    );
+    assert!(json_export.contains("`/api/findings?job=${encodeURIComponent(job)}&format=json`"));
+    assert!(json_export.contains(
+        "Same scope as the CSV export: the whole job, independent of the"
+    ));
+    assert!(json_export.contains("current table filter/sort/page."));
+    assert!(!json_export.contains("findings-annotation"));
+    assert!(!json_export.contains("format=json&"));
+
+    let selected = slice_between(
+        APP_JS,
+        "function selectedFindingItems()",
+        "async function copyFindings(mode = \"page\")",
+    );
+    assert!(selected.contains("state.findings.filter((item) =>"));
+    assert!(!selected.contains("state.findingsVisible"));
+    let copy = slice_between(
+        APP_JS,
+        "async function copyFindings(mode = \"page\")",
+        "async function downloadFindingsJson(button)",
+    );
+    for marker in [
+        "const items = mode === \"selected\"",
+        "? selectedFindingItems()",
+        ": pageSlice(state.findingsVisible).items;",
+        "const columns = visibleFindingColumns();",
+    ] {
+        assert!(
+            copy.contains(marker),
+            "copyFindings scope marker missing {marker}"
+        );
+    }
+    assert!(!copy.contains("findings-annotation"));
+    assert!(APP_JS.contains("rows.push(findingRowHtml(v.items[index], v.columns));"));
+}
+
+#[test]
+fn findings_annotation_badge_and_responsive_css_contract() {
+    let badge_css = slice_between(STYLE_CSS, ".finding-summary-cell {", ".finding-level {");
+    for marker in [
+        ".finding-summary-cell {",
+        "display: flex;",
+        "align-items: center;",
+        "min-width: 0;",
+        "max-width: 100%;",
+        ".finding-summary-cell .finding-summary {",
+        "flex: 1 1 auto;",
+        ".finding-ann {",
+        "display: inline-flex;",
+        "flex: 0 0 auto;",
+        "height: 20px;",
+        "white-space: nowrap;",
+        "vertical-align: middle;",
+        ".finding-ann svg { width: 10px; height: 10px; flex: 0 0 auto; }",
+        ".finding-ann.confirmed {",
+        ".finding-ann.false_positive {",
+        ".finding-ann.starred {",
+        ".finding-ann.note {",
+    ] {
+        assert!(
+            badge_css.contains(marker),
+            "style.css annotation badge CSS is missing {marker}"
+        );
+    }
+    for token in [
+        "var(--accent2)",
+        "var(--danger)",
+        "var(--warn)",
+        "var(--accent)",
+        "var(--ok-soft)",
+        "var(--danger-soft)",
+        "var(--warn-soft)",
+        "var(--accent-soft)",
+        "var(--line-soft)",
+        "var(--surface-2)",
+        "var(--border)",
+        "var(--radius-full)",
+    ] {
+        assert!(
+            badge_css.contains(token),
+            "annotation badge CSS should use theme token {token} for light/dark readability"
+        );
+    }
+    assert!(
+        !badge_css.contains('#'),
+        "annotation badge CSS should not hard-code hex colors"
+    );
+
+    let toolbar_css = slice_between(STYLE_CSS, ".findings-toolbar {", ".flag-bar {");
+    assert!(toolbar_css.contains("flex-wrap: wrap;"));
+    assert!(toolbar_css.contains(
+        ".findings-toolbar select { max-width: 150px; min-width: 0; height: 32px; font-size: 11.5px; }"
+    ));
+    assert!(toolbar_css.contains(
+        ".findings-toolbar select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }"
+    ));
+
+    let tablet = slice_between(
+        STYLE_CSS,
+        "@media (max-width: 720px)",
+        "@media (max-width: 560px)",
+    );
+    assert!(tablet.contains(".findings-toolbar select, .log-toolbar select,"));
+    assert!(tablet.contains("flex: 1 1 auto; max-width: none;"));
+    let mobile = slice_between(
+        STYLE_CSS,
+        "@media (max-width: 560px)",
+        "@media (prefers-reduced-motion: reduce)",
+    );
+    assert!(mobile.contains(
+        ".findings-toolbar select { flex: 1 1 calc(50% - 4px); min-width: 0; }"
+    ));
+    let wrap_css = slice_between(
+        STYLE_CSS,
+        ".findings-table-wrap {",
+        ".findings-table-wrap > .empty-state",
+    );
+    assert!(wrap_css.contains("overflow: auto;"));
+    assert!(APP_JS.contains("const FINDING_ROW_HEIGHT = 42;"));
+    assert!(APP_JS.contains("const FINDINGS_VIRTUAL_THRESHOLD = 120;"));
+    assert!(STYLE_CSS.contains(".findings-table td {\n  height: 42px;"));
 }

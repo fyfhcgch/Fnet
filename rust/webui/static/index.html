@@ -475,6 +475,14 @@
             <option value="warn" data-i18n="level_warn">警告</option>
             <option value="error" data-i18n="level_error">错误</option>
           </select>
+          <select id="findings-annotation" aria-label="标注状态" data-i18n-aria-label="findings_annotation_label"
+                  title="按标注状态筛选" data-i18n-title="findings_annotation_title">
+            <option value="all" data-i18n="ann_all">全部</option>
+            <option value="none" data-i18n="ann_none">无标注</option>
+            <option value="confirmed" data-i18n="ann_confirmed">已确认</option>
+            <option value="false_positive" data-i18n="ann_false_positive">误报</option>
+            <option value="starred" data-i18n="ann_starred">星标</option>
+          </select>
           <select id="findings-page-size" aria-label="每页条数" data-i18n-aria-label="page_size_label">
             <option value="50" data-i18n="page_size_50">50 条/页</option>
             <option value="100" selected data-i18n="page_size_100">100 条/页</option>
