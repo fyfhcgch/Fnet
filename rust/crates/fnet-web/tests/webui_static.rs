@@ -1541,3 +1541,144 @@ fn text_tools_css_layout_focus_and_mobile_contract() {
     assert!(STYLE_CSS.contains("button:focus-visible"));
     assert!(STYLE_CSS.contains("textarea:focus-visible"));
 }
+
+#[test]
+fn drilldown_modal_copy_csv_json_and_i18n_contract() {
+    for marker in [
+        "function drilldownPackets(data)",
+        "function drilldownLines(packets)",
+        "function drilldownFileTag(value, fallback = \"capture\")",
+        "function timelineBucketBaseName(start)",
+        "function protocolDetailBaseName(protocol)",
+        "const DRILLDOWN_CSV_COLUMNS = [\"frame\", \"time\", \"protocol\", \"src\", \"dst\", \"info\"]",
+        "function buildDrilldownCsv(packets)",
+        "rows.map((row) => row.map(csvCell).join(\",\")).join(\"\\r\\n\") + \"\\r\\n\"",
+        "async function runDrilldownAction(button, action)",
+        "const restoreFocus = !!button && document.activeElement === button",
+        "button.disabled = true",
+        "button.setAttribute(\"aria-busy\", \"true\")",
+        "button.disabled = false",
+        "button.removeAttribute(\"aria-busy\")",
+        "button.focus({ preventScroll: true })",
+        "t(\"drill_export_failed\").replace(\"{error}\", () => detail)",
+        "async function copyDrilldownText(text, button)",
+        "navigator.clipboard.writeText(text)",
+        "t(\"drill_copy_failed\")",
+        "async function downloadDrilldownCsv(baseName, packets, button)",
+        "text/csv;charset=utf-8",
+        "async function downloadDrilldownJson(baseName, data, button)",
+        "JSON.stringify(data, null, 2) + \"\\n\"",
+        "application/json;charset=utf-8",
+        "async function openDrilldownModal({ idPrefix, title, text, data, packets, baseName })",
+        "extraButtons: buttons",
+        "disabled: !hasData",
+        "modal-export-btn drill-export-btn",
+        "id: `${idPrefix}-copy`",
+        "id: `${idPrefix}-csv`",
+        "id: `${idPrefix}-json`",
+        "i18n: \"drill_copy\"",
+        "i18n: \"drill_csv\"",
+        "i18n: \"drill_json\"",
+        "ariaLabelI18n: \"drill_copy_aria\"",
+        "titleI18n: \"drill_copy_aria\"",
+        "ariaLabelI18n: \"drill_csv_aria\"",
+        "titleI18n: \"drill_csv_aria\"",
+        "ariaLabelI18n: \"drill_json_aria\"",
+        "titleI18n: \"drill_json_aria\"",
+        "onClick: (button) => copyDrilldownText(hasData ? text : \"\", button)",
+        "onClick: (button) => downloadDrilldownCsv(baseName, packets, button)",
+        "onClick: (button) => downloadDrilldownJson(baseName, data, button)",
+        "hideCancel: true, okText: t(\"close\"), extraButtons: buttons",
+        "fnet-timeline-bucket-${startTag}-${exportFileTag(packetJob())}",
+        "fnet-protocol-${drilldownFileTag(protocol, \"protocol\")}-${exportFileTag(packetJob())}",
+        "idPrefix: \"timeline-bucket\"",
+        "idPrefix: \"protocol-detail\"",
+        "baseName: timelineBucketBaseName(start)",
+        "baseName: protocolDetailBaseName(protocol)",
+        "data, packets, baseName:",
+        "const packets = drilldownPackets(data);",
+        "const lines = drilldownLines(packets);",
+        "row.focus({ preventScroll: true })",
+        "modalReturnFocus",
+        "restore.id === \"viz-timeline-svg\"",
+        "restore.dataset.protocol",
+        "trapFocus(",
+        "$$(\"[data-i18n]\")",
+        "$$(\"[data-i18n-title]\")",
+        "$$(\"[data-i18n-aria-label]\")",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "app.js is missing drilldown modal export marker {marker}"
+        );
+    }
+    assert_eq!(
+        APP_JS.matches("await openDrilldownModal({").count(),
+        2,
+        "timeline bucket and protocol detail should share the enhanced drilldown modal"
+    );
+    for marker in [
+        "async function openTimelineBucket(start, end)",
+        "async function openProtocolDetail(protocol)",
+        "row.focus({ preventScroll: true });\n      openProtocolDetail(row.dataset.protocol);",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "app.js is missing drilldown entry marker {marker}"
+        );
+    }
+    for marker in [
+        ".modal-foot .compare-export-btn,\n.modal-foot .modal-export-btn,\n.modal-foot .drill-export-btn { min-width: 0; }",
+        ".modal-foot .drill-export-btn[aria-busy=\"true\"] { cursor: progress; }",
+        ".modal-foot .compare-export-btn,\n  .modal-foot .modal-export-btn,\n  .modal-foot .drill-export-btn {\n    flex: 1 1 calc(50% - 4px);\n    white-space: normal;\n    height: auto;\n    min-height: 34px;\n  }",
+        "button:focus-visible",
+    ] {
+        assert!(
+            STYLE_CSS.contains(marker),
+            "style.css is missing drilldown modal export marker {marker}"
+        );
+    }
+
+    let zh = dictionary_keys(i18n_section(APP_JS, "zh"));
+    let en = dictionary_keys(i18n_section(APP_JS, "en"));
+    for key in [
+        "drill_copy",
+        "drill_copy_aria",
+        "drill_copied",
+        "drill_copy_failed",
+        "drill_copy_empty",
+        "drill_csv",
+        "drill_csv_aria",
+        "drill_csv_downloaded",
+        "drill_json",
+        "drill_json_aria",
+        "drill_json_downloaded",
+        "drill_export_failed",
+        "drill_export_empty",
+    ] {
+        assert!(zh.contains(key), "missing zh key {key}");
+        assert!(en.contains(key), "missing en key {key}");
+    }
+    let zh_section = i18n_section(APP_JS, "zh");
+    let en_section = i18n_section(APP_JS, "en");
+    assert!(
+        zh_section.contains("drill_copy: \"复制\"")
+            && en_section.contains("drill_copy: \"Copy\""),
+        "drilldown copy button label must be translated in both languages"
+    );
+    assert!(
+        zh_section.contains("drill_csv: \"下载 CSV\"")
+            && en_section.contains("drill_csv: \"Download CSV\""),
+        "drilldown CSV button label must be translated in both languages"
+    );
+    assert!(
+        zh_section.contains("drill_json: \"下载 JSON\"")
+            && en_section.contains("drill_json: \"Download JSON\""),
+        "drilldown JSON button label must be translated in both languages"
+    );
+    assert!(
+        zh_section.contains("drill_copy_failed: \"复制失败，请手动选择文本\"")
+            && en_section.contains("drill_copy_failed: \"Copy failed; select the text manually\""),
+        "clipboard failure toast must be translated in both languages"
+    );
+}
