@@ -563,12 +563,19 @@ mod tests {
         }
     }
 
-    fn write_udp_capture(path: &std::path::Path) {
+    fn write_udp_capture(path: &std::path::Path, sport: u16, dport: u16, payload: &[u8]) {
         let mut frame = vec![0u8; 12];
         frame.extend_from_slice(&0x0800u16.to_be_bytes());
-        frame.extend_from_slice(&[0x45, 0, 0, 30, 0, 0, 0x40, 0, 64, 17, 0, 0]);
+        let ip_total = (20 + 8 + payload.len()) as u16;
+        frame.extend_from_slice(&[0x45, 0]);
+        frame.extend_from_slice(&ip_total.to_be_bytes());
+        frame.extend_from_slice(&[0, 0, 0x40, 0, 64, 17, 0, 0]);
         frame.extend_from_slice(&[10, 0, 0, 1, 10, 0, 0, 2]);
-        frame.extend_from_slice(&[0x9c, 0x40, 0x00, 0x35, 0, 10, 0, 0, b'h', b'i']);
+        frame.extend_from_slice(&sport.to_be_bytes());
+        frame.extend_from_slice(&dport.to_be_bytes());
+        frame.extend_from_slice(&((8 + payload.len()) as u16).to_be_bytes());
+        frame.extend_from_slice(&[0, 0]);
+        frame.extend_from_slice(payload);
         let mut buf: Vec<u8> = Vec::new();
         buf.extend_from_slice(&0xA1B2C3D4u32.to_le_bytes());
         buf.extend_from_slice(&2u16.to_le_bytes());
@@ -585,11 +592,13 @@ mod tests {
         std::fs::write(path, buf).unwrap();
     }
 
-    #[test]
-    fn extract_skips_tshark_when_capture_has_no_tcp() {
-        let dir = tempfile::tempdir().unwrap();
-        let capture = dir.path().join("udp.pcap");
-        write_udp_capture(&capture);
+    fn run_extract_without_tshark(
+        dir: &tempfile::TempDir,
+        capture: &std::path::Path,
+    ) -> (
+        Vec<(String, String)>,
+        Vec<fnet_core::findings::Finding>,
+    ) {
         let logs = std::sync::Arc::new(CollectLogs(std::sync::Mutex::new(Vec::new())));
         let config = std::sync::Arc::new(fnet_core::config::Config::new(Some(
             dir.path().join("config.ini"),
@@ -606,13 +615,42 @@ mod tests {
             "pcap".to_string(),
         );
         extract(&mut ctx);
-        let lines = logs.0.lock().unwrap();
+        let lines = logs.0.lock().unwrap().clone();
+        (lines, ctx.findings)
+    }
+
+    #[test]
+    fn extract_skips_tshark_when_capture_has_no_tcp() {
+        let dir = tempfile::tempdir().unwrap();
+        let capture = dir.path().join("udp.pcap");
+        write_udp_capture(&capture, 0x9c40, 0x0035, b"hi");
+        let (lines, findings) = run_extract_without_tshark(&dir, &capture);
         assert!(lines
             .iter()
             .any(|(level, text)| level == "info" && text.contains("抓包中未出现 HTTP 协议，跳过")));
         assert!(lines
             .iter()
             .any(|(level, text)| level == "warn" && text == "未发现 HTTP 流量"));
-        assert!(ctx.findings.is_empty());
+        assert!(findings.is_empty());
+    }
+
+    #[test]
+    fn extract_skips_tshark_for_unknown_udp_plaintext_payload() {
+        let dir = tempfile::tempdir().unwrap();
+        let capture = dir.path().join("unknown_udp.pcap");
+        write_udp_capture(
+            &capture,
+            40001,
+            40002,
+            b"GET / HTTP/1.1\r\nHost: bench.local\r\n\r\n",
+        );
+        let (lines, findings) = run_extract_without_tshark(&dir, &capture);
+        assert!(lines
+            .iter()
+            .any(|(level, text)| level == "info" && text.contains("抓包中未出现 HTTP 协议，跳过")));
+        assert!(lines
+            .iter()
+            .any(|(level, text)| level == "warn" && text == "未发现 HTTP 流量"));
+        assert!(findings.is_empty());
     }
 }

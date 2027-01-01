@@ -271,7 +271,7 @@
         <div class="check-row">
           <label><input type="checkbox" id="sql_char"> <span data-i18n="sql_char_label">查询值为字符</span></label>
           <label><input type="checkbox" id="sql_reverse"> <span data-i18n="sql_reverse_label">颠倒索引</span></label>
-          <label><input type="checkbox" id="sql_post_only"> <span data-i18n="sql_post_only_label">仅 POST 请求</span></label>
+          <label title="SQL 盲注/二分注入仅分析 POST 请求，跳过 GET 等其他方法" data-i18n-title="sql_post_only_title"><input type="checkbox" id="sql_post_only"> <span data-i18n="sql_post_only_label">仅 POST 请求</span></label>
         </div>
         <div class="field"><label data-i18n="sql_log_label" for="sql_log">盲注日志路径</label><input id="sql_log" placeholder="/path/to/sqllog.txt" spellcheck="false"></div>
       </details>
@@ -290,7 +290,7 @@
         <div class="field"><label data-i18n="wordlist_label" for="wordlist">字典路径</label><input id="wordlist" spellcheck="false"></div>
         <div class="check-row">
           <label><input type="checkbox" id="auto_regex" checked> <span data-i18n="auto_regex_label">自动识别正则</span></label>
-          <label><input type="checkbox" id="post_only"> <span data-i18n="post_only_label">仅 POST 请求</span></label>
+          <label title="关键字检测仅扫描 POST 请求，跳过其他方法" data-i18n-title="post_only_title"><input type="checkbox" id="post_only"> <span data-i18n="post_only_label">仅 POST 请求</span></label>
           <label><input type="checkbox" id="decode_aux" checked> <span data-i18n="decode_aux_label">编码辅助扫描</span></label>
         </div>
       </details>

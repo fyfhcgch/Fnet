@@ -572,7 +572,7 @@ enum TransportKind {
     Ambiguous,
 }
 
-fn inspect_transport(data: &[u8], linktype: u32) -> TransportKind {
+fn inspect_transport(data: &[u8], linktype: u32, truncated: bool) -> TransportKind {
     let l3_offset;
     let mut ethertype;
     match linktype {
@@ -616,8 +616,8 @@ fn inspect_transport(data: &[u8], linktype: u32) -> TransportKind {
     }
     match ethertype {
         0x0806 => TransportKind::Other,
-        0x0800 => inspect_ipv4_transport(&data[l3_offset..]),
-        0x86dd => inspect_ipv6_transport(&data[l3_offset..]),
+        0x0800 => inspect_ipv4_transport(&data[l3_offset..], truncated),
+        0x86dd => inspect_ipv6_transport(&data[l3_offset..], truncated),
         _ => TransportKind::Ambiguous,
     }
 }
@@ -629,7 +629,129 @@ fn udp_cannot_carry_http(port: u16) -> bool {
     )
 }
 
-fn inspect_ipv4_transport(data: &[u8]) -> TransportKind {
+/// Well-known UDP encapsulation / tunnel ports whose payload tshark can
+/// dissect as inner HTTP (VXLAN, Geneve, GTP-U, Teredo, L2TP, IPsec NAT-T,
+/// WireGuard, OpenVPN, ...).  Always keep them on the conservative fallback.
+fn udp_tunnel_port(port: u16) -> bool {
+    matches!(
+        port,
+        500 | 1194 | 1701 | 2152 | 3544 | 4500 | 4789 | 4790 | 51820 | 6081 | 6635 | 8472
+    )
+}
+
+fn ipv4_header_checksum_valid(header: &[u8]) -> bool {
+    if header.len() < 20 || header.len() % 2 != 0 {
+        return false;
+    }
+    let mut sum: u32 = 0;
+    for chunk in header.chunks(2) {
+        sum += u16::from_be_bytes([chunk[0], chunk[1]]) as u32;
+    }
+    while sum >> 16 != 0 {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    sum == 0xffff
+}
+
+fn inner_ipv4_candidate(payload: &[u8], truncated: bool) -> bool {
+    if payload.len() < 20 || payload[0] >> 4 != 4 {
+        return false;
+    }
+    let ihl = ((payload[0] & 0x0f) as usize) * 4;
+    if !(20..=60).contains(&ihl) {
+        return false;
+    }
+    let total_len = u16::from_be_bytes([payload[2], payload[3]]) as usize;
+    if total_len < ihl {
+        return false;
+    }
+    if !truncated && total_len > payload.len() {
+        return false;
+    }
+    if payload.len() >= ihl && ipv4_header_checksum_valid(&payload[..ihl]) {
+        return true;
+    }
+    let frag = u16::from_be_bytes([payload[6], payload[7]]);
+    let protocol = payload[9];
+    if frag & 0x3fff != 0 {
+        // Fragmented inner packets are ambiguous, but without a valid header
+        // checksum only trust TCP/UDP protocol numbers (rejects text payloads).
+        return matches!(protocol, 6 | 17);
+    }
+    matches!(
+        protocol,
+        1 | 2 | 4 | 6 | 17 | 41 | 47 | 50 | 51 | 58 | 89 | 103 | 112 | 115 | 132 | 136 | 137
+    )
+}
+
+fn inner_ipv6_candidate(payload: &[u8], truncated: bool) -> bool {
+    if payload.len() < 40 || payload[0] >> 4 != 6 {
+        return false;
+    }
+    let payload_len = u16::from_be_bytes([payload[4], payload[5]]) as usize;
+    let total_len = 40 + payload_len;
+    if !truncated && total_len > payload.len() {
+        return false;
+    }
+    if payload[7] == 0 {
+        return false;
+    }
+    matches!(
+        payload[6],
+        0 | 1 | 2 | 6 | 17 | 41 | 43 | 44 | 47 | 50 | 51 | 58 | 59 | 60 | 89 | 103 | 112 | 115
+            | 132 | 135 | 136 | 137 | 139 | 140
+    )
+}
+
+fn inner_ethernet_candidate(payload: &[u8], truncated: bool) -> bool {
+    if payload.len() < 14 {
+        return false;
+    }
+    let mut offset = 14usize;
+    let mut ethertype = u16::from_be_bytes([payload[12], payload[13]]);
+    let mut vlan_depth = 0usize;
+    while matches!(ethertype, 0x8100 | 0x88a8 | 0x9100) {
+        vlan_depth += 1;
+        if vlan_depth > 3 || offset + 4 > payload.len() {
+            return false;
+        }
+        ethertype = u16::from_be_bytes([payload[offset + 2], payload[offset + 3]]);
+        offset += 4;
+    }
+    if offset >= payload.len() {
+        return false;
+    }
+    match ethertype {
+        0x0800 => inner_ipv4_candidate(&payload[offset..], truncated),
+        0x86dd => inner_ipv6_candidate(&payload[offset..], truncated),
+        _ => false,
+    }
+}
+
+fn udp_payload_looks_like_tunnel(payload: &[u8], truncated: bool) -> bool {
+    if payload.len() < 14 {
+        return false;
+    }
+    inner_ipv4_candidate(payload, truncated)
+        || inner_ipv6_candidate(payload, truncated)
+        || inner_ethernet_candidate(payload, truncated)
+}
+
+fn classify_udp(sport: u16, dport: u16, payload: &[u8], truncated: bool) -> TransportKind {
+    if udp_tunnel_port(sport) || udp_tunnel_port(dport) {
+        return TransportKind::Ambiguous;
+    }
+    if udp_cannot_carry_http(sport) || udp_cannot_carry_http(dport) {
+        return TransportKind::Other;
+    }
+    if udp_payload_looks_like_tunnel(payload, truncated) {
+        TransportKind::Ambiguous
+    } else {
+        TransportKind::Other
+    }
+}
+
+fn inspect_ipv4_transport(data: &[u8], truncated: bool) -> TransportKind {
     if data.len() < 20 {
         return TransportKind::Ambiguous;
     }
@@ -647,6 +769,7 @@ fn inspect_ipv4_transport(data: &[u8]) -> TransportKind {
     } else {
         data.len()
     };
+    let payload_truncated = truncated || total_len > data.len();
     let protocol = data[9];
     match protocol {
         6 => TransportKind::Tcp,
@@ -656,26 +779,28 @@ fn inspect_ipv4_transport(data: &[u8]) -> TransportKind {
             }
             let sport = u16::from_be_bytes([data[ihl], data[ihl + 1]]);
             let dport = u16::from_be_bytes([data[ihl + 2], data[ihl + 3]]);
-            if udp_cannot_carry_http(sport) || udp_cannot_carry_http(dport) {
-                TransportKind::Other
+            let payload_start = ihl + 8;
+            let payload = if payload_start <= end {
+                &data[payload_start..end]
             } else {
-                // Unknown UDP may be a tunnel (VXLAN, Geneve, GTP-U, ...)
-                // whose payload tshark can dissect as inner HTTP.
-                TransportKind::Ambiguous
-            }
+                &[]
+            };
+            classify_udp(sport, dport, payload, payload_truncated)
         }
         1 => TransportKind::Other,
         _ => TransportKind::Ambiguous,
     }
 }
 
-fn inspect_ipv6_transport(data: &[u8]) -> TransportKind {
+fn inspect_ipv6_transport(data: &[u8], truncated: bool) -> TransportKind {
     if data.len() < 40 {
         return TransportKind::Ambiguous;
     }
     let payload_len = u16::from_be_bytes([data[4], data[5]]) as usize;
     let mut next_header = data[6];
-    let end = (40 + payload_len).min(data.len());
+    let declared_end = 40 + payload_len;
+    let end = declared_end.min(data.len());
+    let payload_truncated = truncated || declared_end > data.len();
     let mut offset = 40usize;
     let mut hops = 0usize;
     loop {
@@ -715,11 +840,13 @@ fn inspect_ipv6_transport(data: &[u8]) -> TransportKind {
             }
             let sport = u16::from_be_bytes([data[offset], data[offset + 1]]);
             let dport = u16::from_be_bytes([data[offset + 2], data[offset + 3]]);
-            if udp_cannot_carry_http(sport) || udp_cannot_carry_http(dport) {
-                TransportKind::Other
+            let payload_start = offset + 8;
+            let payload = if payload_start <= end {
+                &data[payload_start..end]
             } else {
-                TransportKind::Ambiguous
-            }
+                &[]
+            };
+            classify_udp(sport, dport, payload, payload_truncated)
         }
         58 => TransportKind::Other,
         _ => TransportKind::Ambiguous,
@@ -743,7 +870,8 @@ pub fn scan_transport<P: AsRef<Path>>(path: P) -> Option<TransportScan> {
         let mut ambiguous = false;
         while let Some(item) = reader.next_packet() {
             let packet = item.ok()?;
-            match inspect_transport(&packet.data, packet.linktype) {
+            let truncated = packet.orig_len as usize > packet.data.len();
+            match inspect_transport(&packet.data, packet.linktype, truncated) {
                 TransportKind::Tcp => any_tcp = true,
                 TransportKind::Ambiguous => ambiguous = true,
                 TransportKind::Other => {}
@@ -784,6 +912,7 @@ pub fn scan_transport<P: AsRef<Path>>(path: P) -> Option<TransportScan> {
             }
         }
         let incl_len = endian.u32(&header[8..12]) as u64;
+        let orig_len = endian.u32(&header[12..16]) as u64;
         if incl_len > 256 * 1024 * 1024 {
             return None;
         }
@@ -800,7 +929,8 @@ pub fn scan_transport<P: AsRef<Path>>(path: P) -> Option<TransportScan> {
                 .ok()?;
         }
         offset += 16 + incl_len;
-        match inspect_transport(&packet_head[..head_len], linktype) {
+        let truncated = orig_len > incl_len || incl_len > head_len as u64;
+        match inspect_transport(&packet_head[..head_len], linktype, truncated) {
             TransportKind::Tcp => any_tcp = true,
             TransportKind::Ambiguous => ambiguous = true,
             TransportKind::Other => {}
@@ -2068,5 +2198,129 @@ mod tests {
         std::fs::write(&path, &raw[..raw.len() - 1]).unwrap();
         assert_eq!(count_frames_fast(&path), None);
         assert_eq!(scan_transport(&path), None);
+    }
+
+    fn udp_frame(sport: u16, dport: u16, payload: &[u8]) -> Vec<u8> {
+        let mut udp = Vec::with_capacity(8 + payload.len());
+        udp.extend_from_slice(&sport.to_be_bytes());
+        udp.extend_from_slice(&dport.to_be_bytes());
+        udp.extend_from_slice(&((8 + payload.len()) as u16).to_be_bytes());
+        udp.extend_from_slice(&[0, 0]);
+        udp.extend_from_slice(payload);
+        ethernet_ipv4(17, &udp)
+    }
+
+    fn ipv4_header_with_checksum(protocol: u8, total_len: u16, frag: u16) -> Vec<u8> {
+        let mut header = vec![
+            0x45, 0x00, 0, 0, 0, 0, 0, 0, 64, protocol, 0, 0, 10, 0, 0, 1, 10, 0, 0, 2,
+        ];
+        header[2..4].copy_from_slice(&total_len.to_be_bytes());
+        header[6..8].copy_from_slice(&frag.to_be_bytes());
+        let mut sum: u32 = 0;
+        for chunk in header.chunks(2) {
+            sum += u16::from_be_bytes([chunk[0], chunk[1]]) as u32;
+        }
+        while sum >> 16 != 0 {
+            sum = (sum & 0xffff) + (sum >> 16);
+        }
+        let checksum = !(sum as u16);
+        header[10..12].copy_from_slice(&checksum.to_be_bytes());
+        header
+    }
+
+    fn inner_ipv4_tcp(frag: u16) -> Vec<u8> {
+        let mut packet = ipv4_header_with_checksum(6, 40, frag);
+        packet.extend_from_slice(&[
+            0x00, 0x50, 0x00, 0x50, 0, 0, 0, 0, 0, 0, 0, 0, 0x50, 0x02, 0, 0, 0, 0, 0, 0,
+        ]);
+        packet
+    }
+
+    fn inner_ipv6_tcp() -> Vec<u8> {
+        let mut packet = vec![0x60, 0, 0, 0, 0, 20, 6, 64];
+        packet.extend_from_slice(&[
+            0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+        ]);
+        packet.extend_from_slice(&[
+            0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
+        ]);
+        packet.extend_from_slice(&[
+            0x00, 0x50, 0x00, 0x50, 0, 0, 0, 0, 0, 0, 0, 0, 0x50, 0x02, 0, 0, 0, 0, 0, 0,
+        ]);
+        packet
+    }
+
+    fn inner_ethernet_ipv4_tcp() -> Vec<u8> {
+        let mut frame = vec![0u8; 12];
+        frame.extend_from_slice(&0x0800u16.to_be_bytes());
+        frame.extend_from_slice(&inner_ipv4_tcp(0));
+        frame
+    }
+
+    fn scan_single(frame: &[u8]) -> TransportScan {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("single.pcap");
+        write_pcap_frames(&path, &[frame.to_vec()]);
+        scan_transport(&path).unwrap()
+    }
+
+    #[test]
+    fn transport_scan_refines_unknown_udp_payloads() {
+        let plaintext = b"GET / HTTP/1.1\r\nHost: bench.local\r\n\r\n";
+        let lowercase_http = b"http/1.1 200 OK\r\nContent-Length: 0\r\nHost: bench.local\r\n\r\n";
+        assert!(lowercase_http.len() >= 40);
+        for frame in [
+            udp_frame(40001, 40002, plaintext),
+            udp_frame(40001, 80, plaintext),
+            udp_frame(40001, 40002, lowercase_http),
+            udp_frame(40001, 40002, b""),
+            udp_frame(40001, 40002, b"hi"),
+        ] {
+            let scan = scan_single(&frame);
+            assert!(!scan.any_tcp);
+            assert!(
+                !scan.ambiguous,
+                "plaintext/short UDP payload must not be treated as a tunnel"
+            );
+        }
+        for frame in [
+            udp_frame(40001, 40002, &inner_ipv4_tcp(0)),
+            udp_frame(40001, 40002, &inner_ipv6_tcp()),
+            udp_frame(40001, 40002, &inner_ipv4_tcp(0x2000)),
+            udp_frame(40001, 40002, &inner_ethernet_ipv4_tcp()),
+        ] {
+            let scan = scan_single(&frame);
+            assert!(!scan.any_tcp);
+            assert!(
+                scan.ambiguous,
+                "inner IP/TCP UDP payload must stay on the conservative fallback"
+            );
+        }
+        let mut offloaded = inner_ipv4_tcp(0);
+        offloaded[10..12].copy_from_slice(&[0, 0]);
+        assert!(scan_single(&udp_frame(40001, 40002, &offloaded)).ambiguous);
+        let mut bad_frag = inner_ipv4_tcp(0x2000);
+        bad_frag[10..12].copy_from_slice(&[0, 0]);
+        assert!(scan_single(&udp_frame(40001, 40002, &bad_frag)).ambiguous);
+        let mut truncated_inner = ipv4_header_with_checksum(6, 1500, 0);
+        truncated_inner.extend_from_slice(&[0u8; 200]);
+        let frame = udp_frame(40001, 40002, &truncated_inner);
+        assert!(frame.len() > 256);
+        assert!(scan_single(&frame).ambiguous);
+        for port in [4789u16, 8472, 6081, 2152, 3544, 1701, 4500, 51820] {
+            for payload in [&b""[..], &b"GET / HTTP/1.1\r\n\r\n"[..], &b"xx"[..]] {
+                assert!(
+                    scan_single(&udp_frame(40001, port, payload)).ambiguous,
+                    "tunnel port {port} must stay ambiguous"
+                );
+                assert!(
+                    scan_single(&udp_frame(port, 40001, payload)).ambiguous,
+                    "tunnel port {port} must stay ambiguous"
+                );
+            }
+        }
+        let scan = scan_single(&udp_frame(40001, 53, &inner_ipv4_tcp(0)));
+        assert!(!scan.any_tcp);
+        assert!(!scan.ambiguous);
     }
 }
