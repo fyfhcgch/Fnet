@@ -1282,6 +1282,143 @@ select:focus-visible, textarea:focus-visible { outline: none; }
 }
 .log-toolbar select { max-width: 130px; height: 32px; font-size: 11.5px; }
 .log-toolbar button.small { height: 30px; }
+/* ---------------------------------------------------------- diagnostics */
+.run-diagnostics {
+  flex: 0 0 auto;
+  margin-bottom: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow-xs);
+  overflow: hidden;
+}
+.run-diagnostics > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  transition: background var(--dur) var(--ease);
+}
+.run-diagnostics > summary::-webkit-details-marker { display: none; }
+.run-diagnostics > summary::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  margin-left: 8px;
+  border-right: 1.5px solid var(--muted);
+  border-bottom: 1.5px solid var(--muted);
+  transform: rotate(45deg);
+  transition: transform var(--dur) var(--ease);
+  flex: 0 0 auto;
+}
+.run-diagnostics[open] > summary::after { transform: rotate(225deg); }
+.run-diagnostics > summary:hover {
+  background: color-mix(in srgb, var(--surface-2) 78%, transparent);
+}
+.run-diagnostics > summary:focus-visible { outline-offset: -2px; }
+.diagnostics-title {
+  font-size: 12.5px;
+  font-weight: 650;
+  letter-spacing: -.01em;
+  white-space: nowrap;
+}
+.diagnostics-summary {
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.diagnostics-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--line-soft);
+}
+.diagnostics-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+}
+.diagnostics-total {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  white-space: nowrap;
+}
+.diagnostics-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 210px;
+  overflow: auto;
+  padding-right: 2px;
+}
+.diagnostics-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.diagnostics-row-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+.diagnostics-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text);
+}
+.diagnostics-meta {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+.diagnostics-status {
+  font-size: 10.5px;
+  font-weight: 560;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.diagnostics-status.done { color: var(--accent2); }
+.diagnostics-status.error { color: var(--danger); }
+.diagnostics-status.cancelled { color: var(--warn); }
+.diagnostics-ms {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  white-space: nowrap;
+}
+.diagnostics-bar-track {
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--surface-3) 86%, var(--line));
+  box-shadow: inset 0 1px 2px color-mix(in srgb, var(--bg) 55%, transparent);
+  overflow: hidden;
+}
+.diagnostics-bar-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--accent),
+    color-mix(in srgb, var(--accent) 55%, var(--accent2)));
+  transition: width var(--dur) var(--ease-out);
+}
 .log-console {
   flex: 1;
   min-height: 0;
@@ -3215,6 +3352,11 @@ button.ghost.stream-format-btn[aria-pressed="true"] {
   .tab-icon { width: 14px; height: 14px; }
   .log { padding: 12px; font-size: 12px; }
   .log-toolbar, .history-toolbar { padding: 8px; }
+  .run-diagnostics > summary { padding: 8px; flex-wrap: wrap; }
+  .diagnostics-summary { white-space: normal; overflow-wrap: anywhere; }
+  .diagnostics-body { padding: 8px; }
+  .diagnostics-row-head { flex-wrap: wrap; gap: 2px 8px; }
+  .diagnostics-list { max-height: 180px; }
   .findings-actions button.small, .findings-actions a.small { flex: 1 1 auto; }
   .findings-actions select { flex: 1 1 40%; max-width: none; }
   .history-toolbar .search-field { flex-basis: 100%; }

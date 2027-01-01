@@ -5441,3 +5441,141 @@ fn modern_redesign_responsive_motion_and_focus_contract() {
     assert!(STYLE_CSS.contains("min-width: 0;"));
     assert!(STYLE_CSS.contains(".findings-pager:empty { display: none; }"));
 }
+
+#[test]
+fn run_diagnostics_panel_dom_render_i18n_and_responsive_contract() {
+    let log_panel = slice_between(INDEX_HTML, "id=\"tab-log\"", "id=\"tab-findings\"");
+    assert!(log_panel.contains("id=\"run-diagnostics\""), "diagnostics panel should live in the log tab");
+    let panel = tag_with_id(INDEX_HTML, "run-diagnostics");
+    assert!(panel.starts_with("<details"), "diagnostics panel should be collapsible: {panel}");
+    assert_eq!(attr_value(panel, "class"), Some("run-diagnostics hidden"));
+    assert_eq!(attr_value(panel, "data-i18n-aria-label"), Some("diagnostics_title"));
+    assert!(panel.contains(" open"), "diagnostics panel starts expanded: {panel}");
+    for id in ["diagnostics-summary", "diagnostics-total", "diagnostics-list"] {
+        assert!(
+            INDEX_HTML.contains(&format!("id=\"{id}\"")),
+            "index.html is missing #{id}"
+        );
+    }
+    assert!(INDEX_HTML.contains("data-i18n=\"diagnostics_title\">运行诊断</span>"));
+    assert!(INDEX_HTML.contains("data-i18n=\"diagnostics_hint\">按耗时降序排列</span>"));
+
+    let render = slice_between(
+        APP_JS,
+        "function diagnosticsDuration(value) {",
+        "function updateJob(job, artifacts) {",
+    );
+    for marker in [
+        "function updateDiagnostics(job) {",
+        "job.feature_timings",
+        "featureTitle({ checkbox: key, feature: fallback })",
+        "diagnostics-summary",
+        "diagnostics-total",
+        "diagnostics-list",
+        "panel.classList.add(\"hidden\")",
+        "panel.classList.remove(\"hidden\")",
+        "right.ms - left.ms",
+        "diagnostics-bar-fill",
+        "diagnostics-ms",
+        "t(\"diagnostics_ms_unit\")",
+        "t(\"diagnostics_summary\")",
+        "t(\"diagnostics_total\")",
+        "statusLabel(status)",
+    ] {
+        assert!(
+            render.contains(marker),
+            "diagnostics renderer is missing marker {marker}"
+        );
+    }
+    let update = slice_between(
+        APP_JS,
+        "function updateJob(job, artifacts) {",
+        "async function cancelJob() {",
+    );
+    assert!(
+        update.contains("updateDiagnostics(job);"),
+        "job polling updates must refresh the diagnostics panel"
+    );
+    let refresh = slice_between(
+        APP_JS,
+        "function refreshLanguageDependentUI() {",
+        "function refreshJobStateBadge() {",
+    );
+    assert!(
+        refresh.contains("renderDiagnostics();"),
+        "language switching must re-render diagnostics titles and units"
+    );
+    assert!(
+        APP_JS.contains("state.diagnostics = { timings: {}, statuses: {}, features: [], titles: [] };"),
+        "attaching a new job must reset diagnostics state"
+    );
+
+    let diagnostics_css = slice_between(
+        STYLE_CSS,
+        "/* ---------------------------------------------------------- diagnostics */",
+        ".log-console {",
+    );
+    for marker in [
+        ".run-diagnostics {",
+        ".run-diagnostics > summary {",
+        ".run-diagnostics > summary:focus-visible",
+        ".run-diagnostics[open] > summary::after",
+        ".diagnostics-title",
+        ".diagnostics-summary",
+        ".diagnostics-body",
+        ".diagnostics-row {",
+        ".diagnostics-row-head {",
+        ".diagnostics-name {",
+        ".diagnostics-meta {",
+        ".diagnostics-status.done",
+        ".diagnostics-status.error",
+        ".diagnostics-status.cancelled",
+        ".diagnostics-ms {",
+        "font-family: var(--mono);",
+        "font-variant-numeric: tabular-nums;",
+        ".diagnostics-bar-track {",
+        ".diagnostics-bar-fill {",
+        "var(--accent)",
+        "var(--accent2)",
+        "var(--surface)",
+        "var(--line)",
+    ] {
+        assert!(
+            diagnostics_css.contains(marker),
+            "diagnostics CSS is missing marker {marker}"
+        );
+    }
+    assert!(
+        !diagnostics_css.contains('#'),
+        "diagnostics CSS should use theme tokens instead of hard-coded hex colours"
+    );
+    let mobile = slice_between(
+        STYLE_CSS,
+        "@media (max-width: 560px)",
+        "@media (prefers-reduced-motion: reduce)",
+    );
+    for marker in [
+        ".run-diagnostics > summary { padding: 8px; flex-wrap: wrap; }",
+        ".diagnostics-summary { white-space: normal; overflow-wrap: anywhere; }",
+        ".diagnostics-row-head { flex-wrap: wrap; gap: 2px 8px; }",
+    ] {
+        assert!(
+            mobile.contains(marker),
+            "390px diagnostics rule is missing {marker}"
+        );
+    }
+
+    let zh = dictionary_keys(i18n_section(APP_JS, "zh"));
+    let en = dictionary_keys(i18n_section(APP_JS, "en"));
+    for key in [
+        "diagnostics_title",
+        "diagnostics_hint",
+        "diagnostics_list_label",
+        "diagnostics_summary",
+        "diagnostics_total",
+        "diagnostics_ms_unit",
+    ] {
+        assert!(zh.contains(key), "missing zh diagnostics key {key}");
+        assert!(en.contains(key), "missing en diagnostics key {key}");
+    }
+}
