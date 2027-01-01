@@ -201,6 +201,7 @@
       recent_label: "最近使用", select_none: "全不选",
       feature_empty: "没有匹配的功能",
       path_placeholder: "服务器本地路径，例如 /tmp/capture.pcapng 或 /var/log/auth.log",
+      path_label: "服务器本地路径",
       drop_aria: "拖拽或选择流量包/日志文件",
       file_name_empty: "未选择输入文件",
       file_meta_empty: "选择或上传一个抓包或日志文件开始",
@@ -212,6 +213,7 @@
       sort_hint: "点击排序",
       pager_first: "首页", pager_prev: "上一页", pager_next: "下一页", pager_last: "末页",
       pager_info: "第 {page} / {pages} 页 · 本页 {count} 条",
+      pager_label: "分页",
       findings_empty_title: "暂无分析结果",
       findings_empty_hint: "任务结束后，凭据、哈希、flag、导出文件等会汇总在这里。",
       findings_empty_job_title: "当前任务没有结构化结果",
@@ -226,11 +228,14 @@
       refresh: "刷新", copy_page: "复制本页", copy_selected: "复制选中",
       columns: "列显示", export_csv: "导出 CSV",
       findings_search_ph: "搜索摘要 / 详情 / 帧 / 功能",
+      findings_search_label: "搜索分析结果",
       all_kinds: "全部类别", all_levels: "全部级别",
+      findings_kind_label: "结果类别", findings_level_label: "结果级别",
       page_size_label: "每页条数", page_size_50: "50 条/页", page_size_100: "100 条/页",
       page_size_200: "200 条/页", page_size_500: "500 条/页",
-      frame_placeholder: "帧号", jump_frame: "跳转帧",
-      log_search_ph: "搜索日志（支持正则）", log_only_match: "仅显示匹配",
+      frame_placeholder: "帧号", frame_jump_label: "跳转帧号", jump_frame: "跳转帧",
+      log_search_ph: "搜索日志（支持正则）", log_search_label: "搜索日志",
+      log_only_match: "仅显示匹配",
       log_level_label: "日志级别", log_level_all: "全部级别", log_level_good: "成功",
       log_level_info: "信息", log_level_warn: "警告", log_level_error: "错误",
       log_level_debug: "调试", log_auto_scroll: "自动滚动",
@@ -283,6 +288,7 @@
       viz_entity_refresh: "刷新", viz_entity_empty: "没有实体统计数据",
       text_title: "文本 / 编码工具",
       decode_input_ph: "粘贴 Base64 / Hex / URL 编码 / 密文…",
+      decode_input_label: "待解码文本",
       decode_output_empty: "解码结果会显示在这里",
       about_tagline: "面向 CTF 与流量取证的开源工具箱",
       about_p1: "Fnet 是一个面向 CTF 与流量取证的开源工具箱，把协议解析、凭据提取、文件还原、隐写/隐蔽信道检测与解密流程集中到一个本地 WebUI 和对应的命令行里。输入既可以是 pcap / pcapng 抓包，也可以是 <code>.log</code> / <code>.txt</code> / <code>.jsonl</code> / <code>.csv</code> 文本日志；抓包解析交给 tshark，日志由内置解析器处理。Fnet 使用 Rust 实现，运行时不需要任何第三方依赖。",
@@ -321,23 +327,27 @@
       packet_stream_downloaded: "流内容已下载",
       packet_stream_content_label: "流内容",
       live_title: "实时抓包", live_interface: "网卡",
-      live_filter: "抓包过滤器（BPF，可留空）", live_name: "文件名标签（可选）",
+      live_filter: "抓包过滤器（BPF，可留空）", live_filter_ph: "例如 tcp port 80",
+      live_name: "文件名标签（可选）",
       live_analyze: "停止后立即分析", live_start: "开始", live_stop: "停止",
       live_not_started: "尚未开始",
-      modal_cancel: "取消", modal_ok: "确定", close: "关闭",
+      modal_title: "设置", modal_cancel: "取消", modal_ok: "确定", close: "关闭",
       shortcuts_title: "键盘快捷键",
       shortcuts_body: "Ctrl / Cmd + K\t聚焦功能搜索\n/\t聚焦功能搜索\nCtrl / Cmd + Enter\t开始分析\n?\t显示快捷键\nEsc\t关闭弹窗 / 菜单 / 侧栏\n时间线：滚轮缩放，拖拽框选，双击重置",
       ws_type: "解密类型", ws_off: "关闭 Webshell 解密", ws_auto: "自动识别类型及密钥",
       ws_godzilla: "哥斯拉 Godzilla", ws_behinder: "冰蝎 Behinder",
       ws_antsword: "蚁剑 AntSword", ws_caidao: "菜刀 Caidao", ws_tianxie: "天蝎 Tianxie",
-      ws_password: "连接密码 / 密钥", ws_filter: "显示过滤器",
+      ws_password: "连接密码 / 密钥", ws_password_ph: "例如 pass / e45e329feb5d925b",
+      ws_filter: "显示过滤器", ws_filter_ph: "例如 http，留空扫描全部 HTTP",
       ws_run: "立即运行 Webshell 解密",
       shiro_mode_label: "识别方式", shiro_auto: "自动识别类型及密钥",
       shiro_diy: "手动设置类型及密钥", shiro_cookie: "Cookie 关键字",
       shiro_key_label: "密钥（Base64）", shiro_enctype_label: "加密方式",
       winrm_auth_label: "认证方式", winrm_hash: "使用 NTLM HASH 解密",
       winrm_password_opt: "使用 password 解密", winrm_ntlm_label: "NTLM HASH",
+      winrm_ntlm_ph: "32 位十六进制 NT hash",
       sql_regex_label: "SQL 正则", sql_success_label: "响应数据中",
+      sql_success_ph: "例如 success / 欢迎",
       sql_compare_label: "成功条件", sql_contains: "包含", sql_not_contains: "不包含",
       sql_time_label: "时间盲注阈值（秒）", sql_char_label: "查询值为字符",
       sql_reverse_label: "颠倒索引", sql_post_only_label: "仅 POST 请求",
@@ -556,6 +566,7 @@
       recent_label: "Recent", select_none: "Clear all",
       feature_empty: "No matching features",
       path_placeholder: "Server-local path, e.g. /tmp/capture.pcapng or /var/log/auth.log",
+      path_label: "Server-local path",
       drop_aria: "Drop or choose a capture or log file",
       file_name_empty: "No input file selected",
       file_meta_empty: "Choose or upload a capture or log to begin",
@@ -567,6 +578,7 @@
       sort_hint: "Click to sort",
       pager_first: "First", pager_prev: "Prev", pager_next: "Next", pager_last: "Last",
       pager_info: "Page {page} / {pages} · {count} rows",
+      pager_label: "Pagination",
       findings_empty_title: "No findings yet",
       findings_empty_hint: "Credentials, hashes, flags and exported files will be collected here after a run.",
       findings_empty_job_title: "No structured findings for this job",
@@ -581,11 +593,14 @@
       refresh: "Refresh", copy_page: "Copy page", copy_selected: "Copy selected",
       columns: "Columns", export_csv: "Export CSV",
       findings_search_ph: "Search summary / detail / frame / feature",
+      findings_search_label: "Search findings",
       all_kinds: "All kinds", all_levels: "All levels",
+      findings_kind_label: "Finding kind", findings_level_label: "Finding level",
       page_size_label: "Rows per page", page_size_50: "50 / page", page_size_100: "100 / page",
       page_size_200: "200 / page", page_size_500: "500 / page",
-      frame_placeholder: "Frame", jump_frame: "Jump",
-      log_search_ph: "Search logs (regex supported)", log_only_match: "Matches only",
+      frame_placeholder: "Frame", frame_jump_label: "Jump to frame", jump_frame: "Jump",
+      log_search_ph: "Search logs (regex supported)", log_search_label: "Search logs",
+      log_only_match: "Matches only",
       log_level_label: "Log level", log_level_all: "All levels", log_level_good: "Success",
       log_level_info: "Info", log_level_warn: "Warning", log_level_error: "Error",
       log_level_debug: "Debug", log_auto_scroll: "Auto-scroll",
@@ -641,6 +656,7 @@
       viz_entity_refresh: "Refresh", viz_entity_empty: "No entity statistics",
       text_title: "Text / encoding tools",
       decode_input_ph: "Paste Base64 / Hex / URL-encoded text / ciphertext…",
+      decode_input_label: "Text to decode",
       decode_output_empty: "Decoded output appears here",
       about_tagline: "Open-source toolkit for CTF and traffic forensics",
       about_p1: "Fnet is an open-source toolkit for CTF and traffic forensics. It brings protocol parsing, credential extraction, file recovery, steganography/covert-channel detection and decryption into one local WebUI and matching CLI. Inputs can be pcap / pcapng captures or <code>.log</code> / <code>.txt</code> / <code>.jsonl</code> / <code>.csv</code> text logs; captures are parsed with tshark and logs by the built-in parser. Fnet is written in Rust and needs no third-party runtime dependencies.",
@@ -679,23 +695,27 @@
       packet_stream_downloaded: "Stream content downloaded",
       packet_stream_content_label: "Stream content",
       live_title: "Live capture", live_interface: "Interface",
-      live_filter: "Capture filter (BPF, optional)", live_name: "File name tag (optional)",
+      live_filter: "Capture filter (BPF, optional)", live_filter_ph: "e.g. tcp port 80",
+      live_name: "File name tag (optional)",
       live_analyze: "Analyze after stopping", live_start: "Start", live_stop: "Stop",
       live_not_started: "Not started",
-      modal_cancel: "Cancel", modal_ok: "OK", close: "Close",
+      modal_title: "Settings", modal_cancel: "Cancel", modal_ok: "OK", close: "Close",
       shortcuts_title: "Keyboard shortcuts",
       shortcuts_body: "Ctrl / Cmd + K\tFocus feature search\n/\tFocus feature search\nCtrl / Cmd + Enter\tStart analysis\n?\tShow shortcuts\nEsc\tClose dialogs / menus / sidebar\nTimeline: scroll to zoom, drag to select, double-click to reset",
       ws_type: "Decryption type", ws_off: "Disable Webshell decryption", ws_auto: "Auto-detect type and key",
       ws_godzilla: "Godzilla", ws_behinder: "Behinder",
       ws_antsword: "AntSword", ws_caidao: "Caidao", ws_tianxie: "Tianxie",
-      ws_password: "Connection password / key", ws_filter: "Display filter",
+      ws_password: "Connection password / key", ws_password_ph: "e.g. pass / e45e329feb5d925b",
+      ws_filter: "Display filter", ws_filter_ph: "e.g. http; leave empty to scan all HTTP",
       ws_run: "Run Webshell decryption",
       shiro_mode_label: "Detection mode", shiro_auto: "Auto-detect type and key",
       shiro_diy: "Manual type and key", shiro_cookie: "Cookie keyword",
       shiro_key_label: "Key (Base64)", shiro_enctype_label: "Encryption",
       winrm_auth_label: "Authentication", winrm_hash: "Use NTLM HASH",
       winrm_password_opt: "Use password", winrm_ntlm_label: "NTLM HASH",
+      winrm_ntlm_ph: "32-hex-digit NT hash",
       sql_regex_label: "SQL regex", sql_success_label: "Response contains",
+      sql_success_ph: "e.g. success / welcome",
       sql_compare_label: "Success condition", sql_contains: "Contains",
       sql_not_contains: "Does not contain",
       sql_time_label: "Time-based threshold (s)", sql_char_label: "Query value is a character",
@@ -844,20 +864,22 @@
       setText("#file-name", t("file_name_empty"));
       setText("#file-meta", t("file_meta_empty"));
     }
+    const modal = $("#modal");
+    if (modal && modal.classList.contains("hidden")) {
+      setText("#modal-title", t("modal_title"));
+    }
     const cancel = $("#modal-cancel");
     if (cancel) cancel.textContent = t("modal_cancel");
     const ok = $("#modal-ok");
     if (ok && !ok.dataset.customLabel) ok.textContent = t("modal_ok");
-    const log = $("#log");
-    if (log && !log.querySelector(".log-line")) {
-      showLogEmpty(state.logEmptyKey || "log_empty");
-    }
+    refreshLogLanguage();
     updateLogMeta();
     const decodeOut = $("#decode-output");
     if (decodeOut && decodeOut.classList.contains("muted")) {
-      decodeOut.textContent = t("decode_output_empty");
+      decodeOut.innerHTML = decodeOut.querySelector(".empty-state")
+        ? emptyState(t("decode_no_result"), "", "search")
+        : `<span data-i18n="decode_output_empty">${esc(t("decode_output_empty"))}</span>`;
     }
-    refreshJobStateBadge();
     if (state.viz.timeline || state.viz.topology) {
       renderViz();
       const talkersTitle = document.querySelector("#viz-talkers")
@@ -921,6 +943,7 @@
     $(".toast-msg", node).textContent = message;
     node.className = `toast ${kind}`;
     node.setAttribute("role", kind === "error" ? "alert" : "status");
+    node.setAttribute("aria-live", kind === "error" ? "assertive" : "polite");
     clearTimeout(node._timer);
     node._timer = setTimeout(() => node.classList.add("hidden"), timeout);
   }
@@ -930,6 +953,16 @@
   function setVal(id, value) { const el = $("#" + id); if (el) el.value = value ?? ""; }
   function setChecked(id, value) { const el = $("#" + id); if (el) el.checked = !!value; }
   function setText(sel, value) { const el = $(sel); if (el) el.textContent = value ?? ""; }
+  function setLinkDisabled(link, disabled) {
+    if (!link) return;
+    link.classList.toggle("disabled", disabled);
+    if (disabled) {
+      link.setAttribute("aria-disabled", "true");
+      link.removeAttribute("href");
+    } else {
+      link.removeAttribute("aria-disabled");
+    }
+  }
 
   function fmtSize(bytes) {
     if (!bytes && bytes !== 0) return "";
@@ -1110,7 +1143,8 @@
     const ok = !!(tool && tool.available);
     badge.textContent = ok ? t("tshark_ready") : t("tshark_missing");
     badge.className = `badge ${ok ? "ok" : "bad"}`;
-    badge.title = tool && tool.path ? tool.path : t("tshark_missing");
+    badge.title = tool && tool.path
+      ? `${t("tshark_status")}: ${tool.path}` : t("tshark_missing");
   }
 
   function updateStatusBar() {
@@ -1248,7 +1282,7 @@
     };
     box.innerHTML = Object.entries(tools).map(([key, info]) => `
       <div class="tool-item" title="${esc(info.path || t("about_tools_missing"))}">
-        <span class="dot ${info.available ? "ok" : ""}"></span>
+        <span class="dot ${info.available ? "ok" : ""}" aria-hidden="true"></span>
         <span>${esc(names[key] || key)}</span>
         <span class="muted small">${info.available
           ? esc(t("about_tools_available")) : esc(t("about_tools_missing"))}</span>
@@ -1791,6 +1825,19 @@
     updateLogMeta();
   }
 
+  function refreshLogLanguage() {
+    const log = $("#log");
+    if (!log) return;
+    if (!state.logs.length) {
+      showLogEmpty(state.logEmptyKey || "log_empty");
+      return;
+    }
+    const keepTop = log.scrollTop;
+    const auto = checked("auto-scroll");
+    reRenderLog();
+    if (!auto) log.scrollTop = keepTop;
+  }
+
   function ingestLogRecords(records) {
     const log = $("#log");
     if (!log || !records || !records.length) return;
@@ -2174,10 +2221,7 @@
       setText("#job-state", t("status_idle"));
       $("#job-state").className = "badge muted";
       setProgress(0);
-      const zip = $("#download-zip");
-      zip.classList.add("disabled");
-      zip.setAttribute("aria-disabled", "true");
-      zip.removeAttribute("href");
+      setLinkDisabled($("#download-zip"), true);
       $("#start-btn").disabled = selectedFeatures().length === 0 || !state.pcap;
       updateStatusBar();
     }
@@ -2410,7 +2454,7 @@
         state.batch.active = false;
       }
     } catch (error) {
-      toast(`${msg("批量队列刷新失败", "Batch refresh failed")}：${error.message}`, "error", 7000);
+      toast(`${msg("批量队列刷新失败", "Batch refresh failed")}${msg("：", ": ")}${error.message}`, "error", 7000);
       state.batch.timer = setTimeout(pollBatch, 5000);
     }
   }
@@ -2509,7 +2553,7 @@
     }).join("");
     box.innerHTML = `
       <table class="batch-table">
-        <thead><tr><th></th><th>${esc(t("batch_col_status"))}</th><th>${esc(t("batch_col_file"))}</th><th>${esc(t("batch_col_progress"))}</th><th>${esc(t("batch_col_actions"))}</th></tr></thead>
+        <thead><tr><th scope="col"></th><th scope="col">${esc(t("batch_col_status"))}</th><th scope="col">${esc(t("batch_col_file"))}</th><th scope="col">${esc(t("batch_col_progress"))}</th><th scope="col">${esc(t("batch_col_actions"))}</th></tr></thead>
         <tbody>${rows}</tbody>
       </table>`;
   }
@@ -2969,7 +3013,7 @@
       return `<span class="topo-legend-item"><svg class="topo-legend-line" width="18" height="6" viewBox="0 0 18 6" aria-hidden="true"><line x1="0" y1="3" x2="18" y2="3" stroke="${protoColor(name)}" stroke-width="2"${dash ? ` stroke-dasharray="${dash}"` : ""}/></svg>${esc(name)}</span>`;
     }).join("");
     box.innerHTML = `<svg id="viz-topology-svg" viewBox="0 0 ${width} ${height}"
-      role="img" aria-label="${esc(t("viz_topology"))}" xmlns="http://www.w3.org/2000/svg">
+      role="group" aria-label="${esc(t("viz_topology"))}" xmlns="http://www.w3.org/2000/svg">
       <rect class="tl-bg" x="0" y="0" width="${width}" height="${height}"></rect>
       ${edgeSvg}${nodeSvg}</svg>
       ${legend ? `<div class="topo-legend">${legend}</div>` : ""}
@@ -3020,6 +3064,8 @@
     switchTab("findings");
     setVal("findings-search", target);
     state.findingsPage = 1;
+    const findingsBox = $("#findings");
+    if (findingsBox) findingsBox.focus({ preventScroll: true });
     const job = packetJob();
     if (job) loadFindings(job, { quiet: true });
     else renderFindings();
@@ -3271,7 +3317,7 @@
       link.click();
       toast(msg("PNG 已导出", "PNG exported"), "good", 1800);
     } catch (error) {
-      toast(`${msg("PNG 导出失败", "PNG export failed")}：${error.message}`, "error", 7000);
+      toast(`${msg("PNG 导出失败", "PNG export failed")}${msg("：", ": ")}${error.message}`, "error", 7000);
     }
   }
 
@@ -3319,10 +3365,7 @@
     renderArtifacts(job, []);
     setText("#artifact-count", "0");
     resetFindings();
-    const zip = $("#download-zip");
-    zip.classList.add("disabled");
-    zip.setAttribute("aria-disabled", "true");
-    zip.removeAttribute("href");
+    setLinkDisabled($("#download-zip"), true);
     $("#start-btn").disabled = true;
     $("#cancel-btn").disabled = false;
     $("#pause-btn").disabled = false;
@@ -3420,7 +3463,7 @@
       $("#pause-btn").disabled = false;
       state.pollTimer = setTimeout(() => pollJob(jobId), 450);
     } catch (error) {
-      toast(`${msg("获取任务状态失败", "Failed to fetch job status")}：${error.message}`, "error", 7000);
+      toast(`${msg("获取任务状态失败", "Failed to fetch job status")}${msg("：", ": ")}${error.message}`, "error", 7000);
       state.pollTimer = setTimeout(() => pollJob(jobId), 1200);
     }
   }
@@ -3470,6 +3513,7 @@
     if (!box) return;
     if (!state.artifacts.length) {
       box.innerHTML = emptyState(t("artifacts_empty_title"), t("artifacts_empty_hint"), "folder");
+      setLinkDisabled($("#download-zip"), true);
       return;
     }
     box.innerHTML = "";
@@ -3486,8 +3530,7 @@
     });
     const zip = $("#download-zip");
     zip.href = `/api/download?job=${encodeURIComponent(job.id)}&token=${encodeURIComponent(TOKEN)}`;
-    zip.classList.remove("disabled");
-    zip.removeAttribute("aria-disabled");
+    setLinkDisabled(zip, false);
   }
 
   /* ------------------------------------------------------------ findings */
@@ -3672,16 +3715,83 @@
       .replace("{pages}", String(page.pages))
       .replace("{count}", String(page.items.length));
     box.innerHTML = `
-      <button class="ghost small" type="button" data-page="1" ${page.pages <= 1 || state.findingsPage === 1 ? "disabled" : ""}>${icon("chevronsLeft")}${esc(t("pager_first"))}</button>
-      <button class="ghost small" type="button" data-page="${state.findingsPage - 1}" ${state.findingsPage <= 1 ? "disabled" : ""}>${icon("chevronLeft")}${esc(t("pager_prev"))}</button>
+      <button class="ghost small" type="button" data-page="1" data-pager-action="first" ${page.pages <= 1 || state.findingsPage === 1 ? "disabled" : ""}>${icon("chevronsLeft")}${esc(t("pager_first"))}</button>
+      <button class="ghost small" type="button" data-page="${state.findingsPage - 1}" data-pager-action="prev" ${state.findingsPage <= 1 ? "disabled" : ""}>${icon("chevronLeft")}${esc(t("pager_prev"))}</button>
       <span class="muted small pager-info">${esc(info)}</span>
-      <button class="ghost small" type="button" data-page="${state.findingsPage + 1}" ${state.findingsPage >= page.pages ? "disabled" : ""}>${esc(t("pager_next"))}${icon("chevronRight")}</button>
-      <button class="ghost small" type="button" data-page="${page.pages}" ${state.findingsPage >= page.pages ? "disabled" : ""}>${esc(t("pager_last"))}${icon("chevronsRight")}</button>`;
+      <button class="ghost small" type="button" data-page="${state.findingsPage + 1}" data-pager-action="next" ${state.findingsPage >= page.pages ? "disabled" : ""}>${esc(t("pager_next"))}${icon("chevronRight")}</button>
+      <button class="ghost small" type="button" data-page="${page.pages}" data-pager-action="last" ${state.findingsPage >= page.pages ? "disabled" : ""}>${esc(t("pager_last"))}${icon("chevronsRight")}</button>`;
   }
 
   function resetFindingsScroll() {
     const box = $("#findings");
     if (box) box.scrollTop = 0;
+  }
+
+  function restorePagerFocus(action) {
+    const pager = $("#findings-pager");
+    const target = pager && ((action &&
+      pager.querySelector(`button[data-pager-action="${action}"]:not([disabled])`))
+      || pager.querySelector("button[data-pager-action]:not([disabled])"));
+    if (target) {
+      target.focus({ preventScroll: true });
+      return;
+    }
+    const box = $("#findings");
+    if (box) box.focus({ preventScroll: true });
+  }
+
+  function captureFindingsFocus() {
+    const active = document.activeElement;
+    if (!active || !active.closest) return null;
+    if (active.closest("#findings-columns")) {
+      return active.dataset && active.dataset.column
+        ? { column: active.dataset.column } : null;
+    }
+    if (!active.closest("#findings")) return null;
+    const header = active.closest("th[data-sort]");
+    if (header) return { sort: header.dataset.sort };
+    const row = active.closest("tr[data-seq]");
+    if (row) {
+      const kind = active.classList.contains("finding-select") ? "select"
+        : active.classList.contains("frame-link") ? "frame" : "row";
+      return { seq: row.dataset.seq, kind };
+    }
+    return { container: true };
+  }
+
+  function restoreFindingsFocus(focus) {
+    if (!focus) return;
+    if (focus.column) {
+      const box = document.querySelector(
+        `#findings-columns input[data-column="${focus.column}"]`);
+      if (box) box.focus({ preventScroll: true });
+      return;
+    }
+    const box = $("#findings");
+    if (!box) return;
+    if (focus.sort) {
+      const header = box.querySelector(`th[data-sort="${focus.sort}"]`);
+      if (header) {
+        header.focus({ preventScroll: true });
+        return;
+      }
+    }
+    if (focus.seq) {
+      const row = Array.from(box.querySelectorAll("tr[data-seq]"))
+        .find((node) => node.dataset.seq === focus.seq);
+      if (row) {
+        const target = focus.kind === "select"
+          ? row.querySelector(".finding-select")
+          : focus.kind === "frame" ? row.querySelector(".frame-link") : row;
+        if (target) {
+          target.focus({ preventScroll: true });
+          return;
+        }
+      }
+    }
+    if (focus.container || document.activeElement === document.body) {
+      box.focus({ preventScroll: true });
+    }
   }
 
   function syncPageSelectionState() {
@@ -3766,6 +3876,7 @@
   function renderFindings() {
     const box = $("#findings");
     if (!box) return;
+    const focus = captureFindingsFocus();
     renderFlagBar();
     const sorted = sortedFindings();
     state.findingsVisible = filteredFindings(sorted);
@@ -3801,12 +3912,14 @@
         : emptyState(t("findings_empty_title"), t("findings_empty_hint"), "inbox");
       renderFindingsPager(page);
       updateSelectionIndicators();
+      restoreFindingsFocus(focus);
       return;
     }
     if (!state.findingsVisible.length) {
       box.innerHTML = emptyState(t("findings_no_match_title"), t("findings_no_match_hint"), "search");
       renderFindingsPager(page);
       updateSelectionIndicators();
+      restoreFindingsFocus(focus);
       return;
     }
     const sort = state.findingsSort || FINDINGS_DEFAULT_SORT;
@@ -3820,7 +3933,7 @@
       const mark = active
         ? `<span class="sort-mark" aria-hidden="true">${sort.dir > 0 ? "▲" : "▼"}</span>` : "";
       const ariaSort = active ? (sort.dir > 0 ? "ascending" : "descending") : "none";
-      return `<th data-sort="${key}" tabindex="0" class="${active ? "sorted" : ""}"
+      return `<th scope="col" data-sort="${key}" tabindex="0" class="${active ? "sorted" : ""}"
         aria-sort="${ariaSort}" title="${esc(t("sort_hint"))}">${esc(t(labelKey))}${mark}</th>`;
     }).join("");
     const colgroup = `<colgroup><col style="width:40px">` + columns.map(([key]) =>
@@ -3831,7 +3944,7 @@
     const tableStyle = minWidth ? ` style="min-width:${minWidth}px"` : "";
     box.innerHTML = `<table class="findings-table"${tableStyle}>
       ${colgroup}
-      <thead><tr><th class="select-cell"><input type="checkbox" id="findings-select-page"
+      <thead><tr><th scope="col" class="select-cell"><input type="checkbox" id="findings-select-page"
         ${pageSelected ? "checked" : ""} aria-label="${esc(t("select_page"))}"></th>${head}</tr></thead>
       <tbody></tbody></table>`;
     const tbody = box.querySelector("tbody");
@@ -3850,6 +3963,7 @@
     if (pageBox) pageBox.indeterminate = selectedOnPage > 0 && selectedOnPage < page.items.length;
     renderFindingsPager(page);
     updateSelectionIndicators();
+    restoreFindingsFocus(focus);
   }
 
   function highlightFlags(escaped) {
@@ -4155,7 +4269,7 @@
       </div>`).join("");
     return `<div class="decode-panel">
       <div class="decode-panel-head">
-        <h4>${esc(t("decode_panel_title"))}（${hits.length}）</h4>
+        <h4>${esc(t("decode_panel_title"))}${esc(msg(`（${hits.length}）`, ` (${hits.length})`))}</h4>
         <button type="button" class="ghost small" data-decode-action="cyberchef">
           ${esc(t("decode_cyberchef"))}</button>
       </div>
@@ -4179,7 +4293,7 @@
       if (findingDecodeHits[index] !== hit) return;
       area = $(`[data-decode-result="${index}"]`);
       if (!area) return;
-      area.innerHTML = `<div class="decode-error">${esc(t("decode_failed"))}：`
+      area.innerHTML = `<div class="decode-error">${esc(t("decode_failed"))}${esc(msg("：", ": "))}`
         + `${esc(clip(String(error.message || error), 200))}</div>`;
       return;
     }
@@ -4187,7 +4301,7 @@
     area = $(`[data-decode-result="${index}"]`);
     if (!area) return;
     if (!data || data.ok === false) {
-      area.innerHTML = `<div class="decode-error">${esc(t("decode_failed"))}：`
+      area.innerHTML = `<div class="decode-error">${esc(t("decode_failed"))}${esc(msg("：", ": "))}`
         + `${esc(clip(String((data && data.error) || ""), 200))}</div>`;
       return;
     }
@@ -4421,7 +4535,7 @@
       const data = await api("/api/payload/crack", { method: "POST", body });
       renderPayloadResult(box, data);
     } catch (error) {
-      box.innerHTML = `<div class="payload-result-fail">${esc(t("payload_failed"))}：
+      box.innerHTML = `<div class="payload-result-fail">${esc(t("payload_failed"))}${esc(msg("：", ": "))}
         ${esc(clip(String(error.message || error), 300))}</div>`;
     } finally {
       button.disabled = false;
@@ -4661,7 +4775,7 @@
           if (text) lines.push(clip(text, 160));
         });
     } else if (failed) {
-      lines.push("", error ? `${t("smb_hints_failed")}：${error}`
+      lines.push("", error ? `${t("smb_hints_failed")}${msg("：", ": ")}${error}`
                            : t("smb_hints_failed"));
     } else {
       lines.push("", t("smb_hints_none"));
@@ -5399,7 +5513,7 @@
         <div class="packet-summary"><strong>${esc(packet.protocol || "")}</strong>
           ${esc(packet.info || "")}</div>
         <table class="packet-neighbors">
-          <thead><tr><th>${esc(t("packet_col_frame"))}</th><th>${esc(t("packet_col_time"))}</th><th>${esc(t("packet_col_protocol"))}</th><th>${esc(t("packet_col_summary"))}</th><th>${esc(t("packet_col_length"))}</th></tr></thead>
+          <thead><tr><th scope="col">${esc(t("packet_col_frame"))}</th><th scope="col">${esc(t("packet_col_time"))}</th><th scope="col">${esc(t("packet_col_protocol"))}</th><th scope="col">${esc(t("packet_col_summary"))}</th><th scope="col">${esc(t("packet_col_length"))}</th></tr></thead>
           <tbody>${rows || `<tr><td colspan="5" class="muted">${esc(t("packet_no_neighbors"))}</td></tr>`}</tbody>
         </table>
         <pre class="packet-detail">${esc(data.detail || t("packet_no_detail"))}</pre>`;
@@ -5534,7 +5648,7 @@
     } else if (stream.status === "error") {
       panel.removeAttribute("aria-busy");
       panel.innerHTML = `${head}`
-        + `<div class="stream-error" role="alert">${esc(t("packet_stream_failed"))}：${esc(stream.message || "")}</div>`
+        + `<div class="stream-error" role="alert">${esc(t("packet_stream_failed"))}${esc(msg("：", ": "))}${esc(stream.message || "")}</div>`
         + `<div class="stream-actions"><button type="button" class="ghost small" data-stream-action="retry">${esc(t("packet_stream_retry"))}</button></div>`;
     } else {
       panel.removeAttribute("aria-busy");
@@ -5681,13 +5795,12 @@
       const csv = $("#findings-csv");
       csv.href = `/api/findings?job=${encodeURIComponent(id)}&format=csv&token=${
         encodeURIComponent(TOKEN)}`;
-      csv.classList.remove("disabled");
-      csv.removeAttribute("aria-disabled");
+      setLinkDisabled(csv, false);
       renderFindings();
     } catch (error) {
       if (!options.quiet) {
         renderFindings();
-        toast(`${msg("获取分析结果失败", "Failed to load findings")}：${error.message}`, "error", 7000);
+        toast(`${msg("获取分析结果失败", "Failed to load findings")}${msg("：", ": ")}${error.message}`, "error", 7000);
       }
     }
   }
@@ -5706,12 +5819,7 @@
     setText("#findings-count", "0");
     setText("#findings-visible", "");
     setText("#findings-summary", "");
-    const csv = $("#findings-csv");
-    if (csv) {
-      csv.classList.add("disabled");
-      csv.setAttribute("aria-disabled", "true");
-      csv.href = "#";
-    }
+    setLinkDisabled($("#findings-csv"), true);
     const box = $("#findings");
     if (box) {
       box.scrollTop = 0;
@@ -5918,6 +6026,7 @@
     syncBackgroundInert();
     const select = $("#live-interface");
     select.innerHTML = `<option value="">${esc(t("loading"))}</option>`;
+    if (select) select.focus();
     try {
       const data = await api("/api/capture/interfaces");
       const interfaces = data.interfaces || [];
@@ -5932,7 +6041,7 @@
     await refreshLiveStatus();
     if (state.liveTimer) clearInterval(state.liveTimer);
     state.liveTimer = setInterval(refreshLiveStatus, 1200);
-    if (select) select.focus();
+    if (select && !modal.contains(document.activeElement)) select.focus();
   }
 
   async function refreshLiveStatus() {
@@ -6162,7 +6271,7 @@
     bindMenus();
     $("#theme-select").addEventListener("change", (event) => {
       applyTheme(event.target.value, true);
-      toast(`${msg("主题已切换", "Theme changed")}：${event.target.selectedOptions[0].textContent}`, "info", 1800);
+      toast(`${msg("主题已切换", "Theme changed")}${msg("：", ": ")}${event.target.selectedOptions[0].textContent}`, "info", 1800);
     });
     const langSelect = $("#lang-select");
     if (langSelect) {
@@ -6603,9 +6712,11 @@
     $("#findings-pager").addEventListener("click", (event) => {
       const button = event.target.closest("button[data-page]");
       if (!button || button.disabled) return;
+      const action = button.dataset.pagerAction || "";
       state.findingsPage = Number(button.dataset.page) || 1;
       resetFindingsScroll();
       renderFindings();
+      restorePagerFocus(action);
     });
     const findingsBox = $("#findings");
     if (findingsBox) {
@@ -7448,9 +7559,15 @@
     bindModal();
     bindPacket();
     init().catch((error) => {
+      const en = (localStorage.getItem("fnet.lang") || state.language) === "en";
+      const title = en ? "Fnet failed to start" : "Fnet 启动失败";
+      const hint = en
+        ? "Make sure the server is still running, then reload the page."
+        : "请确认服务仍在运行，然后刷新页面。";
+      document.documentElement.lang = en ? "en" : "zh-CN";
       document.body.innerHTML = `<div style="padding:40px;font-family:system-ui;color:#eee;background:#1e2228;min-height:100vh">
-        <h2>Fnet 启动失败</h2><pre style="white-space:pre-wrap">${esc(error.message)}</pre>
-        <p>请确认服务仍在运行，然后刷新页面。</p></div>`;
+        <h2>${esc(title)}</h2><pre style="white-space:pre-wrap">${esc(error.message)}</pre>
+        <p>${esc(hint)}</p></div>`;
     });
   });
 })();
