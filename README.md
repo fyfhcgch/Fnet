@@ -109,6 +109,7 @@ fnet -C capture.pcapng --features checkBox_30 --rules rules.yar
 # 继续已暂停/中断的任务，或对比两个任务的发现
 fnet --resume <job-id>
 fnet --compare <base-job-id> <target-job-id> --json
+fnet --compare <base-job-id> <target-job-id> --compare-format markdown --compare-output diff.md
 
 # MCP stdio 服务器：把功能列表/分析/findings/帧上下文/跟随流/报告/对比/续跑/历史/文本解码/统计/日志/产物/拓扑/标注暴露为 17 个 MCP 工具（JSON-RPC 2.0）
 fnet --mcp
@@ -155,13 +156,14 @@ fnet --clean-cache
 | 主区域     | 分析日志、分析结果、产出文件、批量队列、统计图表、任务历史、文本工具、关于                                        |
 | 分析结果   | 凭据、哈希、flag、导出文件等汇总为表格：新增“时间”列、默认按时间倒序，支持类别/级别/标注状态筛选、搜索、分页、虚拟滚动、列显示/隐藏、批量复制、按帧号跳转与 CSV/JSON 导出 |
 | 任务历史   | 保存历次分析记录，支持搜索、按功能/状态过滤与排序；可回看报告（复制/下载 HTML/Markdown）、一键重跑、对比 findings diff 或删除 |
-| 文本工具   | 一键解码编码串（Base64/Hex/URL 等）之外，新增纯前端编码/哈希工具：Base64、URL、Hex、ROT13、JSON 格式化/压缩与 SHA-1/SHA-256，支持复制/交换/清空与中文错误提示 |
+| 文本工具   | 一键解码编码串（Base64/Hex/URL 等）之外，新增纯前端编码/哈希工具：Base64、URL、Hex、ROT13、JSON 格式化/压缩与 SHA-1/SHA-256，支持载入 UTF-8 文件、下载结果、复制/交换/清空与中文错误提示 |
 | 批量队列   | 一次拖入多个抓包或日志，按并发数排队执行，可暂停/继续、拖拽排序、逐包查看日志、取消并合并报告                        |
 | 统计图表   | 流量时间线、协议分层、Top 会话与会话拓扑；日志任务同样可用（级别分层、Top 实体与「实体统计」维度卡片），时间线支持缩放/框选、键盘选桶与点击/Enter 下钻，下钻弹窗可复制文本或下载 CSV/JSON，图表可导出 SVG/PNG/CSV |
 | 日志区     | 级别过滤、关键字过滤、分页窗口（每页最多 1000 行，加载更早/回到最新/新日志提示）、全量复制与导出、进度与取消；日志中的帧号可点击定位数据包 |
 | 产出区     | 任务结束后列出报告与导出文件，可单文件下载或打包下载；分析结果类文件（findings/log_*.csv 等）不出现在产出列表，详细发现在分析结果与统计图表查看 |
 | 报告导出   | 自动生成 `report.txt` / `report.md` / `report.html`，可自选章节，HTML 可直接打印为 PDF；历史报告弹窗可复制或下载 HTML/Markdown |
 | 快捷键帮助 | 帮助菜单或按 `?` 打开快捷键面板，分组列出全局、分析结果、时间线、文本工具与菜单/列表快捷键 |
+| 配置导入导出 | 设置菜单可导出配置 JSON（含敏感信息警告）或导入 `config/paths/plugins` 分节配置，导入前预览并逐节保存 |
 
 顶栏提供全局功能搜索，“最近使用”快捷入口显示在功能列表上方：搜索会匹配
 功能名称、说明、分类与 handler，最近使用的复选框会保存在浏览器本地，便于
@@ -297,17 +299,17 @@ Fnet/
 
 ```bash
 cd rust
-cargo test --workspace --locked   # 658 项单元/集成/契约/快照测试
+cargo test --workspace --locked   # 677 项单元/集成/契约/快照测试
 cargo build --release --workspace --locked  # 产物：rust/target/release/fnet
 cd ..
 node --check rust/webui/static/app.js
 ```
 
-Rust 测试共 658 项：核心基础设施 166 项（含解析器健壮性 9 项与管道安全 4 项）、
+Rust 测试共 677 项：核心基础设施 166 项（含解析器健壮性 9 项与管道安全 4 项）、
 功能处理器与协议/加解密单元测试 319 项 + 日志健壮性 2 项、快照/样例断言 13 项
-（oracle 3、shards 6、w1f 4）、WebUI 128 项（单元 64 + API 契约 10 + MCP 契约 13 +
-压缩契约 9 + 跟随流契约 2 + Host/Origin 3 + 管道安全 3 + 响应加固 3 + 静态契约 21）、CLI 27 项
-（单元 10 + 契约 14 + smoke 2 + shards 1）、fnet-bench 3 项。CI 在 ubuntu-24.04 上安装 `tshark` 后
+（oracle 3、shards 6、w1f 4）、WebUI 139 项（单元 67 + API 契约 10 + MCP 契约 13 +
+压缩契约 9 + 跟随流契约 2 + Host/Origin 3 + 管道安全 3 + 响应加固 3 + 静态契约 29）、CLI 35 项
+（单元 16 + 契约 16 + smoke 2 + shards 1）、fnet-bench 3 项。CI 在 ubuntu-24.04 上安装 `tshark` 后
 运行 `cargo test --workspace --locked`、release 构建与 CLI 冒烟；macOS arm64 与
 Windows x86_64 runner 做 release 构建与 CLI 冒烟；Docker job 构建并冒烟镜像。
 标签 `v*` 或手动触发 `Release` workflow 会为 Linux x86_64、macOS x86_64/aarch64、
