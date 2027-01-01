@@ -194,6 +194,15 @@ impl JobLog {
     }
 
     fn push(&self, text: &str, level: &str) -> LogRecord {
+        self.push_with_echo(text, level, |line| crate::output::stdout_line(line))
+    }
+
+    fn push_with_echo(
+        &self,
+        text: &str,
+        level: &str,
+        mut echo: impl FnMut(&str) -> crate::output::WriteOutcome,
+    ) -> LogRecord {
         let level = if valid_level(level) { level } else { "info" };
         let stamp = Local::now().format("%H:%M:%S").to_string();
         let record = {
@@ -215,7 +224,7 @@ impl JobLog {
             }
         }
         if *self.echo.lock() {
-            println!("{}", record.line());
+            let _ = echo(&record.line());
         }
         let listener = self.listener.lock().clone();
         if let Some(listener) = listener {
@@ -257,10 +266,13 @@ impl FileLogger {
     pub fn default_logger() -> Self {
         Self::new(crate::paths::log_dir().join("fnet.log"), false)
     }
-}
 
-impl LogSink for FileLogger {
-    fn log(&self, text: &str, level: &str) {
+    fn log_with_echo(
+        &self,
+        text: &str,
+        level: &str,
+        mut echo: impl FnMut(&str) -> crate::output::WriteOutcome,
+    ) {
         let level = if valid_level(level) { level } else { "info" };
         let stamp = Local::now().format("%H:%M:%S").to_string();
         let line = format!("{} {} {}", stamp, level_tag(level), text);
@@ -276,8 +288,14 @@ impl LogSink for FileLogger {
             let _ = writeln!(handle, "{}", line);
         }
         if self.echo {
-            println!("{}", line);
+            let _ = echo(&line);
         }
+    }
+}
+
+impl LogSink for FileLogger {
+    fn log(&self, text: &str, level: &str) {
+        self.log_with_echo(text, level, |line| crate::output::stdout_line(line));
     }
 }
 
@@ -343,4 +361,118 @@ mod tests {
         assert!(log.records_since(u64::MAX, None).is_empty());
     }
 
+    struct BrokenPipeWriter;
+
+    impl Write for BrokenPipeWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "closed"))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn job_log_echo_writes_record_line() {
+        let log = JobLog::new("abc123", 10).with_echo(true);
+        let mut echoed = Vec::new();
+        let record = log.push_with_echo("hello", "info", |line| {
+            crate::output::write_line(&mut echoed, line)
+        });
+        let expected = format!("{}\n", record.line());
+        assert_eq!(String::from_utf8(echoed).unwrap(), expected);
+        assert!(expected.ends_with(" [*] hello\n"), "{expected}");
+        assert_eq!(log.records()[0].line(), record.line());
+    }
+
+    #[test]
+    fn job_log_echo_ignores_broken_pipe_and_keeps_logging() {
+        let log = JobLog::new("abc123", 10).with_echo(true);
+        let first = log.push_with_echo("first", "warn", |line| {
+            crate::output::write_line(BrokenPipeWriter, line)
+        });
+        assert_eq!(first.seq, 1);
+        assert_eq!(first.text, "first");
+        let second = log.push_with_echo("second", "error", |line| {
+            crate::output::write_line(BrokenPipeWriter, line)
+        });
+        assert_eq!(second.seq, 2);
+        assert_eq!(log.records().len(), 2);
+        assert_eq!(log.last_seq(), 2);
+    }
+
+    #[test]
+    fn job_log_without_echo_skips_writer() {
+        let log = JobLog::new("abc123", 10);
+        let mut echoed = Vec::new();
+        let record = log.push_with_echo("quiet", "info", |line| {
+            crate::output::write_line(&mut echoed, line)
+        });
+        assert!(echoed.is_empty());
+        assert_eq!(record.text, "quiet");
+        assert_eq!(log.records().len(), 1);
+    }
+
+    #[test]
+    fn file_logger_echo_matches_file_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fnet.log");
+        let logger = FileLogger::new(path.clone(), true);
+        let mut echoed = Vec::new();
+        logger.log_with_echo("file line", "good", |line| {
+            crate::output::write_line(&mut echoed, line)
+        });
+        let echoed_text = String::from_utf8(echoed).unwrap();
+        let file_text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(echoed_text, file_text);
+        let line = echoed_text.trim_end_matches('\n');
+        assert!(line.ends_with(" [+] file line"), "{line}");
+        let stamp = line.split(' ').next().unwrap();
+        assert_eq!(stamp.len(), 8, "{line}");
+        assert!(
+            stamp
+                .chars()
+                .enumerate()
+                .all(|(i, c)| if i == 2 || i == 5 { c == ':' } else { c.is_ascii_digit() }),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn file_logger_echo_ignores_broken_pipe_and_still_writes_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fnet.log");
+        let logger = FileLogger::new(path.clone(), true);
+        logger.log_with_echo("first", "info", |line| {
+            crate::output::write_line(BrokenPipeWriter, line)
+        });
+        logger.log_with_echo("second", "error", |line| {
+            crate::output::write_line(BrokenPipeWriter, line)
+        });
+        let file_text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(file_text.lines().count(), 2, "{file_text}");
+        assert!(file_text.contains(" [*] first\n"), "{file_text}");
+        assert!(file_text.contains(" [-] second\n"), "{file_text}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn job_log_echo_survives_real_closed_stream() {
+        use std::os::unix::net::UnixStream;
+
+        let (reader, writer) = UnixStream::pair().expect("unix socket pair");
+        drop(reader);
+        assert_eq!(
+            crate::output::write_line(&writer, "probe"),
+            crate::output::WriteOutcome::BrokenPipe
+        );
+        let log = JobLog::new("abc123", 10).with_echo(true);
+        let record = log.push_with_echo("closed", "info", |line| {
+            crate::output::write_line(&writer, line)
+        });
+        assert_eq!(record.seq, 1);
+        assert_eq!(record.text, "closed");
+        assert_eq!(log.records().len(), 1);
+    }
 }

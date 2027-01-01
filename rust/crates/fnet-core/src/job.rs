@@ -3796,7 +3796,7 @@ mod tests {
             shard_probe_handler as HandlerFn,
         );
         if manager.toolbox().path("tshark").is_none() {
-            eprintln!("skipping shard test: tshark not available");
+            crate::output::stderr_line("skipping shard test: tshark not available");
             return;
         }
         SHARD_ACTIVE.store(0, Ordering::SeqCst);
@@ -3952,7 +3952,7 @@ mod tests {
             duplicate_finding_handler as HandlerFn,
         );
         if manager.toolbox().path("tshark").is_none() {
-            eprintln!("skipping shard test: tshark not available");
+            crate::output::stderr_line("skipping shard test: tshark not available");
             return;
         }
         let capture = fixture("http_ntlm.pcap");
@@ -3983,7 +3983,7 @@ mod tests {
             panic_probe_handler as HandlerFn,
         );
         if manager.toolbox().path("tshark").is_none() {
-            eprintln!("skipping shard test: tshark not available");
+            crate::output::stderr_line("skipping shard test: tshark not available");
             return;
         }
         let capture = fixture("http_ntlm.pcap");

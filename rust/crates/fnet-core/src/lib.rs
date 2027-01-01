@@ -12,6 +12,7 @@ pub mod handler;
 pub mod job;
 pub mod logger;
 pub mod logfile;
+pub mod output;
 pub mod paths;
 pub mod pcap;
 pub mod registry;
