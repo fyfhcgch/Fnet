@@ -5,6 +5,7 @@ mod common;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use axum::http::{HeaderMap, StatusCode};
 use common::*;
@@ -684,4 +685,441 @@ async fn stream_endpoint_is_never_compressed() {
     let gzip_json: Value = serde_json::from_slice(&gzip_body).unwrap();
     assert_eq!(gzip_json["ok"], true);
     assert!(gzip_json["text"].as_str().unwrap().contains("Follow: tcp,raw"));
+}
+
+#[tokio::test]
+async fn static_cache_hit_invalidation_and_etag_negotiation_for_served_files() {
+    let static_dir = tempfile::tempdir().unwrap();
+    let raw = b"const cached = 'v1';\n".repeat(300);
+    let asset_path = static_dir.path().join("cached.js");
+    std::fs::write(&asset_path, &raw).unwrap();
+    let favicon_raw = vec![0x42u8; 8192];
+    let favicon_path = static_dir.path().join("favicon.ico");
+    std::fs::write(&favicon_path, &favicon_raw).unwrap();
+
+    let (_dir, state) = test_state();
+    let router = build_router(state.with_static_dir(static_dir.path().to_path_buf()));
+
+    let (status, gzip_headers, gzip_body) = send(
+        &router,
+        "GET",
+        "/static/cached.js",
+        None,
+        &[("Accept-Encoding", "gzip")],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_gzip_headers(&gzip_headers);
+    assert_eq!(header(&gzip_headers, "cache-control"), "no-cache");
+    assert_eq!(gunzip(&gzip_body), raw);
+    assert_eq!(
+        header(&gzip_headers, "content-length"),
+        gzip_body.len().to_string()
+    );
+    let gzip_etag = header(&gzip_headers, "etag").to_string();
+    assert!(gzip_etag.ends_with("-gzip\""), "{gzip_etag}");
+
+    // Second request is served from the cache with identical bytes and ETag.
+    let (status, gzip_headers2, gzip_body2) = send(
+        &router,
+        "GET",
+        "/static/cached.js",
+        None,
+        &[("Accept-Encoding", "gzip")],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_gzip_headers(&gzip_headers2);
+    assert_eq!(header(&gzip_headers2, "etag"), gzip_etag);
+    assert_eq!(gzip_body2, gzip_body);
+
+    let (status, identity_headers, identity_body) =
+        send(&router, "GET", "/static/cached.js", None, &[], Vec::new()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_identity_headers(&identity_headers);
+    assert_eq!(identity_body, raw);
+    let identity_etag = header(&identity_headers, "etag").to_string();
+    assert_ne!(identity_etag, gzip_etag);
+    assert_eq!(gzip_etag, expected_gzip_etag(&identity_etag));
+    assert_security_headers(&identity_headers);
+    assert!(has_header_token(&identity_headers, "vary", "accept-encoding"));
+
+    let (status, identity_headers2, identity_body2) =
+        send(&router, "GET", "/static/cached.js", None, &[], Vec::new()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(header(&identity_headers2, "etag"), identity_etag);
+    assert_eq!(identity_body2, raw);
+
+    let (status, headers, body) = send(
+        &router,
+        "GET",
+        "/static/cached.js",
+        None,
+        &[
+            ("Accept-Encoding", "gzip"),
+            ("If-None-Match", &gzip_etag),
+        ],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert!(body.is_empty());
+    assert_eq!(header(&headers, "etag"), gzip_etag);
+    assert_eq!(header(&headers, "cache-control"), "no-cache");
+    assert!(has_header_token(&headers, "vary", "accept-encoding"));
+    assert_security_headers(&headers);
+
+    let (status, headers, body) = send(
+        &router,
+        "GET",
+        "/static/cached.js",
+        None,
+        &[("If-None-Match", &identity_etag)],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert!(body.is_empty());
+    assert_eq!(header(&headers, "etag"), identity_etag);
+    assert_eq!(header(&headers, "cache-control"), "no-cache");
+    assert!(has_header_token(&headers, "vary", "accept-encoding"));
+    assert_security_headers(&headers);
+
+    // Cross-encoding revalidation must never return 304 for the wrong body.
+    let (status, headers, body) = send(
+        &router,
+        "GET",
+        "/static/cached.js",
+        None,
+        &[
+            ("Accept-Encoding", "gzip"),
+            ("If-None-Match", &identity_etag),
+        ],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(header(&headers, "etag"), gzip_etag);
+    assert_eq!(gunzip(&body), raw);
+
+    let (status, headers, body) = send(
+        &router,
+        "GET",
+        "/static/cached.js",
+        None,
+        &[("If-None-Match", &gzip_etag)],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(header(&headers, "etag"), identity_etag);
+    assert_eq!(body, raw);
+
+    let (status, fav_headers, fav_body) = send(
+        &router,
+        "GET",
+        "/favicon.ico",
+        None,
+        &[("Accept-Encoding", "gzip")],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(header(&fav_headers, "content-type"), "image/x-icon");
+    assert_eq!(header(&fav_headers, "cache-control"), "no-cache");
+    assert_security_headers(&fav_headers);
+    let fav_etag = header(&fav_headers, "etag").to_string();
+    if header(&fav_headers, "content-encoding") == "gzip" {
+        assert_eq!(gunzip(&fav_body), favicon_raw);
+    } else {
+        assert_eq!(fav_body, favicon_raw);
+    }
+    let (status, fav_headers2, fav_body2) = send(
+        &router,
+        "GET",
+        "/favicon.ico",
+        None,
+        &[("Accept-Encoding", "gzip")],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(header(&fav_headers2, "etag"), fav_etag);
+    assert_eq!(fav_body2, fav_body);
+
+    // Content change invalidates the cached representation and ETag.
+    let raw2 = b"const cached = 'v2 updated';\n".repeat(320);
+    std::fs::write(&asset_path, &raw2).unwrap();
+    let (status, headers, body) = send(
+        &router,
+        "GET",
+        "/static/cached.js",
+        None,
+        &[
+            ("Accept-Encoding", "gzip"),
+            ("If-None-Match", &gzip_etag),
+        ],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "stale gzip ETag must not 304 after file update"
+    );
+    assert_gzip_headers(&headers);
+    let gzip_etag2 = header(&headers, "etag").to_string();
+    assert_ne!(gzip_etag2, gzip_etag);
+    assert_eq!(gunzip(&body), raw2);
+    assert_eq!(header(&headers, "content-length"), body.len().to_string());
+
+    let (status, headers, body) = send(
+        &router,
+        "GET",
+        "/static/cached.js",
+        None,
+        &[("If-None-Match", &identity_etag)],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_identity_headers(&headers);
+    let identity_etag2 = header(&headers, "etag").to_string();
+    assert_ne!(identity_etag2, identity_etag);
+    assert_eq!(body, raw2);
+    assert_eq!(gzip_etag2, expected_gzip_etag(&identity_etag2));
+
+    let (status, headers, body) = send(
+        &router,
+        "GET",
+        "/static/cached.js",
+        None,
+        &[
+            ("Accept-Encoding", "gzip"),
+            ("If-None-Match", &gzip_etag2),
+        ],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert!(body.is_empty());
+    assert_eq!(header(&headers, "etag"), gzip_etag2);
+
+    // Touching mtime alone invalidates metadata, then re-reads identical bytes.
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&asset_path)
+        .unwrap();
+    file.set_modified(SystemTime::now() + Duration::from_secs(5))
+        .unwrap();
+    drop(file);
+    let (status, headers, body) = send(
+        &router,
+        "GET",
+        "/static/cached.js",
+        None,
+        &[("Accept-Encoding", "gzip")],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(header(&headers, "etag"), gzip_etag2);
+    assert_eq!(gunzip(&body), raw2);
+
+    // Favicon changes are invalidated as well.
+    let favicon_raw2 = vec![0x43u8; 4096];
+    std::fs::write(&favicon_path, &favicon_raw2).unwrap();
+    let (status, headers, body) = send(
+        &router,
+        "GET",
+        "/favicon.ico",
+        None,
+        &[("Accept-Encoding", "gzip")],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(header(&headers, "etag"), fav_etag);
+    if header(&headers, "content-encoding") == "gzip" {
+        assert_eq!(gunzip(&body), favicon_raw2);
+    } else {
+        assert_eq!(body, favicon_raw2);
+    }
+}
+
+#[tokio::test]
+async fn static_cache_handles_concurrent_requests_safely() {
+    let static_dir = tempfile::tempdir().unwrap();
+    let raw = b"const concurrent = 1;\n".repeat(400);
+    std::fs::write(static_dir.path().join("concurrent.js"), &raw).unwrap();
+    let (_dir, state) = test_state();
+    let router = build_router(state.with_static_dir(static_dir.path().to_path_buf()));
+
+    let mut tasks = Vec::new();
+    for task_id in 0..16usize {
+        let router = router.clone();
+        tasks.push(tokio::spawn(async move {
+            let mut results = Vec::new();
+            for i in 0..8usize {
+                let use_gzip = (task_id + i) % 2 == 0;
+                let headers: Vec<(&str, &str)> = if use_gzip {
+                    vec![("Accept-Encoding", "gzip")]
+                } else {
+                    Vec::new()
+                };
+                let (status, response_headers, body) = send(
+                    &router,
+                    "GET",
+                    "/static/concurrent.js",
+                    None,
+                    &headers,
+                    Vec::new(),
+                )
+                .await;
+                results.push((use_gzip, status, response_headers, body));
+            }
+            results
+        }));
+    }
+    let mut gzip_etag: Option<String> = None;
+    let mut identity_etag: Option<String> = None;
+    let mut gzip_body: Option<Vec<u8>> = None;
+    for task in tasks {
+        for (use_gzip, status, headers, body) in task.await.unwrap() {
+            assert_eq!(status, StatusCode::OK);
+            assert_security_headers(&headers);
+            if use_gzip {
+                assert_gzip_headers(&headers);
+                assert_eq!(gunzip(&body), raw);
+                let etag = header(&headers, "etag").to_string();
+                if let Some(prev) = &gzip_etag {
+                    assert_eq!(prev, &etag);
+                } else {
+                    gzip_etag = Some(etag);
+                }
+                if let Some(prev) = &gzip_body {
+                    assert_eq!(prev, &body);
+                } else {
+                    gzip_body = Some(body);
+                }
+            } else {
+                assert_identity_headers(&headers);
+                assert_eq!(body, raw);
+                let etag = header(&headers, "etag").to_string();
+                if let Some(prev) = &identity_etag {
+                    assert_eq!(prev, &etag);
+                } else {
+                    identity_etag = Some(etag);
+                }
+            }
+        }
+    }
+    let gzip_etag = gzip_etag.unwrap();
+    let identity_etag = identity_etag.unwrap();
+    assert_ne!(gzip_etag, identity_etag);
+    assert_eq!(gzip_etag, expected_gzip_etag(&identity_etag));
+
+    let mut tasks = Vec::new();
+    for _ in 0..8 {
+        let router = router.clone();
+        let gzip_etag = gzip_etag.clone();
+        tasks.push(tokio::spawn(async move {
+            send(
+                &router,
+                "GET",
+                "/static/concurrent.js",
+                None,
+                &[
+                    ("Accept-Encoding", "gzip"),
+                    ("If-None-Match", gzip_etag.as_str()),
+                ],
+                Vec::new(),
+            )
+            .await
+        }));
+    }
+    for task in tasks {
+        let (status, headers, body) = task.await.unwrap();
+        assert_eq!(status, StatusCode::NOT_MODIFIED);
+        assert!(body.is_empty());
+        assert_eq!(header(&headers, "etag"), gzip_etag);
+        assert_security_headers(&headers);
+    }
+
+    let raw2 = b"const concurrent = 2;\n".repeat(420);
+    std::fs::write(static_dir.path().join("concurrent.js"), &raw2).unwrap();
+    let mut tasks = Vec::new();
+    for _ in 0..8 {
+        let router = router.clone();
+        tasks.push(tokio::spawn(async move {
+            send(
+                &router,
+                "GET",
+                "/static/concurrent.js",
+                None,
+                &[("Accept-Encoding", "gzip")],
+                Vec::new(),
+            )
+            .await
+        }));
+    }
+    let mut new_etag: Option<String> = None;
+    for task in tasks {
+        let (status, headers, body) = task.await.unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert_gzip_headers(&headers);
+        assert_eq!(gunzip(&body), raw2);
+        let etag = header(&headers, "etag").to_string();
+        assert_ne!(etag, gzip_etag);
+        if let Some(prev) = &new_etag {
+            assert_eq!(prev, &etag);
+        } else {
+            new_etag = Some(etag);
+        }
+    }
+}
+
+#[tokio::test]
+async fn static_cache_evicts_beyond_limits_without_breaking_serving() {
+    let static_dir = tempfile::tempdir().unwrap();
+    let (_dir, state) = test_state();
+    let router = build_router(state.with_static_dir(static_dir.path().to_path_buf()));
+    let mut first_etag = String::new();
+    let mut first_body = Vec::new();
+    for i in 0..40usize {
+        let raw = format!("const file_{i} = '{}';\n", "x".repeat(2048));
+        std::fs::write(static_dir.path().join(format!("file-{i}.js")), raw.as_bytes()).unwrap();
+        let uri = format!("/static/file-{i}.js");
+        let (status, headers, body) = send(
+            &router,
+            "GET",
+            &uri,
+            None,
+            &[("Accept-Encoding", "gzip")],
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert_gzip_headers(&headers);
+        assert_eq!(gunzip(&body), raw.as_bytes(), "{uri}");
+        if i == 0 {
+            first_etag = header(&headers, "etag").to_string();
+            first_body = body;
+        }
+    }
+    let (status, headers, body) = send(
+        &router,
+        "GET",
+        "/static/file-0.js",
+        None,
+        &[("Accept-Encoding", "gzip")],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_gzip_headers(&headers);
+    assert_eq!(header(&headers, "etag"), first_etag);
+    assert_eq!(body, first_body);
 }
