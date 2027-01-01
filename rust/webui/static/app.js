@@ -18,6 +18,8 @@
     jobCurrent: "",
     cursor: 0,
     logs: [],
+    logView: null,
+    logEmptyKey: "log_empty",
     artifacts: [],
     findings: [],
     findingsVisible: [],
@@ -236,6 +238,17 @@
       log_frame_hint: "帧号可点击定位",
       log_empty: "暂无日志。选择一个输入文件和功能后点击“开始分析”。",
       log_cleared: "日志已清空。",
+      log_load_earlier: "加载更早",
+      log_jump_latest: "回到最新",
+      log_jump_latest_count: "回到最新（+{count} 行）",
+      log_new_lines: "有 {count} 条新日志",
+      log_count_window: "显示第 {start}–{end} 行 · 匹配 {matched} / 共 {total} 行",
+      log_count_window_paged: "显示第 {start}–{end} 行 · 匹配 {matched} / 共 {total} 行 · 每页最多 {limit} 行",
+      log_count_nomatch: "匹配 0 / 共 {total} 行",
+      log_window_hint: "为保持流畅，日志区每页最多渲染 {limit} 行；搜索过滤、复制和下载仍处理全部日志。",
+      copy_log: "复制日志",
+      log_copied: "日志已复制",
+      log_copy_failed: "复制失败，请手动选择文本",
       artifacts_empty_title: "暂无产出文件",
       artifacts_empty_hint: "当前任务还没有产出文件。",
       artifact_download: "下载", download_all: "打包下载全部",
@@ -568,6 +581,17 @@
       log_frame_hint: "Frame numbers are clickable",
       log_empty: "No logs yet. Choose an input file and features, then click Start.",
       log_cleared: "Log cleared.",
+      log_load_earlier: "Load earlier",
+      log_jump_latest: "Jump to latest",
+      log_jump_latest_count: "Jump to latest (+{count})",
+      log_new_lines: "{count} new log line(s)",
+      log_count_window: "Showing {start}–{end} · {matched} matched / {total} total",
+      log_count_window_paged: "Showing {start}–{end} · {matched} matched / {total} total · max {limit} lines/page",
+      log_count_nomatch: "0 matched / {total} total",
+      log_window_hint: "For responsiveness the log view renders at most {limit} lines per page; search, copy and download still cover all logs.",
+      copy_log: "Copy logs",
+      log_copied: "Logs copied",
+      log_copy_failed: "Copy failed; select the text manually",
       artifacts_empty_title: "No artifacts yet",
       artifacts_empty_hint: "This job has not produced any files yet.",
       artifact_download: "Download", download_all: "Download all (.zip)",
@@ -802,8 +826,9 @@
     if (ok && !ok.dataset.customLabel) ok.textContent = t("modal_ok");
     const log = $("#log");
     if (log && !log.querySelector(".log-line")) {
-      log.innerHTML = `<div class="log-empty">${esc(t("log_empty"))}</div>`;
+      showLogEmpty(state.logEmptyKey || "log_empty");
     }
+    updateLogMeta();
     const decodeOut = $("#decode-output");
     if (decodeOut && decodeOut.classList.contains("muted")) {
       decodeOut.textContent = t("decode_output_empty");
@@ -1309,6 +1334,15 @@
   }
 
   /* ------------------------------------------------------------ logging */
+  // The log area renders a bounded window of the filtered log list so large
+  // captures stay responsive; filtering, highlighting, copy and download still
+  // operate on every record in state.logs.
+  const LOG_MAX_RECORDS = 30000;
+  const LOG_PAGE_SIZE = 1000;
+  const LOG_RENDER_CHUNK = 250;
+  const LOG_APPEND_SYNC_MAX = 200;
+  const LOG_FOLLOW_THRESHOLD = 24;
+
   // Compile the search query and level filter once per render/poll batch
   // instead of re-reading inputs and recompiling RegExp for every log line.
   function compileLogFilter() {
@@ -1397,72 +1431,426 @@
       `<span class="log-text">${frameLinks(highlighter(record.text || ""))}</span>`;
   }
 
-  function appendLogRecords(records, filter) {
-    const log = $("#log");
-    if (!log || !records.length) return;
-    const { matches, highlighter } = filter || compileLogFilter();
+  function createLogLine(record, highlighter) {
+    const line = document.createElement("div");
+    line.className = `log-line ${record.level || "info"}`;
+    line.innerHTML = logLineHtml(record, highlighter);
+    return line;
+  }
+
+  function logLinesFragment(records, start, end, highlighter) {
     const fragment = document.createDocumentFragment();
-    let added = 0;
-    records.forEach((record) => {
-      if (!matches(record)) return;
-      const line = document.createElement("div");
-      line.className = `log-line ${record.level || "info"}`;
-      line.innerHTML = logLineHtml(record, highlighter);
-      fragment.appendChild(line);
-      added += 1;
-    });
-    if (!added) return;
-    const empty = $(".log-empty", log);
+    for (let index = start; index < end; index += 1) {
+      fragment.appendChild(createLogLine(records[index], highlighter));
+    }
+    return fragment;
+  }
+
+  function showLogEmpty(key) {
+    const log = $("#log");
+    if (!log) return;
+    state.logEmptyKey = key;
+    log.innerHTML = `<div class="log-empty">${esc(t(key))}</div>`;
+  }
+
+  function logWindowRange(view) {
+    if (!view) return { start: 0, end: 0 };
+    const total = view.visible.length;
+    const end = view.pagedEnd == null ? total : Math.min(view.pagedEnd, total);
+    return { start: Math.max(0, end - LOG_PAGE_SIZE), end };
+  }
+
+  function isLogNearBottom(log) {
+    if (!log) return true;
+    return log.scrollHeight - log.scrollTop - log.clientHeight <= LOG_FOLLOW_THRESHOLD;
+  }
+
+  function scheduleLogChunk(callback) {
+    return { timeout: setTimeout(callback, 0) };
+  }
+
+  function cancelLogChunk(handle) {
+    if (!handle) return;
+    if (handle.timeout != null) clearTimeout(handle.timeout);
+  }
+
+  function cancelLogRender(view) {
+    if (!view) return;
+    view.token += 1;
+    cancelLogChunk(view.timer);
+    view.timer = null;
+    view.rendering = false;
+    view.renderTarget = null;
+  }
+
+  function resetLogView() {
+    cancelLogRender(state.logView);
+    state.logView = null;
+  }
+
+  function newLogView(filter) {
+    return {
+      filter,
+      visible: state.logs.filter(filter.matches),
+      pagedEnd: null,
+      domStart: 0,
+      domEnd: 0,
+      renderTarget: null,
+      rendering: false,
+      scrollMode: "keep",
+      autoFollow: true,
+      token: 0,
+      timer: null,
+    };
+  }
+
+  function captureLogAnchor(log, view) {
+    if (!log || !view || view.domEnd <= view.domStart) return null;
+    const lines = log.children;
+    const count = Math.min(lines.length, view.domEnd - view.domStart);
+    if (count <= 0) return null;
+    const logTop = log.getBoundingClientRect().top;
+    let lo = 0;
+    let hi = count - 1;
+    let found = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (lines[mid].getBoundingClientRect().bottom > logTop + 0.5) {
+        found = mid;
+        hi = mid - 1;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    if (found < 0) found = count - 1;
+    const el = lines[found];
+    return {
+      index: view.domStart + found,
+      offset: el.getBoundingClientRect().top - logTop,
+    };
+  }
+
+  function restoreLogAnchor(log, view, anchor) {
+    if (!log || !view || !anchor) return;
+    const childIndex = anchor.index - view.domStart;
+    if (childIndex < 0 || childIndex >= log.children.length) return;
+    const el = log.children[childIndex];
+    if (!el.classList.contains("log-line")) return;
+    const offset = el.getBoundingClientRect().top - log.getBoundingClientRect().top;
+    log.scrollTop += offset - anchor.offset;
+  }
+
+  function trimLogVisible(view, trimmed) {
+    if (!view || !trimmed || !trimmed.length) return 0;
+    const visible = view.visible;
+    let dropped = 0;
+    for (let index = 0; index < trimmed.length && dropped < visible.length; index += 1) {
+      if (visible[dropped] === trimmed[index]) dropped += 1;
+    }
+    if (!dropped) return 0;
+    visible.splice(0, dropped);
+    const log = $("#log");
+    const oldStart = view.domStart;
+    const oldEnd = view.domEnd;
+    if (log) {
+      const overlap = Math.max(0, Math.min(oldEnd, dropped) - oldStart);
+      for (let index = 0; index < overlap; index += 1) {
+        if (log.firstElementChild) log.removeChild(log.firstElementChild);
+      }
+    }
+    view.domStart = Math.max(0, oldStart - dropped);
+    view.domEnd = Math.max(0, oldEnd - dropped);
+    if (view.renderTarget != null) view.renderTarget = Math.max(0, view.renderTarget - dropped);
+    if (view.pagedEnd != null) view.pagedEnd = Math.max(0, view.pagedEnd - dropped);
+    return dropped;
+  }
+
+  function toggleLogControl(button, show) {
+    if (!button) return;
+    if (show) {
+      button.classList.remove("hidden");
+      return;
+    }
+    if (button.classList.contains("hidden")) return;
+    const active = document.activeElement;
+    button.classList.add("hidden");
+    if (active === button) {
+      const log = $("#log");
+      if (log) log.focus({ preventScroll: true });
+    }
+  }
+
+  function updateLogMeta() {
+    const meta = $("#log-meta");
+    const count = $("#log-count");
+    if (!meta || !count) return;
+    const view = state.logView;
+    const total = state.logs.length;
+    const matched = view ? view.visible.length : 0;
+    const range = view && !view.rendering && view.domEnd > view.domStart
+      ? { start: view.domStart, end: view.domEnd } : logWindowRange(view);
+    meta.classList.toggle("hidden", total === 0);
+    if (!total) {
+      count.textContent = "";
+    } else if (!matched) {
+      count.textContent = t("log_count_nomatch").replace("{total}", String(total));
+    } else {
+      const key = matched > LOG_PAGE_SIZE ? "log_count_window_paged" : "log_count_window";
+      count.textContent = t(key)
+        .replace("{start}", String(range.start + 1))
+        .replace("{end}", String(range.end))
+        .replace("{matched}", String(matched))
+        .replace("{total}", String(total))
+        .replace("{limit}", String(LOG_PAGE_SIZE));
+    }
+    count.title = t("log_window_hint").replace("{limit}", String(LOG_PAGE_SIZE));
+    const earlier = $("#log-load-earlier");
+    const latest = $("#log-latest");
+    const newLogs = $("#log-new-logs");
+    const pagedBack = !!view && view.pagedEnd != null && view.pagedEnd < view.visible.length;
+    const newer = pagedBack ? Math.max(0, view.visible.length - view.pagedEnd) : 0;
+    const buffered = view && !pagedBack && !view.rendering
+      ? Math.max(0, view.visible.length - view.domEnd) : 0;
+    toggleLogControl(earlier, !!view && view.domStart > 0);
+    if (earlier) earlier.textContent = t("log_load_earlier");
+    toggleLogControl(latest, pagedBack);
+    if (latest) {
+      latest.textContent = newer > 0
+        ? t("log_jump_latest_count").replace("{count}", String(newer))
+        : t("log_jump_latest");
+    }
+    toggleLogControl(newLogs, buffered > 0);
+    if (newLogs) {
+      newLogs.textContent = buffered > 0
+        ? t("log_new_lines").replace("{count}", String(buffered)) : "";
+    }
+  }
+
+  function appendLogTail(view, options = {}) {
+    const log = $("#log");
+    if (!log || !view || view.rendering) return;
+    const visible = view.visible;
+    const from = view.domEnd;
+    const to = visible.length;
+    if (to <= from) return;
+    const follow = !!options.follow;
+    const anchor = follow ? null
+      : (options.anchor !== undefined ? options.anchor : captureLogAnchor(log, view));
+    const empty = log.querySelector(".log-empty");
     if (empty) empty.remove();
-    log.appendChild(fragment);
-    while (log.childElementCount > 6000) log.removeChild(log.firstElementChild);
-    if (checked("auto-scroll")) log.scrollTop = log.scrollHeight;
+    log.appendChild(logLinesFragment(visible, from, to, view.filter.highlighter));
+    view.domEnd = to;
+    let removed = 0;
+    const overflow = view.domEnd - view.domStart - LOG_PAGE_SIZE;
+    if (overflow > 0) {
+      const count = Math.min(overflow, log.children.length);
+      for (let index = 0; index < count; index += 1) log.removeChild(log.firstElementChild);
+      view.domStart += count;
+      removed = count;
+    }
+    state.logEmptyKey = "";
+    if (follow) log.scrollTop = log.scrollHeight;
+    else if (removed > 0) restoreLogAnchor(log, view, anchor);
+  }
+
+  function finishLogRender(view, scrollMode) {
+    const log = $("#log");
+    if (!log || state.logView !== view) return;
+    let follow = false;
+    if (view.pagedEnd == null && view.visible.length > view.domEnd) {
+      const autoScroll = checked("auto-scroll");
+      const pinned = scrollMode === "bottom" && view.autoFollow;
+      follow = pinned || (autoScroll && isLogNearBottom(log));
+      if (follow || !autoScroll) {
+        const pending = view.visible.length - view.domEnd;
+        if (pending > LOG_APPEND_SYNC_MAX) {
+          renderLogWindow({ scroll: follow ? "bottom" : "keep" });
+          return;
+        }
+        appendLogTail(view, { follow });
+      }
+    }
+    updateLogMeta();
+    // Showing the meta bar changes the log viewport height on first use, so
+    // pin the scroll position again after the layout update.
+    if ((scrollMode === "bottom" && view.autoFollow) || follow) {
+      log.scrollTop = log.scrollHeight;
+    }
+  }
+
+  function renderLogWindow(options = {}) {
+    const log = $("#log");
+    const view = state.logView;
+    if (!log || !view) return;
+    const scrollMode = options.scroll || "keep";
+    const anchor = scrollMode === "keep"
+      ? (options.anchor !== undefined ? options.anchor : captureLogAnchor(log, view))
+      : null;
+    cancelLogRender(view);
+    const token = view.token;
+    const range = logWindowRange(view);
+    view.domStart = range.start;
+    view.domEnd = range.start;
+    view.renderTarget = range.end;
+    view.rendering = true;
+    view.scrollMode = scrollMode;
+    view.autoFollow = true;
+    log.replaceChildren();
+    if (range.end <= range.start) {
+      view.rendering = false;
+      view.renderTarget = null;
+      showLogEmpty(state.logs.length ? "log_no_match" : "log_empty");
+      updateLogMeta();
+      return;
+    }
+    state.logEmptyKey = "";
+    const highlighter = view.filter.highlighter;
+    let firstChunk = true;
+    const applyScroll = () => {
+      if (scrollMode === "bottom") {
+        if (view.autoFollow) log.scrollTop = log.scrollHeight;
+      } else if (scrollMode === "top") {
+        if (firstChunk) log.scrollTop = 0;
+      } else if (firstChunk && anchor) {
+        restoreLogAnchor(log, view, anchor);
+      }
+    };
+    const step = () => {
+      if (state.logView !== view || view.token !== token) return;
+      const end = Math.min(view.renderTarget, view.domEnd + LOG_RENDER_CHUNK, view.visible.length);
+      if (end > view.domEnd) {
+        log.appendChild(logLinesFragment(view.visible, view.domEnd, end, highlighter));
+        view.domEnd = end;
+        applyScroll();
+        firstChunk = false;
+      }
+      if (view.domEnd < view.renderTarget && view.domEnd < view.visible.length) {
+        view.timer = scheduleLogChunk(step);
+        return;
+      }
+      view.timer = null;
+      view.rendering = false;
+      view.renderTarget = null;
+      finishLogRender(view, scrollMode);
+    };
+    step();
+  }
+
+  function flushPendingLogs() {
+    const log = $("#log");
+    const view = state.logView;
+    if (!log || !view || view.rendering) return;
+    if (view.pagedEnd != null) {
+      view.pagedEnd = null;
+      renderLogWindow({ scroll: "bottom" });
+      updateLogMeta();
+      return;
+    }
+    const pending = view.visible.length - view.domEnd;
+    if (pending <= 0) return;
+    if (pending > LOG_APPEND_SYNC_MAX) {
+      renderLogWindow({ scroll: "bottom" });
+      return;
+    }
+    appendLogTail(view, { follow: true });
+    updateLogMeta();
   }
 
   function reRenderLog() {
     const log = $("#log");
     if (!log) return;
+    resetLogView();
     const filter = compileLogFilter();
-    const visible = state.logs.filter(filter.matches);
-    const shown = visible.slice(-4000);
-    const fragment = document.createDocumentFragment();
-    shown.forEach((record) => {
-      const line = document.createElement("div");
-      line.className = `log-line ${record.level || "info"}`;
-      line.innerHTML = logLineHtml(record, filter.highlighter);
-      fragment.appendChild(line);
-    });
-    log.innerHTML = "";
-    if (!shown.length) {
-      log.innerHTML = `<div class="log-empty">${esc(state.logs.length
-        ? t("log_no_match") : t("log_empty"))}</div>`;
+    state.logView = newLogView(filter);
+    renderLogWindow({ scroll: checked("auto-scroll") ? "bottom" : "top" });
+    updateLogMeta();
+  }
+
+  function ingestLogRecords(records) {
+    const log = $("#log");
+    if (!log || !records || !records.length) return;
+    for (let index = 0; index < records.length; index += 1) state.logs.push(records[index]);
+    const trimmed = state.logs.length > LOG_MAX_RECORDS
+      ? state.logs.splice(0, state.logs.length - LOG_MAX_RECORDS) : [];
+    let view = state.logView;
+    if (!view) {
+      view = newLogView(compileLogFilter());
+      state.logView = view;
+      renderLogWindow({ scroll: checked("auto-scroll") ? "bottom" : "top" });
       return;
     }
-    log.appendChild(fragment);
-    if (checked("auto-scroll")) log.scrollTop = log.scrollHeight;
+    const autoScroll = checked("auto-scroll");
+    const nearBottom = isLogNearBottom(log);
+    const atLatest = view.pagedEnd == null;
+    const follow = atLatest && autoScroll && nearBottom;
+    const liveAppend = atLatest && (follow || !autoScroll);
+    let anchor = (!follow && view.domEnd > view.domStart)
+      ? captureLogAnchor(log, view) : null;
+    const dropped = trimLogVisible(view, trimmed);
+    if (anchor && dropped) {
+      anchor.index -= dropped;
+      if (anchor.index < view.domStart) anchor = null;
+    }
+    for (let index = 0; index < records.length; index += 1) {
+      if (view.filter.matches(records[index])) view.visible.push(records[index]);
+    }
+    if (!view.visible.length) {
+      resetLogView();
+      showLogEmpty(state.logs.length ? "log_no_match" : "log_empty");
+      updateLogMeta();
+      return;
+    }
+    if (!atLatest) {
+      if (view.pagedEnd != null && view.pagedEnd <= 0) {
+        view.pagedEnd = null;
+        renderLogWindow({ scroll: autoScroll ? "bottom" : "top" });
+        return;
+      }
+      if (dropped) restoreLogAnchor(log, view, anchor);
+      updateLogMeta();
+      return;
+    }
+    if (view.rendering) {
+      updateLogMeta();
+      return;
+    }
+    if (liveAppend) {
+      const pending = view.visible.length - view.domEnd;
+      if (pending > 0) {
+        if (pending > LOG_APPEND_SYNC_MAX || pending > LOG_PAGE_SIZE) {
+          renderLogWindow({ scroll: follow ? "bottom" : "keep", anchor: anchor || undefined });
+          return;
+        }
+        appendLogTail(view, { follow, anchor: anchor || undefined });
+      } else if (dropped) {
+        restoreLogAnchor(log, view, anchor);
+      }
+    } else if (dropped) {
+      restoreLogAnchor(log, view, anchor);
+    }
+    updateLogMeta();
   }
 
   function appendLogs(records) {
-    const list = records || [];
-    if (!list.length) return;
-    list.forEach((record) => state.logs.push(record));
-    if (state.logs.length > 30000) state.logs.splice(0, state.logs.length - 30000);
-    appendLogRecords(list);
+    ingestLogRecords(records || []);
   }
 
   function appendSystem(text, level = "info") {
     const records = [];
     String(text || "").split("\n").forEach((line) => {
       if (!line.trim()) return;
-      const record = {
+      records.push({
         seq: `local-${++state.localSeq}`, time: nowTime(),
         level, tag: level === "error" ? "[-]" : level === "warn" ? "[!]" :
           level === "good" ? "[+]" : "[*]", text: line,
-      };
-      state.logs.push(record);
-      records.push(record);
+      });
     });
-    if (records.length) appendLogRecords(records);
+    if (records.length) ingestLogRecords(records);
+  }
+
+  function logExportText() {
+    return state.logs.map((record) =>
+      `${record.time || ""} ${record.tag || ""} ${record.text}`).join("\n");
   }
 
   /* --------------------------------------------------------------- jobs */
@@ -1752,7 +2140,9 @@
       state.jobCurrent = "";
       state.logs = [];
       state.artifacts = [];
-      $("#log").innerHTML = `<div class="log-empty">${esc(t("log_empty"))}</div>`;
+      resetLogView();
+      showLogEmpty("log_empty");
+      updateLogMeta();
       renderArtifacts(null, []);
       setText("#artifact-count", "0");
       resetFindings();
@@ -2898,7 +3288,9 @@
     state.logs = [];
     state.artifacts = [];
     state.jobMeta = null;
-    $("#log").innerHTML = `<div class="log-empty">${esc(t("log_empty"))}</div>`;
+    resetLogView();
+    showLogEmpty("log_empty");
+    updateLogMeta();
     renderArtifacts(job, []);
     setText("#artifact-count", "0");
     resetFindings();
@@ -5887,17 +6279,90 @@
     $("#log-search").addEventListener("input", debounce(reRenderLog, 180));
     $("#log-filter").addEventListener("change", reRenderLog);
     $("#log-level").addEventListener("change", reRenderLog);
+    $("#auto-scroll").addEventListener("change", () => {
+      const view = state.logView;
+      const log = $("#log");
+      if (!view || !log) return;
+      if (checked("auto-scroll")) {
+        if (view.pagedEnd != null) {
+          view.pagedEnd = null;
+          renderLogWindow({ scroll: "bottom" });
+          updateLogMeta();
+          return;
+        }
+        flushPendingLogs();
+        if (view.visible.length) log.scrollTop = log.scrollHeight;
+        return;
+      }
+      if (view.pagedEnd != null) {
+        updateLogMeta();
+        return;
+      }
+      const pending = view.rendering ? 0 : view.visible.length - view.domEnd;
+      if (pending > 0) {
+        if (pending > LOG_APPEND_SYNC_MAX) {
+          renderLogWindow({ scroll: "keep" });
+        } else {
+          appendLogTail(view, { follow: false });
+          updateLogMeta();
+        }
+      } else {
+        updateLogMeta();
+      }
+    });
+    $("#log").addEventListener("scroll", () => {
+      const view = state.logView;
+      if (!view) return;
+      const log = $("#log");
+      if (view.rendering) {
+        if (view.scrollMode === "bottom" && view.autoFollow && !isLogNearBottom(log)) {
+          view.autoFollow = false;
+        }
+        return;
+      }
+      if (view.pagedEnd != null) return;
+      if (view.visible.length <= view.domEnd) return;
+      if (!isLogNearBottom(log)) return;
+      flushPendingLogs();
+    });
     $("#log").addEventListener("click", (event) => {
       const link = event.target.closest(".frame-link");
       if (link) openPacket(link.dataset.frame);
     });
+    $("#log-load-earlier").addEventListener("click", () => {
+      const view = state.logView;
+      if (!view || view.domStart <= 0) return;
+      view.pagedEnd = view.domStart;
+      renderLogWindow({ scroll: "bottom" });
+      updateLogMeta();
+    });
+    $("#log-latest").addEventListener("click", () => {
+      const view = state.logView;
+      if (!view) return;
+      view.pagedEnd = null;
+      renderLogWindow({ scroll: "bottom" });
+      updateLogMeta();
+    });
+    $("#log-new-logs").addEventListener("click", () => {
+      flushPendingLogs();
+    });
     $("#clear-log").addEventListener("click", () => {
       state.logs = [];
-      $("#log").innerHTML = `<div class="log-empty">${esc(t("log_cleared"))}</div>`;
+      resetLogView();
+      showLogEmpty("log_cleared");
+      updateLogMeta();
+    });
+    $("#copy-log").addEventListener("click", async () => {
+      const text = logExportText();
+      try {
+        await navigator.clipboard.writeText(text || msg("（无日志）", "(no logs)"));
+        toast(t("log_copied"), "good", 1600);
+      } catch (error) {
+        toast(t("log_copy_failed"), "warn");
+      }
     });
     $("#download-log").addEventListener("click", () => {
-      const text = state.logs.map((record) =>
-        `${record.time || ""} ${record.tag || ""} ${record.text}`).join("\n");
+      const text = logExportText();
       downloadText(`fnet-log-${Date.now()}.txt`, text || msg("（无日志）", "(no logs)"));
     });
 
