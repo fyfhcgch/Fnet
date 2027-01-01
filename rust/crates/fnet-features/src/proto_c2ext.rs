@@ -3257,7 +3257,7 @@ fn analyze_meterpreter_tcp(
 pub fn analyze(ctx: &mut FeatureContext) {
     let keys = load_keys(ctx);
     let http_fields: Vec<String> = HTTP_FIELDS.iter().map(|field| field.to_string()).collect();
-    let reqs = query_cache::rows(ctx, &http_fields, "http.request", 100_000, None);
+    let reqs = query_cache::http_request_rows(ctx, &http_fields, 100_000);
     let resp_fields: Vec<String> = RESP_FIELDS.iter().map(|field| field.to_string()).collect();
     let mut resps: HashMap<String, Vec<String>> = HashMap::new();
     for raw in query_cache::rows(ctx, &resp_fields, "http.response", 100_000, None) {

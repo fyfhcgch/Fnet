@@ -10,7 +10,8 @@ use fnet_core::pcap::{hex_to_bytes, payload_text_bytes};
 use regex::Regex;
 
 use crate::auth_ntlm::{b64_loose, extract_messages, parse_type2, parse_type3};
-use crate::common::{clean_cell, tshark_rows};
+use crate::common::clean_cell;
+use crate::query_cache;
 use crate::crypto_w1e::{aes_cbc_decrypt, hmac_md5, nt_hash, rc4, utf16le};
 
 pub const FIELDS: &[&str] = &[
@@ -207,7 +208,7 @@ struct BodyItem {
 
 pub fn decrypt(ctx: &mut FeatureContext) {
     let field_list: Vec<String> = FIELDS.iter().map(|field| field.to_string()).collect();
-    let rows = tshark_rows(ctx, &field_list, "http", 100_000, None);
+    let rows = query_cache::rows(ctx, &field_list, "http", 100_000, None);
     if rows.is_empty() {
         ctx.report("没有发现 HTTP/WinRM 流量", "warn");
         return;

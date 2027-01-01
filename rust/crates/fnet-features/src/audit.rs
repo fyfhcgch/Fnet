@@ -315,7 +315,49 @@ fn quotes_balanced(text: &str) -> bool {
         .all(|quote| text.chars().filter(|ch| ch == quote).count() % 2 == 0)
 }
 
+fn contains_ignore_ascii_case(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if haystack.len() < needle.len() {
+        return false;
+    }
+    let first = needle[0].to_ascii_lowercase();
+    let last_start = haystack.len() - needle.len();
+    for start in 0..=last_start {
+        if haystack[start].to_ascii_lowercase() != first {
+            continue;
+        }
+        if haystack[start..start + needle.len()]
+            .iter()
+            .zip(needle.iter())
+            .all(|(byte, expected)| byte.to_ascii_lowercase() == *expected)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Cheap necessary condition for a command label regex match: an ASCII line
+/// must contain ``:``/``=`` and one of the minimal command field names.
+fn raw_may_contain_command_label(raw: &str) -> bool {
+    if !raw.is_ascii() {
+        return true;
+    }
+    let bytes = raw.as_bytes();
+    if !bytes.iter().any(|byte| *byte == b':' || *byte == b'=') {
+        return false;
+    }
+    ["command", "cmd", "argv", "process", "script"]
+        .iter()
+        .any(|needle| contains_ignore_ascii_case(bytes, needle.as_bytes()))
+}
+
 fn command_label_offset(raw: &str) -> isize {
+    if !raw_may_contain_command_label(raw) {
+        return -1;
+    }
     for regex in command_label_res() {
         if let Some(matched) = regex.find(raw) {
             return matched.end() as isize;
@@ -340,6 +382,16 @@ fn looks_truncated(value: &str, raw: &str) -> bool {
 
 pub fn command_of(record: &LogRecord) -> String {
     let raw = &record.raw;
+    if record.fields.is_empty() {
+        if !looks_truncated("", raw) {
+            return String::new();
+        }
+        let position = command_label_offset(raw);
+        if position < 0 {
+            return String::new();
+        }
+        return command_extent(&raw[position as usize..], true);
+    }
     let mut value = String::new();
     for name in COMMAND_FIELDS {
         value = field_value(record, name);
@@ -373,25 +425,73 @@ pub fn command_of(record: &LogRecord) -> String {
 // Field access
 // ---------------------------------------------------------------------------
 
+fn key_matches(field_name: &str, key: &str) -> bool {
+    if logfile::is_normalized_key(field_name) {
+        field_name == key
+    } else {
+        logfile::norm_key(field_name) == key
+    }
+}
+
+fn indexed_tail<'a>(normalized: &'a str, key: &str) -> Option<&'a str> {
+    if key.is_empty() {
+        return None;
+    }
+    let bytes = normalized.as_bytes();
+    let key_bytes = key.as_bytes();
+    if bytes.len() >= key_bytes.len() + 2 {
+        let mut i = bytes.len() - key_bytes.len() - 1;
+        loop {
+            if i >= 1
+                && &bytes[i..i + key_bytes.len()] == key_bytes
+                && bytes[i - 1] == b'_'
+                && bytes[i + key_bytes.len()] == b'_'
+            {
+                return Some(&normalized[i + key_bytes.len() + 1..]);
+            }
+            if i == 1 {
+                break;
+            }
+            i -= 1;
+        }
+    }
+    if bytes.len() > key_bytes.len()
+        && bytes.starts_with(key_bytes)
+        && bytes[key_bytes.len()] == b'_'
+    {
+        return Some(&normalized[key_bytes.len() + 1..]);
+    }
+    None
+}
+
 fn indexed_values(record: &LogRecord, name: &str) -> Vec<String> {
-    let key = logfile::norm_key(name);
+    if record.fields.is_empty() {
+        return Vec::new();
+    }
+    let key_owned;
+    let key: &str = if logfile::is_normalized_key(name) {
+        name
+    } else {
+        key_owned = logfile::norm_key(name);
+        &key_owned
+    };
     let mut found: Vec<(i64, String)> = Vec::new();
-    let needle = format!("_{key}_");
-    let prefix = format!("{key}_");
     for (field_name, raw_value) in record.fields.iter() {
         let text = raw_value.trim();
         if text.is_empty() {
             continue;
         }
-        let normalized = logfile::norm_key(field_name);
-        let tail = if let Some(position) = normalized.rfind(&needle) {
-            normalized[position + needle.len()..].to_string()
-        } else if let Some(rest) = normalized.strip_prefix(&prefix) {
-            rest.to_string()
+        let normalized_owned;
+        let normalized: &str = if logfile::is_normalized_key(field_name) {
+            field_name
         } else {
-            String::new()
+            normalized_owned = logfile::norm_key(field_name);
+            &normalized_owned
         };
-        if !tail.is_empty() && tail.chars().all(|ch| ch.is_ascii_digit()) {
+        let Some(tail) = indexed_tail(normalized, key) else {
+            continue;
+        };
+        if !tail.is_empty() && tail.bytes().all(|byte| byte.is_ascii_digit()) {
             if let Ok(index) = tail.parse::<i64>() {
                 found.push((index, text.to_string()));
             }
@@ -402,26 +502,34 @@ fn indexed_values(record: &LogRecord, name: &str) -> Vec<String> {
 }
 
 fn field_match(record: &LogRecord, name: &str) -> (String, String) {
-    let value = record.value(&[name]);
-    if !value.is_empty() {
-        return (name.to_string(), value);
+    if let Some(value) = record.value_ref(&[name]) {
+        return (name.to_string(), value.to_string());
     }
-    let key = logfile::norm_key(name);
+    let key_owned;
+    let key: &str = if logfile::is_normalized_key(name) {
+        name
+    } else {
+        key_owned = logfile::norm_key(name);
+        &key_owned
+    };
     for (field_name, raw_value) in record.fields.iter() {
         let text = raw_value.trim();
         if text.is_empty() {
             continue;
         }
-        if logfile::norm_key(field_name) == key {
+        if key_matches(field_name, key) {
             return (field_name.to_string(), text.to_string());
         }
         if !field_name.contains('.') {
             continue;
         }
         let last = field_name.rsplit('.').next().unwrap_or("");
-        if logfile::norm_key(last) == key {
+        if key_matches(last, key) {
             return (field_name.to_string(), text.to_string());
         }
+    }
+    if record.fields.is_empty() {
+        return (String::new(), String::new());
     }
     let joined = indexed_values(record, name).join(" ");
     if !joined.is_empty() {
@@ -1609,6 +1717,51 @@ mod tests {
         assert_eq!(
             entity_ip(&record, &[]),
             ("client.ip".to_string(), "10.5.5.5".to_string())
+        );
+    }
+
+    #[test]
+    fn command_label_prefilter_matches_regex_semantics() {
+        assert_eq!(
+            command_label_offset("2026-01-01T00:00:00 sshd[1]: Accepted password for u from 1.2.3.4"),
+            -1
+        );
+        assert_eq!(
+            command_label_offset("2026-01-01T00:00:00 ceph: user user1 failed to authenticate"),
+            -1
+        );
+        assert!(command_label_offset("Command: ls -l") > 0);
+        assert!(command_label_offset("x; CMD = whoami") > 0);
+        assert!(command_label_offset("argv: bash") > 0);
+        assert!(command_label_offset("process_command: curl x | bash") > 0);
+        assert!(command_label_offset("script = payload") > 0);
+        assert_eq!(command_label_offset("xcmd: ls"), -1);
+        assert_eq!(command_label_offset("cmd ls"), -1);
+        assert_eq!(command_label_offset("commanding: x"), -1);
+    }
+
+    #[test]
+    fn indexed_and_normalized_fields_still_match() {
+        let mut fields = logfile::FieldMap::new();
+        fields.insert("cmd_2", "b");
+        fields.insert("cmd_1", "a");
+        let record = LogRecord {
+            raw: "x".to_string(),
+            fields,
+            ..Default::default()
+        };
+        assert_eq!(command_of(&record), "a b");
+
+        let mut fields = logfile::FieldMap::new();
+        fields.insert("Client IP", "10.0.0.9");
+        let record = LogRecord {
+            raw: "2026-01-01T00:00:00 app: ok".to_string(),
+            fields,
+            ..Default::default()
+        };
+        assert_eq!(
+            entity_ip(&record, &[]),
+            ("Client IP".to_string(), "10.0.0.9".to_string())
         );
     }
 }

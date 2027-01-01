@@ -22,6 +22,26 @@ const MAX_CACHE_BYTES: usize = 160 * 1024 * 1024;
 
 fn superset_fields(display_filter: &str) -> &'static [&'static str] {
     match display_filter {
+        "http" => &[
+            "frame.number",
+            "tcp.stream",
+            "http.request.method",
+            "http.host",
+            "http.request.uri",
+            "http.request.full_uri",
+            "http.user_agent",
+            "http.cookie",
+            "http.authorization",
+            "http.www_authenticate",
+            "http.response.code",
+            "http.content_type",
+            "http.referer",
+            "http.response_in",
+            "http.request_in",
+            "http.file_data",
+            "urlencoded-form.key",
+            "urlencoded-form.value",
+        ],
         "http.request" => &[
             "frame.number",
             "tcp.stream",
@@ -193,7 +213,7 @@ fn superset_limit(display_filter: &str) -> usize {
     match display_filter {
         "tls.handshake" => 2_000_000,
         "tcp" => 400_000,
-        "http.request" | "http.response" | "udp" | "icmp" | "dns" | "ip" => 200_000,
+        "http" | "http.request" | "http.response" | "udp" | "icmp" | "dns" | "ip" => 200_000,
         "smtp" | "mysql" | "quic" | "tcp.len > 0" => 100_000,
         "modbus" => 50_000,
         _ => 0,
@@ -574,6 +594,22 @@ pub fn derived_rows(
     projected
 }
 
+/// HTTP request rows derived from the shared `http` superset query.
+///
+/// tshark's `http.request` display filter selects the request frames of the
+/// `http` dissector, which are exactly the rows carrying `http.request.method`
+/// (responses may repeat `http.request.uri`/`http.request_in`, but not the
+/// method).  Deriving them avoids a second full-capture tshark run.
+pub fn http_request_rows(
+    ctx: &FeatureContext,
+    fields: &[String],
+    limit: usize,
+) -> Vec<Vec<String>> {
+    derived_rows(ctx, "http", "http.request", fields, limit, None, |row| {
+        row.has("http.request.method")
+    })
+}
+
 /// Python ``str.splitlines()`` (splits on the Unicode line boundaries).
 fn python_splitlines(text: &str) -> Vec<&str> {
     let mut lines: Vec<&str> = Vec::new();
@@ -688,5 +724,51 @@ mod tests {
         assert!(view.occurrence_contains("tls.handshake.type", "11"));
         assert!(!view.occurrence_contains("tls.handshake.type", "8"));
         assert_eq!(view.get("missing"), "");
+    }
+
+    #[test]
+    fn http_superset_covers_http_and_request_fields() {
+        let superset = superset_fields("http");
+        assert_eq!(superset_limit("http"), 200_000);
+        for field in crate::http::FIELDS
+            .iter()
+            .chain(crate::proto_winrm::FIELDS.iter())
+            .chain(superset_fields("http.request").iter())
+        {
+            assert!(superset.contains(field), "http superset missing {field}");
+        }
+    }
+
+    #[test]
+    fn http_request_keep_predicate_excludes_responses() {
+        let fields: Vec<String> = [
+            "http.request.method",
+            "http.request.uri",
+            "http.response.code",
+        ]
+        .iter()
+        .map(|item| item.to_string())
+        .collect();
+        let rows = vec![
+            vec![
+                "GET".to_string(),
+                "/admin/".to_string(),
+                String::new(),
+            ],
+            vec![
+                String::new(),
+                "/admin/".to_string(),
+                "200".to_string(),
+            ],
+        ];
+        let keep = |row: &RowRef<'_>| row.has("http.request.method");
+        let out = project_rows(
+            &fields,
+            &rows,
+            &["http.request.uri".to_string()],
+            10,
+            Some(&keep),
+        );
+        assert_eq!(out, vec![vec!["/admin/".to_string()]]);
     }
 }
