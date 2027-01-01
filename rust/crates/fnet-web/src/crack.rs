@@ -593,7 +593,15 @@ impl CrackManager {
         let task_id = task.lock().id.clone();
         self.tasks.lock().insert(task_id, task.clone());
         let worker = task.clone();
-        thread::spawn(move || run_crack_task(worker, argv));
+        let spawned = thread::Builder::new()
+            .name("fnet-crack".into())
+            .spawn(move || run_crack_task(worker, argv));
+        if let Err(err) = spawned {
+            let mut guard = task.lock();
+            guard.status = "error".into();
+            guard.error = format!("无法启动破解线程: {err}");
+            guard.finished = Some(Instant::now());
+        }
         let dict = task.lock().as_dict();
         Ok(dict)
     }
@@ -1209,7 +1217,15 @@ impl NtlmCrackManager {
         let task_id = task.lock().id.clone();
         self.tasks.lock().insert(task_id, task.clone());
         let worker = task.clone();
-        thread::spawn(move || run_ntlm_task(worker));
+        let spawned = thread::Builder::new()
+            .name("fnet-ntlmcrack".into())
+            .spawn(move || run_ntlm_task(worker));
+        if let Err(err) = spawned {
+            let mut guard = task.lock();
+            guard.status = "error".into();
+            guard.error = format!("无法启动破解线程: {err}");
+            guard.finished = Some(Instant::now());
+        }
         let dict = task.lock().as_dict();
         Ok(dict)
     }

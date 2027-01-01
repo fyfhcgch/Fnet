@@ -10,6 +10,7 @@
 pub mod crack;
 pub mod live;
 pub mod mcp;
+pub mod output;
 pub mod pcapoip;
 pub mod services;
 
@@ -2113,6 +2114,12 @@ async fn log_endpoint(
 // Downloads / findings / report / packet
 // ---------------------------------------------------------------------------
 
+fn header_value_or(value: &str, fallback: &'static str) -> HeaderValue {
+    value
+        .parse::<HeaderValue>()
+        .unwrap_or_else(|_| HeaderValue::from_static(fallback))
+}
+
 fn file_download_response(bytes: Vec<u8>, filename: &str, content_type: &str, inline: bool) -> Response {
     let disposition = if inline { "inline" } else { "attachment" };
     let encoded = percent_encode(filename);
@@ -2172,14 +2179,21 @@ fn stream_file_response(path: PathBuf, filename: &str, content_type: &str, inlin
     let mut response = Response::new(Body::from_stream(stream));
     *response.status_mut() = StatusCode::OK;
     let headers = response.headers_mut();
-    headers.insert(CONTENT_TYPE, content_type.parse().unwrap());
+    headers.insert(
+        CONTENT_TYPE,
+        header_value_or(content_type, "application/octet-stream"),
+    );
     headers.insert(
         CONTENT_DISPOSITION,
-        format!("{disposition}; filename*=UTF-8''{encoded}")
-            .parse()
-            .unwrap(),
+        header_value_or(
+            &format!("{disposition}; filename*=UTF-8''{encoded}"),
+            "attachment",
+        ),
     );
-    headers.insert(CONTENT_LENGTH, length.to_string().parse().unwrap());
+    headers.insert(
+        CONTENT_LENGTH,
+        header_value_or(&length.to_string(), "0"),
+    );
     headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     apply_security_headers(headers);
     response
@@ -2341,9 +2355,9 @@ async fn report_endpoint(
         if rendered.content_type.starts_with("text/html") {
             response.headers_mut().insert(
                 "content-security-policy",
-                "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'"
-                    .parse()
-                    .unwrap(),
+                HeaderValue::from_static(
+                    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'",
+                ),
             );
         }
         response
@@ -2521,9 +2535,9 @@ async fn batch_report(
         if content_type.starts_with("text/html") {
             response.headers_mut().insert(
                 "content-security-policy",
-                "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'"
-                    .parse()
-                    .unwrap(),
+                HeaderValue::from_static(
+                    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'",
+                ),
             );
         }
         response
@@ -5094,6 +5108,17 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(state)
 }
 
+fn announce_startup(local: &str, token: &str, mut writer: impl Write) -> output::WriteOutcome {
+    let outcome = output::write_line(
+        &mut writer,
+        &format!("Fnet WebUI 已启动: http://{local}"),
+    );
+    if !outcome.is_ok() {
+        return outcome;
+    }
+    output::write_line(&mut writer, &format!("访问令牌: {token}"))
+}
+
 pub async fn serve(state: AppState, host: &str, port: u16) -> Result<(), String> {
     let bind_host = if host.is_empty() { "127.0.0.1" } else { host };
     let addr: SocketAddr = format!("{bind_host}:{port}")
@@ -5106,8 +5131,7 @@ pub async fn serve(state: AppState, host: &str, port: u16) -> Result<(), String>
         .local_addr()
         .map(|addr| addr.to_string())
         .unwrap_or_else(|_| format!("{bind_host}:{port}"));
-    println!("Fnet WebUI 已启动: http://{local}");
-    println!("访问令牌: {}", state.token);
+    let _ = announce_startup(&local, &state.token, std::io::stdout().lock());
     let shutdown = state.shutdown.clone();
     let router = build_router(state);
     axum::serve(listener, router)
@@ -5156,10 +5180,12 @@ pub fn serve_blocking_with(
     if open_browser {
         let host = if host.is_empty() { "127.0.0.1" } else { host };
         let url = format!("http://{host}:{port}/");
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(400));
-            services::open_url(&url);
-        });
+        let _ = std::thread::Builder::new()
+            .name("fnet-open-browser".into())
+            .spawn(move || {
+                std::thread::sleep(Duration::from_millis(400));
+                services::open_url(&url);
+            });
     }
     let live = state.live.clone();
     let result = runtime.block_on(serve(state, host, port));
@@ -7975,5 +8001,58 @@ mod tests {
             hints["sources"]["session_key"],
             "上次 SMB3 解密（smb3_keys.txt）"
         );
+    }
+
+    #[test]
+    fn startup_banner_is_pipe_safe() {
+        let mut buffer = Vec::new();
+        assert_eq!(
+            announce_startup("127.0.0.1:8765", "token123", &mut buffer),
+            output::WriteOutcome::Ok
+        );
+        assert_eq!(
+            String::from_utf8(buffer).unwrap(),
+            "Fnet WebUI 已启动: http://127.0.0.1:8765\n访问令牌: token123\n"
+        );
+
+        struct BrokenPipe;
+        impl Write for BrokenPipe {
+            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "closed",
+                ))
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        assert_eq!(
+            announce_startup("127.0.0.1:8765", "token123", BrokenPipe),
+            output::WriteOutcome::BrokenPipe
+        );
+    }
+
+    #[tokio::test]
+    async fn stream_file_response_handles_invalid_header_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data.bin");
+        fs::write(&path, b"payload").unwrap();
+        let response = stream_file_response(
+            path,
+            "数据\n.bin",
+            "invalid/content\ntype",
+            false,
+        );
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(CONTENT_TYPE).unwrap(),
+            "application/octet-stream"
+        );
+        assert_eq!(response.headers().get(CONTENT_LENGTH).unwrap(), "7");
+        assert!(response.headers().get(CONTENT_DISPOSITION).is_some());
+        assert_eq!(body_bytes(response).await, b"payload");
     }
 }
