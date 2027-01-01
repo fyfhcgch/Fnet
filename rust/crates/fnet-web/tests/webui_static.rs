@@ -167,3 +167,55 @@ fn i18n_dictionaries_cover_static_keys_and_match_each_other() {
         assert!(en.contains(key), "missing en key {key}");
     }
 }
+
+#[test]
+fn follow_stream_controls_and_i18n_are_present() {
+    assert!(INDEX_HTML.contains("id=\"packet-stream\""));
+    assert!(INDEX_HTML.contains("data-i18n=\"packet_stream\""));
+    for marker in [
+        "followPacketStream",
+        "renderPacketStream",
+        "copyPacketStream",
+        "downloadPacketStream",
+        "packet-stream-panel",
+        "data-stream-action=\"copy\"",
+        "data-stream-action=\"download\"",
+        "data-stream-action=\"retry\"",
+        "class=\"stream-pre\"",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "app.js is missing follow stream marker {marker}"
+        );
+    }
+    for marker in [".stream-panel", ".stream-head", ".stream-actions", ".stream-pre", ".stream-warn", ".stream-error"] {
+        assert!(
+            STYLE_CSS.contains(marker),
+            "style.css is missing follow stream marker {marker}"
+        );
+    }
+    let zh = dictionary_keys(i18n_section(APP_JS, "zh"));
+    let en = dictionary_keys(i18n_section(APP_JS, "en"));
+    for key in [
+        "packet_stream",
+        "packet_stream_title",
+        "packet_stream_loading",
+        "packet_stream_failed",
+        "packet_stream_retry",
+        "packet_stream_ascii",
+        "packet_stream_raw",
+        "packet_stream_number",
+        "packet_stream_bytes",
+        "packet_stream_truncated",
+        "packet_stream_empty",
+        "packet_stream_copy",
+        "packet_stream_download",
+        "packet_stream_copied",
+        "packet_stream_copy_failed",
+        "packet_stream_downloaded",
+        "packet_stream_content_label",
+    ] {
+        assert!(zh.contains(key), "missing zh key {key}");
+        assert!(en.contains(key), "missing en key {key}");
+    }
+}
