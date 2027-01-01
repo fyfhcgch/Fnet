@@ -57,7 +57,7 @@ use crate::crack::{CrackManager, NtlmCrackManager};
 use crate::live::LiveCapture;
 
 pub const MAX_JSON: usize = 4 * 1024 * 1024;
-pub const MAX_DECODE_TEXT: usize = 2 * 1024 * 1024;
+pub const MAX_DECODE_TEXT: usize = services::DECODE_MAX_BYTES;
 
 const SMB_HINT_FIELDS: &[&str] = &["password", "nt_hash", "session_key", "user", "domain", "stream"];
 const SMB_HINT_LABELS: &[(&str, &str)] = &[
@@ -3565,7 +3565,7 @@ async fn decode_endpoint(
         Err(resp) => return resp,
     };
     let text = value_text(data.get("text"));
-    if text.len() > MAX_DECODE_TEXT {
+    if services::decode_text_exceeds_limit(&text) {
         return error_response(StatusCode::BAD_REQUEST, "文本过长（上限 2 MiB）");
     }
     run_blocking(move || json_reply(services::decode_text(&text))).await
@@ -7037,7 +7037,8 @@ mod tests {
                 "compare_jobs",
                 "get_report",
                 "resume_job",
-                "list_jobs"
+                "list_jobs",
+                "decode"
             ]
         );
         let response = server

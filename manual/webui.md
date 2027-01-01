@@ -124,6 +124,7 @@ TCP 流与密码。
 日志与分析结果中的“帧 N”是按钮：
 
 - 弹窗显示该帧的摘要、前后文帧和 `tshark -V` 解码详情
+- “跟随流”可查看该帧所属 TCP/UDP 流的 ASCII 文本或 Raw 十六进制内容，支持复制与下载
 - 可一键导出包含上下文的小 pcapng 片段
 - 检测到 Wireshark 时可直接打开对应帧
 
@@ -211,6 +212,8 @@ TCP 流与密码。
 - WebUI 响应带 `X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options`、
   `Permissions-Policy` 安全头；`/api/*` 与首页禁止缓存，静态资源用 ETag 校验
   热更新（未变更返回 304）
+- 默认回环绑定只接受 `localhost`/`127.0.0.1`/`[::1]` 的 Host，并拒绝跨站 Origin
+  写请求；本机反代自定义域名可在配置里添加 `allowed_hosts`，代理需保留 Host 头
 
 需要一次分析多个抓包时，用“批量队列”；想写脚本或在没有图形界面的机器上运行，
 请看[命令行]({{ '/manual/cli/' | relative_url }})。

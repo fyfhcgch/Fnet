@@ -924,6 +924,12 @@ fn mcp_stdio_cli_handles_initialize_tools_and_analyze() {
             "jsonrpc": "2.0", "id": 7, "method": "tools/call",
             "params": {"name": "get_report", "arguments": {}}
         }),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 8, "method": "tools/call",
+            "params": {"name": "decode", "arguments": {
+                "text": "ZmxhZ3ttY3Bfc3RkaW9fZGVjb2RlfQ=="
+            }}
+        }),
     ];
     let mut child = Command::new(env!("CARGO_BIN_EXE_fnet"))
         .current_dir(repo_root())
@@ -983,7 +989,8 @@ fn mcp_stdio_cli_handles_initialize_tools_and_analyze() {
             "compare_jobs",
             "get_report",
             "resume_job",
-            "list_jobs"
+            "list_jobs",
+            "decode"
         ]
     );
 
@@ -1030,4 +1037,16 @@ fn mcp_stdio_cli_handles_initialize_tools_and_analyze() {
     assert_eq!(report["ok"], true);
     assert_eq!(report["format"], "markdown");
     assert!(report["content"].as_str().unwrap().contains("Fnet 分析报告"));
+
+    let decoded: Value = serde_json::from_str(
+        by_id(8)["result"]["content"][0]["text"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(decoded["ok"], true, "{decoded}");
+    assert_eq!(by_id(8)["result"]["isError"], false);
+    assert!(decoded["flags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|flag| flag == "flag{mcp_stdio_decode}"));
 }
