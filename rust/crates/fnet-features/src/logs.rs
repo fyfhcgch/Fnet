@@ -584,13 +584,30 @@ impl Entry {
 const IP_DIM_KEYS: &[&str] = &["ip", "client_ip", "src_ip", "remote_ip", "source_ip"];
 const SUBNET_DIM_KEYS: &[&str] = &["client_ip", "ip", "src_ip", "remote_ip", "source_ip"];
 
+fn can_match_normalized_key(name: &str) -> bool {
+    name.bytes()
+        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
 fn first_value_for_keys<'a>(record: &'a LogRecord, keys: &[&str]) -> Option<&'a str> {
-    for key in keys {
-        if let Some(value) = record.value_for_key(key) {
-            return Some(value);
+    let mut best: Option<(usize, &'a str)> = None;
+    for (field_name, raw_value) in record.fields.iter() {
+        let Some(position) = keys.iter().position(|key| *key == field_name) else {
+            continue;
+        };
+        if best.map_or(false, |(best_position, _)| best_position <= position) {
+            continue;
+        }
+        let trimmed = raw_value.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        best = Some((position, trimmed));
+        if position == 0 {
+            break;
         }
     }
-    None
+    best.map(|(_, value)| value)
 }
 
 fn add_aggregate_value(
@@ -885,6 +902,15 @@ pub fn entity_stats(
 }
 
 fn buckets(log: &LogFile, max_buckets: usize) -> Vec<(f64, usize)> {
+    if let Some(cached) = log.cached_buckets(max_buckets) {
+        return cached.to_vec();
+    }
+    let computed = compute_buckets(log, max_buckets);
+    log.cache_buckets(max_buckets, computed.clone());
+    computed
+}
+
+fn compute_buckets(log: &LogFile, max_buckets: usize) -> Vec<(f64, usize)> {
     let mut stamped = 0usize;
     let mut start = f64::INFINITY;
     let mut end = f64::NEG_INFINITY;
@@ -1116,6 +1142,8 @@ fn collect_summary_data<'a>(log: &'a LogFile) -> SummaryData<'a> {
     let mut first_source_time: FxHashMap<&'a str, &'a str> = FxHashMap::default();
     let mut fields: Vec<String> = Vec::new();
     let mut known_fields: FxHashSet<&'a str> = FxHashSet::default();
+    let mut values_by_field: FxHashMap<&'a str, Vec<&'a str>> = FxHashMap::default();
+    let mut single_pass_fields = true;
     for record in &log.records {
         if let Some(epoch) = record.epoch {
             match first {
@@ -1158,33 +1186,57 @@ fn collect_summary_data<'a>(log: &'a LogFile) -> SummaryData<'a> {
         first_source_time
             .entry(source_name)
             .or_insert(record.time.as_str());
-        for (field_name, _) in record.fields.iter() {
+        for (field_name, raw_value) in record.fields.iter() {
             if known_fields.insert(field_name) {
+                if fields.len() >= 40 {
+                    single_pass_fields = false;
+                    values_by_field.clear();
+                }
                 fields.push(field_name.to_string());
+            }
+            if single_pass_fields && can_match_normalized_key(field_name) {
+                let trimmed = raw_value.trim();
+                if !trimmed.is_empty() {
+                    values_by_field
+                        .entry(field_name)
+                        .or_default()
+                        .push(trimmed);
+                }
             }
         }
     }
     let top_fields: Vec<&str> = fields.iter().take(40).map(String::as_str).collect();
     let mut field_rows: Vec<Vec<String>> = Vec::new();
     if !top_fields.is_empty() {
-        let mut key_indices: FxHashMap<String, Vec<usize>> = FxHashMap::default();
-        for (index, name) in top_fields.iter().enumerate() {
-            key_indices
-                .entry(logfile::norm_key(name))
-                .or_default()
-                .push(index);
-        }
+        let keys: Vec<String> = top_fields
+            .iter()
+            .map(|name| logfile::norm_key(name))
+            .collect();
         let mut values_per_field: Vec<Vec<&'a str>> =
             (0..top_fields.len()).map(|_| Vec::new()).collect();
-        for record in &log.records {
-            for (field_name, raw_value) in record.fields.iter() {
-                let trimmed = raw_value.trim();
-                if trimmed.is_empty() {
-                    continue;
+        if single_pass_fields {
+            for index in 0..top_fields.len() {
+                if let Some(previous) = keys[..index].iter().position(|key| *key == keys[index]) {
+                    values_per_field[index] = values_per_field[previous].clone();
+                } else if let Some(values) = values_by_field.remove(keys[index].as_str()) {
+                    values_per_field[index] = values;
                 }
-                if let Some(indices) = key_indices.get(field_name) {
-                    for &index in indices {
-                        values_per_field[index].push(trimmed);
+            }
+        } else {
+            let mut key_indices: FxHashMap<String, Vec<usize>> = FxHashMap::default();
+            for (index, key) in keys.iter().enumerate() {
+                key_indices.entry(key.clone()).or_default().push(index);
+            }
+            for record in &log.records {
+                for (field_name, raw_value) in record.fields.iter() {
+                    let trimmed = raw_value.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if let Some(indices) = key_indices.get(field_name) {
+                        for &index in indices {
+                            values_per_field[index].push(trimmed);
+                        }
                     }
                 }
             }
@@ -1194,11 +1246,14 @@ fn collect_summary_data<'a>(log: &'a LogFile) -> SummaryData<'a> {
             let mut unique: FxHashMap<&'a str, (u32, u32)> = FxHashMap::default();
             let mut sequence = 0u32;
             for value in values {
-                if let Some(entry) = unique.get_mut(value) {
-                    entry.0 += 1;
-                } else {
-                    unique.insert(value, (1, sequence));
-                    sequence += 1;
+                match unique.entry(value) {
+                    std::collections::hash_map::Entry::Occupied(mut entry) => {
+                        entry.get_mut().0 += 1;
+                    }
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert((1, sequence));
+                        sequence += 1;
+                    }
                 }
             }
             let mut best_value = "";
@@ -3344,4 +3399,299 @@ mod tests {
         assert_ioc_data_eq(&redone, &sequential);
     }
 
+    #[test]
+    fn first_value_for_keys_prefers_key_order_and_skips_empty() {
+        let mut fields = fnet_core::logfile::FieldMap::new();
+        fields.insert("src_ip", " 10.0.0.2 ");
+        fields.insert("ip", "10.0.0.1");
+        let record = LogRecord {
+            raw: "x".to_string(),
+            fields,
+            ..Default::default()
+        };
+        assert_eq!(
+            first_value_for_keys(&record, IP_DIM_KEYS),
+            Some("10.0.0.1")
+        );
+
+        let mut fields = fnet_core::logfile::FieldMap::new();
+        fields.insert("ip", "   ");
+        fields.insert("client_ip", " 10.0.0.9 ");
+        let record = LogRecord {
+            raw: "x".to_string(),
+            fields,
+            ..Default::default()
+        };
+        assert_eq!(
+            first_value_for_keys(&record, IP_DIM_KEYS),
+            Some("10.0.0.9")
+        );
+
+        let mut fields = fnet_core::logfile::FieldMap::new();
+        fields.insert("remote_ip", "\u{3000}2001:db8::1\u{3000}");
+        let record = LogRecord {
+            raw: "x".to_string(),
+            fields,
+            ..Default::default()
+        };
+        assert_eq!(
+            first_value_for_keys(&record, IP_DIM_KEYS),
+            Some("2001:db8::1")
+        );
+        let empty = LogRecord::default();
+        assert_eq!(first_value_for_keys(&empty, IP_DIM_KEYS), None);
+    }
+
+    #[test]
+    fn summary_single_pass_matches_reference_for_duplicate_and_wide_fields() {
+        let content = "{\"Foo\":\"x\",\"foo\":\"y\"}\n{\"Foo\":\"z\",\"foo\":\"w\"}\n";
+        let log = fnet_core::logfile::parse_text(content, "dup.jsonl");
+        let data = collect_summary_data(&log);
+        assert_eq!(data.fields, vec!["Foo".to_string(), "foo".to_string()]);
+        assert_eq!(data.field_rows.len(), 2);
+        assert_eq!(data.field_rows[0][0], "Foo");
+        assert_eq!(data.field_rows[0][1], "2");
+        assert_eq!(data.field_rows[0][2], "2");
+        assert_eq!(data.field_rows[0][3], "y ×1");
+        assert_eq!(data.field_rows[1][0], "foo");
+        assert_eq!(data.field_rows[1][1], "2");
+        assert_eq!(data.field_rows[1][3], "y ×1");
+
+        let mut wide = String::new();
+        for line in 0..3usize {
+            let mut object = String::from("{");
+            for field in 0..45usize {
+                if field > 0 {
+                    object.push(',');
+                }
+                object.push_str(&format!("\"f{field:02}\":\"v{line}\""));
+            }
+            object.push_str("}\n");
+            wide.push_str(&object);
+        }
+        let log = fnet_core::logfile::parse_text(&wide, "wide.jsonl");
+        assert_eq!(log.format, "jsonl");
+        let data = collect_summary_data(&log);
+        assert_eq!(data.fields.len(), 45);
+        assert_eq!(data.field_rows.len(), 40);
+        assert_eq!(data.field_rows[0][0], "f00");
+        assert_eq!(data.field_rows[0][1], "3");
+        assert_eq!(data.field_rows[0][2], "3");
+        assert_eq!(data.field_rows[0][3], "v0 ×1");
+        assert_eq!(data.field_rows[39][0], "f39");
+    }
+
+    #[test]
+    fn buckets_cache_handles_repeated_and_different_widths() {
+        let mut content = String::new();
+        for index in 0..240usize {
+            let second = (index * 13 + (index % 5) * 7) % 1800;
+            content.push_str(&format!(
+                "2026-01-02T{:02}:{:02}:{:02}Z event {}\n",
+                second / 3600,
+                (second / 60) % 60,
+                second % 60,
+                index
+            ));
+        }
+        let log = fnet_core::logfile::parse_text(&content, "cache.log");
+        let first = buckets(&log, 60);
+        assert_eq!(buckets(&log, 60), first);
+        assert_eq!(buckets(&log, 60), compute_buckets(&log, 60));
+        assert_eq!(buckets(&log, 5), compute_buckets(&log, 5));
+        assert_eq!(buckets(&log, 60), first);
+        let empty = fnet_core::logfile::parse_text("", "empty.log");
+        assert!(buckets(&empty, 60).is_empty());
+    }
+
+    #[test]
+    fn can_match_normalized_key_matches_norm_key_output_shapes() {
+        assert!(can_match_normalized_key(""));
+        assert!(can_match_normalized_key("client_ip"));
+        assert!(can_match_normalized_key("field2"));
+        assert!(!can_match_normalized_key("Client_IP"));
+        assert!(!can_match_normalized_key("client ip"));
+        assert!(!can_match_normalized_key("client.ip"));
+        assert!(!can_match_normalized_key("用户名"));
+    }
+
+    #[test]
+    fn first_value_for_keys_matches_reference_for_all_field_orders() {
+        fn reference<'a>(record: &'a LogRecord, keys: &[&str]) -> Option<&'a str> {
+            for key in keys {
+                if let Some(value) = record.value_for_key(key) {
+                    return Some(value);
+                }
+            }
+            None
+        }
+        let keys = ["ip", "client_ip", "src_ip"];
+        let candidates = [
+            None,
+            Some(""),
+            Some("   "),
+            Some(" 10.0.0.1 "),
+            Some("\u{3000}2001:db8::1\t"),
+        ];
+        let orders = [
+            [0usize, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ];
+        for order in orders {
+            for a in candidates {
+                for b in candidates {
+                    for c in candidates {
+                        let values = [a, b, c];
+                        let mut fields = fnet_core::logfile::FieldMap::new();
+                        for &index in &order {
+                            if let Some(value) = values[index] {
+                                fields.insert(keys[index], value);
+                            }
+                        }
+                        let record = LogRecord {
+                            raw: "x".to_string(),
+                            fields,
+                            ..Default::default()
+                        };
+                        assert_eq!(
+                            first_value_for_keys(&record, &keys),
+                            reference(&record, &keys),
+                            "order={order:?} values={values:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn reference_summary_field_rows(log: &LogFile) -> (Vec<String>, Vec<Vec<String>>) {
+        let mut fields: Vec<String> = Vec::new();
+        let mut known_fields: FxHashSet<&str> = FxHashSet::default();
+        for record in &log.records {
+            for (field_name, _) in record.fields.iter() {
+                if known_fields.insert(field_name) {
+                    fields.push(field_name.to_string());
+                }
+            }
+        }
+        let top_fields: Vec<&str> = fields.iter().take(40).map(String::as_str).collect();
+        let mut field_rows: Vec<Vec<String>> = Vec::new();
+        if !top_fields.is_empty() {
+            let mut key_indices: FxHashMap<String, Vec<usize>> = FxHashMap::default();
+            for (index, name) in top_fields.iter().enumerate() {
+                key_indices
+                    .entry(logfile::norm_key(name))
+                    .or_default()
+                    .push(index);
+            }
+            let mut values_per_field: Vec<Vec<&str>> =
+                (0..top_fields.len()).map(|_| Vec::new()).collect();
+            for record in &log.records {
+                for (field_name, raw_value) in record.fields.iter() {
+                    let trimmed = raw_value.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if let Some(indices) = key_indices.get(field_name) {
+                        for &index in indices {
+                            values_per_field[index].push(trimmed);
+                        }
+                    }
+                }
+            }
+            for (index, values) in values_per_field.into_iter().enumerate() {
+                let nonempty = values.len();
+                let mut unique: FxHashMap<&str, (u32, u32)> = FxHashMap::default();
+                let mut sequence = 0u32;
+                for value in values {
+                    if let Some(entry) = unique.get_mut(value) {
+                        entry.0 += 1;
+                    } else {
+                        unique.insert(value, (1, sequence));
+                        sequence += 1;
+                    }
+                }
+                let mut best_value = "";
+                let mut best_count = 0u32;
+                let mut best_seq = u32::MAX;
+                for (value, (count, seq)) in &unique {
+                    if *count > best_count || (*count == best_count && *seq < best_seq) {
+                        best_value = *value;
+                        best_count = *count;
+                        best_seq = *seq;
+                    }
+                }
+                if nonempty == 0 {
+                    continue;
+                }
+                field_rows.push(vec![
+                    top_fields[index].to_string(),
+                    nonempty.to_string(),
+                    unique.len().to_string(),
+                    format!("{} ×{}", clean_cell(best_value, 80), best_count),
+                ]);
+            }
+        }
+        (fields, field_rows)
+    }
+
+    #[test]
+    fn summary_single_pass_matches_two_pass_reference() {
+        let cases: Vec<(&str, String)> = vec![
+            (
+                "mixed_case_and_empty",
+                "{\"User\":\"alice\",\"user\":\"bob\",\"IP\":\" 10.0.0.1 \",\"note\":\"你好\"}\n\
+                 {\"User\":\"\",\"user\":\"carol\",\"IP\":\"\",\"note\":\"  \"}\n\
+                 {\"user\":\"dave\",\"IP\":\"10.0.0.2\",\"extra\":\"x\"}\n"
+                    .to_string(),
+            ),
+            (
+                "sparse_unicode",
+                "{\"client_ip\":\" 10.0.0.1 \",\"msg\":\"登录失败\",\"empty\":\"\"}\n\
+                 {\"client_ip\":\"\u{3000}10.0.0.2\",\"msg\":\"ok\",\"nested\":{\"a\":1}}\n"
+                    .to_string(),
+            ),
+        ];
+        for (name, content) in cases {
+            let log = fnet_core::logfile::parse_text(&content, &format!("{name}.jsonl"));
+            let data = collect_summary_data(&log);
+            let (fields, rows) = reference_summary_field_rows(&log);
+            assert_eq!(data.fields, fields, "{name}");
+            assert_eq!(data.field_rows, rows, "{name}");
+        }
+
+        for width in [40usize, 41] {
+            let mut content = String::new();
+            for line in 0..4usize {
+                let mut object = String::from("{");
+                for field in 0..width {
+                    if field > 0 {
+                        object.push(',');
+                    }
+                    let name = if field % 7 == 0 {
+                        format!("Field{field}")
+                    } else {
+                        format!("f{field}")
+                    };
+                    let value = if (line + field) % 5 == 0 {
+                        " ".to_string()
+                    } else {
+                        format!("v{}_{}", line, field)
+                    };
+                    object.push_str(&format!("\"{name}\":\"{value}\""));
+                }
+                object.push_str("}\n");
+                content.push_str(&object);
+            }
+            let log = fnet_core::logfile::parse_text(&content, &format!("w{width}.jsonl"));
+            let data = collect_summary_data(&log);
+            let (fields, rows) = reference_summary_field_rows(&log);
+            assert_eq!(data.fields, fields, "width={width}");
+            assert_eq!(data.field_rows, rows, "width={width}");
+        }
+    }
 }
