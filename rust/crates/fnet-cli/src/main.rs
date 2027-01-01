@@ -31,16 +31,29 @@ enum LineOutcome {
     Failed(std::io::Error),
 }
 
-fn write_line_checked(mut stream: impl Write, text: &str) -> LineOutcome {
-    let result = stream
-        .write_all(text.as_bytes())
-        .and_then(|()| stream.write_all(b"\n"))
-        .and_then(|()| stream.flush());
+fn classify_write_result(result: std::io::Result<()>) -> LineOutcome {
     match result {
         Ok(()) => LineOutcome::Ok,
         Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => LineOutcome::BrokenPipe,
         Err(err) => LineOutcome::Failed(err),
     }
+}
+
+fn write_line_checked(mut stream: impl Write, text: &str) -> LineOutcome {
+    classify_write_result(
+        stream
+            .write_all(text.as_bytes())
+            .and_then(|()| stream.write_all(b"\n"))
+            .and_then(|()| stream.flush()),
+    )
+}
+
+fn write_text_checked(mut stream: impl Write, text: &str) -> LineOutcome {
+    classify_write_result(
+        stream
+            .write_all(text.as_bytes())
+            .and_then(|()| stream.flush()),
+    )
 }
 
 fn line_exit_code(outcome: LineOutcome, name: &str, mut diagnostics: impl Write) -> Option<i32> {
@@ -135,6 +148,14 @@ struct Args {
     #[arg(long, num_args = 2, value_names = ["BASE", "TARGET"])]
     compare: Option<Vec<String>>,
 
+    /// 对比结果输出格式：text、json、csv、html 或 markdown（仅与 --compare 搭配）
+    #[arg(long = "compare-format", value_name = "FORMAT")]
+    compare_format: Option<String>,
+
+    /// 将对比结果写入文件（仅与 --compare 搭配；缺省输出到 stdout）
+    #[arg(long = "compare-output", value_name = "FILE")]
+    compare_output: Option<String>,
+
     /// 已知 WPA/WPA2 PSK，用于解密 802.11 数据帧
     #[arg(long = "wpa-psk", default_value = "")]
     wpa_psk: String,
@@ -178,6 +199,66 @@ struct Args {
     /// 显示版本后退出
     #[arg(long = "version")]
     version: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CompareFormat {
+    Text,
+    Json,
+    Csv,
+    Html,
+    Markdown,
+}
+
+fn parse_compare_format(raw: &str) -> Option<CompareFormat> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "text" => Some(CompareFormat::Text),
+        "json" => Some(CompareFormat::Json),
+        "csv" => Some(CompareFormat::Csv),
+        "html" => Some(CompareFormat::Html),
+        "markdown" => Some(CompareFormat::Markdown),
+        _ => None,
+    }
+}
+
+fn validate_compare_args(args: &Args) -> Result<CompareFormat, String> {
+    let explicit = match args.compare_format.as_deref() {
+        Some(raw) => Some(parse_compare_format(raw).ok_or_else(|| {
+            format!(
+                "未知的对比输出格式: {}（可选: text、json、csv、html、markdown）",
+                raw.trim()
+            )
+        })?),
+        None => None,
+    };
+    if let Some(format) = explicit {
+        if args.json && format != CompareFormat::Json {
+            return Err(format!(
+                "--json 与 --compare-format {} 冲突：请只指定一种输出格式",
+                args.compare_format.as_deref().unwrap_or("").trim()
+            ));
+        }
+    }
+    if let Some(output) = args.compare_output.as_deref() {
+        if output.trim().is_empty() {
+            return Err("--compare-output 需要指定输出文件路径".to_string());
+        }
+    }
+    let mut stray = Vec::new();
+    if args.compare_format.is_some() {
+        stray.push("--compare-format");
+    }
+    if args.compare_output.is_some() {
+        stray.push("--compare-output");
+    }
+    if !stray.is_empty() && args.compare.is_none() {
+        return Err(format!("{} 仅可与 --compare 搭配使用", stray.join(" 和 ")));
+    }
+    Ok(match (explicit, args.json) {
+        (Some(format), _) => format,
+        (None, true) => CompareFormat::Json,
+        (None, false) => CompareFormat::Text,
+    })
 }
 
 struct Runtime {
@@ -601,25 +682,7 @@ fn run_resume(args: &Args, runtime: &Runtime) -> i32 {
     }
 }
 
-fn run_compare(args: &Args, runtime: &Runtime) -> i32 {
-    let pair = args.compare.as_ref().expect("compare args");
-    let base = pair[0].as_str();
-    let target = pair[1].as_str();
-    let Some(result) = runtime.jobs.compare(base, target, MAX_FINDINGS) else {
-        errln!("任务不存在");
-        return 2;
-    };
-    if args.json {
-        let mut payload = Map::new();
-        payload.insert("ok".into(), Value::Bool(true));
-        if let Value::Object(map) = result {
-            for (key, value) in map {
-                payload.insert(key, value);
-            }
-        }
-        print_json(&Value::Object(payload));
-        return 0;
-    }
+fn render_compare_text(result: &Value, base: &str, target: &str) -> String {
     let base_name = result
         .get("base_name")
         .and_then(Value::as_str)
@@ -632,14 +695,15 @@ fn run_compare(args: &Args, runtime: &Runtime) -> i32 {
         .unwrap_or("?");
     let counts = result.get("counts").cloned().unwrap_or_else(|| json!({}));
     let count_of = |key: &str| counts.get(key).and_then(Value::as_u64).unwrap_or(0);
-    outln!("基准 {base} ({base_name})");
-    outln!("对比 {target} ({target_name})");
-    outln!(
-        "新增 {} 条，消失 {} 条，共有 {} 条",
+    let mut out = String::new();
+    out.push_str(&format!("基准 {base} ({base_name})\n"));
+    out.push_str(&format!("对比 {target} ({target_name})\n"));
+    out.push_str(&format!(
+        "新增 {} 条，消失 {} 条，共有 {} 条\n",
         count_of("added"),
         count_of("removed"),
         count_of("common")
-    );
+    ));
     for (label, key) in [("新增", "added"), ("消失", "removed")] {
         let Some(items) = result.get(key).and_then(Value::as_array) else {
             continue;
@@ -647,14 +711,57 @@ fn run_compare(args: &Args, runtime: &Runtime) -> i32 {
         if items.is_empty() {
             continue;
         }
-        outln!("\n== {label} ==");
+        out.push_str(&format!("\n== {label} ==\n"));
         for item in items.iter().take(100) {
             let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
             let summary = item.get("summary").and_then(Value::as_str).unwrap_or("");
-            outln!("  [{kind}] {summary}");
+            out.push_str(&format!("  [{kind}] {summary}\n"));
         }
     }
-    0
+    out
+}
+
+fn write_compare_file(path: &std::path::Path, content: &str) -> Result<(), String> {
+    let mut file = std::fs::File::create(path)
+        .map_err(|err| format!("写入 {} 失败: {err}", path.display()))?;
+    match write_text_checked(&mut file, content) {
+        LineOutcome::Ok => Ok(()),
+        LineOutcome::BrokenPipe => Err(format!("写入 {} 失败: 管道已关闭", path.display())),
+        LineOutcome::Failed(err) => Err(format!("写入 {} 失败: {err}", path.display())),
+    }
+}
+
+fn run_compare(args: &Args, runtime: &Runtime, format: CompareFormat) -> i32 {
+    let pair = args.compare.as_ref().expect("compare args");
+    let base = pair[0].as_str();
+    let target = pair[1].as_str();
+    let Some(result) = runtime.jobs.compare(base, target, MAX_FINDINGS) else {
+        errln!("任务不存在");
+        return 2;
+    };
+    let content = match format {
+        CompareFormat::Text => render_compare_text(&result, base, target),
+        CompareFormat::Json => match serde_json::to_string_pretty(&fnet_web::compare_json(&result)) {
+            Ok(text) => format!("{text}\n"),
+            Err(_) => "{}\n".to_string(),
+        },
+        CompareFormat::Csv => fnet_web::compare_csv(&result),
+        CompareFormat::Html => fnet_web::compare_html(&result),
+        CompareFormat::Markdown => fnet_web::compare_markdown(&result),
+    };
+    if let Some(raw_output) = args.compare_output.as_deref() {
+        let path = paths::expanduser(raw_output);
+        match write_compare_file(&path, &content) {
+            Ok(()) => 0,
+            Err(message) => {
+                errln!("{message}");
+                1
+            }
+        }
+    } else {
+        let outcome = write_text_checked(std::io::stdout().lock(), &content);
+        line_exit_code(outcome, "stdout", std::io::stderr().lock()).unwrap_or(0)
+    }
 }
 
 fn serve(args: &Args, runtime: &Runtime) -> i32 {
@@ -814,6 +921,13 @@ fn main() {
     if args.clean_cache {
         std::process::exit(clean_cache());
     }
+    let compare_format = match validate_compare_args(&args) {
+        Ok(format) => format,
+        Err(message) => {
+            errln!("{message}");
+            std::process::exit(2);
+        }
+    };
 
     let config = if let Some(path) = args.config.as_deref() {
         let config = Config::new(Some(paths::expanduser(path)));
@@ -873,7 +987,7 @@ fn main() {
     } else if !args.resume.is_empty() {
         run_resume(&args, &runtime)
     } else if args.compare.is_some() {
-        run_compare(&args, &runtime)
+        run_compare(&args, &runtime, compare_format)
     } else {
         serve(&args, &runtime)
     };
@@ -1123,5 +1237,184 @@ mod tests {
             write_line_checked(writer, "hello"),
             LineOutcome::BrokenPipe
         ));
+    }
+
+    fn parse_cli_args(argv: &[&str]) -> Args {
+        let mut full = vec!["fnet"];
+        full.extend_from_slice(argv);
+        Args::try_parse_from(full).expect("args parse")
+    }
+
+    #[test]
+    fn compare_format_defaults_and_explicit_values() {
+        assert_eq!(
+            validate_compare_args(&parse_cli_args(&[])).unwrap(),
+            CompareFormat::Text
+        );
+        assert_eq!(
+            validate_compare_args(&parse_cli_args(&["--json"])).unwrap(),
+            CompareFormat::Json
+        );
+        assert_eq!(
+            validate_compare_args(&parse_cli_args(&[
+                "--compare",
+                "a",
+                "b",
+                "--compare-format",
+                "CSV"
+            ]))
+            .unwrap(),
+            CompareFormat::Csv
+        );
+        assert_eq!(
+            validate_compare_args(&parse_cli_args(&[
+                "--compare",
+                "a",
+                "b",
+                "--compare-format",
+                " Markdown "
+            ]))
+            .unwrap(),
+            CompareFormat::Markdown
+        );
+        assert_eq!(
+            validate_compare_args(&parse_cli_args(&[
+                "--compare",
+                "a",
+                "b",
+                "--compare-format",
+                "html"
+            ]))
+            .unwrap(),
+            CompareFormat::Html
+        );
+        assert_eq!(
+            validate_compare_args(&parse_cli_args(&[
+                "--compare",
+                "a",
+                "b",
+                "--compare-format",
+                "text"
+            ]))
+            .unwrap(),
+            CompareFormat::Text
+        );
+        assert_eq!(
+            validate_compare_args(&parse_cli_args(&[
+                "--compare",
+                "a",
+                "b",
+                "--json",
+                "--compare-format",
+                "json"
+            ]))
+            .unwrap(),
+            CompareFormat::Json
+        );
+    }
+
+    #[test]
+    fn compare_format_rejects_unknown_conflicts_and_stray_options() {
+        let err = validate_compare_args(&parse_cli_args(&[
+            "--compare",
+            "a",
+            "b",
+            "--compare-format",
+            "xml",
+        ]))
+        .unwrap_err();
+        assert!(err.contains("未知的对比输出格式: xml"), "{err}");
+        assert!(err.contains("text、json、csv、html、markdown"), "{err}");
+
+        let err = validate_compare_args(&parse_cli_args(&[
+            "--compare",
+            "a",
+            "b",
+            "--json",
+            "--compare-format",
+            "csv",
+        ]))
+        .unwrap_err();
+        assert!(err.contains("--json") && err.contains("冲突"), "{err}");
+
+        let err = validate_compare_args(&parse_cli_args(&["--compare-format", "csv"])).unwrap_err();
+        assert!(
+            err.contains("--compare-format 仅可与 --compare 搭配使用"),
+            "{err}"
+        );
+
+        let err =
+            validate_compare_args(&parse_cli_args(&["--compare-output", "out.csv"])).unwrap_err();
+        assert!(
+            err.contains("--compare-output 仅可与 --compare 搭配使用"),
+            "{err}"
+        );
+
+        let err = validate_compare_args(&parse_cli_args(&[
+            "--compare",
+            "a",
+            "b",
+            "--compare-output",
+            "",
+        ]))
+        .unwrap_err();
+        assert!(err.contains("--compare-output 需要指定输出文件路径"), "{err}");
+    }
+
+    #[test]
+    fn render_compare_text_matches_legacy_lines() {
+        let result = json!({
+            "base": "base1234",
+            "target": "target5678",
+            "base_name": "base.log",
+            "target_name": "",
+            "counts": {"added": 1, "removed": 0, "common": 2},
+            "added": [{"kind": "flag", "summary": "new flag"}],
+            "removed": []
+        });
+        let text = render_compare_text(&result, "base1234", "target5678");
+        assert_eq!(
+            text,
+            "基准 base1234 (base.log)\n对比 target5678 (?)\n新增 1 条，消失 0 条，共有 2 条\n\n== 新增 ==\n  [flag] new flag\n"
+        );
+    }
+
+    #[test]
+    fn write_text_checked_writes_exact_text_without_extra_newline() {
+        let mut writer = RecordingWriter {
+            data: Vec::new(),
+            flushes: 0,
+        };
+        assert!(matches!(
+            write_text_checked(&mut writer, "a\r\nb"),
+            LineOutcome::Ok
+        ));
+        assert_eq!(String::from_utf8(writer.data).unwrap(), "a\r\nb");
+        assert_eq!(writer.flushes, 1);
+    }
+
+    #[test]
+    fn write_text_checked_classifies_broken_pipe_and_errors() {
+        assert!(matches!(
+            write_text_checked(FailingWriter::on_write(std::io::ErrorKind::BrokenPipe), "x"),
+            LineOutcome::BrokenPipe
+        ));
+        assert!(matches!(
+            write_text_checked(
+                FailingWriter::on_write(std::io::ErrorKind::PermissionDenied),
+                "x"
+            ),
+            LineOutcome::Failed(_)
+        ));
+    }
+
+    #[test]
+    fn write_compare_file_writes_content_and_reports_chinese_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.csv");
+        write_compare_file(&path, "a,b\r\n").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"a,b\r\n");
+        let err = write_compare_file(dir.path(), "x").unwrap_err();
+        assert!(err.contains("写入") && err.contains("失败"), "{err}");
     }
 }

@@ -46,6 +46,42 @@ fn parse_json_stdout(output: &Output) -> Value {
     })
 }
 
+fn analyze_log_job(home: &Path, log: &Path, features: &str) -> String {
+    let log_arg = log.to_string_lossy().to_string();
+    let output = fnet(
+        home,
+        &["-C", &log_arg, "--features", features, "--json"],
+    );
+    assert!(output.status.success(), "{}", stderr_text(&output));
+    parse_json_stdout(&output)["job"]["id"]
+        .as_str()
+        .expect("job id")
+        .to_string()
+}
+
+fn normalize_compare_html_timestamp(html: &str) -> String {
+    let Some(start) = html.find("生成时间：") else {
+        return html.to_string();
+    };
+    let after = start + "生成时间：".len();
+    let Some(end) = html[after..].find("</div>") else {
+        return html.to_string();
+    };
+    format!("{}<TIME>{}", &html[..after], &html[after + end..])
+}
+
+fn normalize_compare_markdown_timestamp(markdown: &str) -> String {
+    let mut out = String::new();
+    for line in markdown.split_inclusive('\n') {
+        if line.starts_with("- 生成时间：") {
+            out.push_str("- 生成时间：<TIME>\n");
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
 fn tshark_available() -> bool {
     Command::new("tshark")
         .arg("-v")
@@ -866,6 +902,444 @@ fn headless_compare_cli_json_and_text() {
     );
     assert_eq!(output.status.code(), Some(2));
     assert!(stderr_text(&output).contains("任务不存在"));
+}
+
+#[test]
+fn headless_compare_cli_formats_output_files_and_parity() {
+    let home = tempfile::tempdir().unwrap();
+    let log_a = home.path().join("compare_a.txt");
+    std::fs::write(
+        &log_a,
+        concat!(
+            "2026-01-02T03:04:05Z info flag{common|pipe} msg=\"<script>alert('base')</script>\"\n",
+            "2026-01-02T03:04:06Z warn flag{removed|pipe} msg=gone\n",
+        ),
+    )
+    .unwrap();
+    let log_b = home.path().join("compare_b.txt");
+    std::fs::write(
+        &log_b,
+        concat!(
+            "2026-01-02T03:04:05Z info flag{common|pipe} msg=\"<script>alert('base')</script>\"\n",
+            "2026-01-02T03:04:07Z error flag{added|pipe} msg=\"<img src=x onerror=alert(1)>\"\n",
+        ),
+    )
+    .unwrap();
+    let base_id = analyze_log_job(home.path(), &log_a, "checkBox_61,checkBox_64");
+    let target_id = analyze_log_job(home.path(), &log_b, "checkBox_61,checkBox_64");
+    assert_ne!(base_id, target_id);
+
+    let json_output = fnet(home.path(), &["--compare", &base_id, &target_id, "--json"]);
+    assert!(json_output.status.success(), "{}", stderr_text(&json_output));
+    let payload = parse_json_stdout(&json_output);
+    assert_eq!(payload["ok"], true);
+    for key in ["added", "removed", "common"] {
+        assert!(
+            payload["counts"][key].as_u64().unwrap() >= 1,
+            "expected non-empty {key} section: {payload}"
+        );
+    }
+
+    // Default text output stays compatible and matches explicit text format.
+    let text_output = fnet(home.path(), &["--compare", &base_id, &target_id]);
+    assert!(text_output.status.success(), "{}", stderr_text(&text_output));
+    let text = stdout_text(&text_output);
+    assert!(text.contains("基准"), "{text}");
+    assert!(text.contains("对比"), "{text}");
+    assert!(text.contains("新增"), "{text}");
+    assert!(text.contains("消失"), "{text}");
+    assert!(text.contains("共有"), "{text}");
+    assert!(text.contains("== 新增 =="), "{text}");
+    assert!(text.contains("== 消失 =="), "{text}");
+    let explicit_text = fnet(
+        home.path(),
+        &["--compare", &base_id, &target_id, "--compare-format", "text"],
+    );
+    assert!(
+        explicit_text.status.success(),
+        "{}",
+        stderr_text(&explicit_text)
+    );
+    assert_eq!(stdout_text(&explicit_text), text);
+
+    // Explicit json format matches --json, and --json + json is accepted.
+    let explicit_json = fnet(
+        home.path(),
+        &["--compare", &base_id, &target_id, "--compare-format", "json"],
+    );
+    assert!(
+        explicit_json.status.success(),
+        "{}",
+        stderr_text(&explicit_json)
+    );
+    assert_eq!(stdout_text(&explicit_json), stdout_text(&json_output));
+    let combined_json = fnet(
+        home.path(),
+        &[
+            "--compare",
+            &base_id,
+            &target_id,
+            "--json",
+            "--compare-format",
+            "json",
+        ],
+    );
+    assert!(
+        combined_json.status.success(),
+        "{}",
+        stderr_text(&combined_json)
+    );
+    assert_eq!(stdout_text(&combined_json), stdout_text(&json_output));
+
+    // CSV output uses the shared renderer (same bytes as HTTP /api/compare).
+    let csv_output = fnet(
+        home.path(),
+        &["--compare", &base_id, &target_id, "--compare-format", "csv"],
+    );
+    assert!(csv_output.status.success(), "{}", stderr_text(&csv_output));
+    let csv = stdout_text(&csv_output);
+    assert_eq!(csv, fnet_web::compare_csv(&payload));
+    assert!(
+        csv.starts_with(
+            "change,kind,level,frame,summary,detail,time,capture,feature,checkbox,seq,id,annotation,extra\r\n"
+        ),
+        "{csv}"
+    );
+    assert!(csv.contains("added,"), "{csv}");
+    assert!(csv.contains("removed,"), "{csv}");
+    assert!(csv.contains("common,"), "{csv}");
+    assert!(csv.contains("flag{added|pipe}"), "{csv}");
+    assert!(csv.contains("flag{removed|pipe}"), "{csv}");
+    assert!(csv.contains("flag{common|pipe}"), "{csv}");
+    assert!(csv.ends_with("\r\n"), "{csv}");
+
+    // HTML output matches the shared renderer (ignoring generated timestamp).
+    let html_output = fnet(
+        home.path(),
+        &["--compare", &base_id, &target_id, "--compare-format", "html"],
+    );
+    assert!(html_output.status.success(), "{}", stderr_text(&html_output));
+    let html = stdout_text(&html_output);
+    assert_eq!(
+        normalize_compare_html_timestamp(&html),
+        normalize_compare_html_timestamp(&fnet_web::compare_html(&payload))
+    );
+    assert!(html.starts_with("<!doctype html>"), "{html}");
+    assert!(html.contains("Fnet 任务对比报告"), "{html}");
+    assert!(
+        html.contains("&lt;script&gt;alert(&#x27;base&#x27;)&lt;/script&gt;"),
+        "{html}"
+    );
+    assert!(html.contains("&lt;img src=x onerror=alert(1)&gt;"), "{html}");
+    assert!(!html.contains("<script"), "{html}");
+    assert!(!html.contains("<img"), "{html}");
+
+    // Markdown output: jobs, count table, sections and escaping.
+    let md_output = fnet(
+        home.path(),
+        &[
+            "--compare",
+            &base_id,
+            &target_id,
+            "--compare-format",
+            "markdown",
+        ],
+    );
+    assert!(md_output.status.success(), "{}", stderr_text(&md_output));
+    let markdown = stdout_text(&md_output);
+    assert_eq!(
+        normalize_compare_markdown_timestamp(&markdown),
+        normalize_compare_markdown_timestamp(&fnet_web::compare_markdown(&payload))
+    );
+    assert!(
+        markdown.starts_with("# Fnet 任务对比报告\n\n"),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("- 基准任务：compare_a.txt `"),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("- 对比任务：compare_b.txt `"),
+        "{markdown}"
+    );
+    assert!(markdown.contains("| 基准结果数 |"), "{markdown}");
+    assert!(markdown.contains("| 对比结果数 |"), "{markdown}");
+    assert!(markdown.contains("## 新增（Added） · "), "{markdown}");
+    assert!(markdown.contains("## 消失（Removed） · "), "{markdown}");
+    assert!(markdown.contains("## 共有（Common） · "), "{markdown}");
+    assert!(
+        markdown.contains("| 变化 | 类别 | 级别 | 帧 | 功能 | 摘要 | 详情 |"),
+        "{markdown}"
+    );
+    assert!(markdown.contains("flag{added\\|pipe}"), "{markdown}");
+    assert!(markdown.contains("flag{removed\\|pipe}"), "{markdown}");
+    assert!(markdown.contains("flag{common\\|pipe}"), "{markdown}");
+    assert!(!markdown.contains("flag{added|pipe}"), "{markdown}");
+    assert!(
+        markdown.contains("&lt;img src=x onerror=alert(1)&gt;"),
+        "{markdown}"
+    );
+    assert!(!markdown.contains("<img"), "{markdown}");
+    assert!(!markdown.contains("<script"), "{markdown}");
+
+    // Self-comparison renders empty added/removed sections as （无）.
+    let self_json = fnet(home.path(), &["--compare", &base_id, &base_id, "--json"]);
+    assert!(self_json.status.success(), "{}", stderr_text(&self_json));
+    let self_payload = parse_json_stdout(&self_json);
+    let self_md = fnet(
+        home.path(),
+        &[
+            "--compare",
+            &base_id,
+            &base_id,
+            "--compare-format",
+            "markdown",
+        ],
+    );
+    assert!(self_md.status.success(), "{}", stderr_text(&self_md));
+    let self_markdown = stdout_text(&self_md);
+    assert!(
+        self_markdown.contains("## 新增（Added） · 0 条"),
+        "{self_markdown}"
+    );
+    assert!(
+        self_markdown.contains("## 消失（Removed） · 0 条"),
+        "{self_markdown}"
+    );
+    assert!(self_markdown.contains("| 新增 | 0 |"), "{self_markdown}");
+    assert!(self_markdown.contains("| 消失 | 0 |"), "{self_markdown}");
+    assert!(
+        self_markdown.matches("（无）").count() >= 2,
+        "{self_markdown}"
+    );
+    let self_html = fnet(
+        home.path(),
+        &["--compare", &base_id, &base_id, "--compare-format", "html"],
+    );
+    assert!(self_html.status.success(), "{}", stderr_text(&self_html));
+    let self_html_text = stdout_text(&self_html);
+    assert!(
+        self_html_text.contains("data-truncated=\"false\""),
+        "{self_html_text}"
+    );
+    assert!(self_html_text.contains("（无）"), "{self_html_text}");
+    let self_csv = fnet(
+        home.path(),
+        &["--compare", &base_id, &base_id, "--compare-format", "csv"],
+    );
+    assert!(self_csv.status.success(), "{}", stderr_text(&self_csv));
+    let self_csv_text = stdout_text(&self_csv);
+    assert_eq!(self_csv_text, fnet_web::compare_csv(&self_payload));
+    assert!(!self_csv_text.contains("added,"), "{self_csv_text}");
+    assert!(!self_csv_text.contains("removed,"), "{self_csv_text}");
+    assert!(self_csv_text.contains("common,"), "{self_csv_text}");
+
+    // --compare-output writes the rendered content to a file instead of stdout.
+    let csv_path = home.path().join("export.csv");
+    let csv_path_arg = csv_path.to_string_lossy().to_string();
+    let file_output = fnet(
+        home.path(),
+        &[
+            "--compare",
+            &base_id,
+            &target_id,
+            "--compare-format",
+            "csv",
+            "--compare-output",
+            &csv_path_arg,
+        ],
+    );
+    assert!(
+        file_output.status.success(),
+        "{}",
+        stderr_text(&file_output)
+    );
+    assert!(
+        stdout_text(&file_output).is_empty(),
+        "{}",
+        stdout_text(&file_output)
+    );
+    assert_eq!(std::fs::read(&csv_path).unwrap(), csv.as_bytes());
+
+    let text_path = home.path().join("export.txt");
+    let text_path_arg = text_path.to_string_lossy().to_string();
+    let file_output = fnet(
+        home.path(),
+        &[
+            "--compare",
+            &base_id,
+            &target_id,
+            "--compare-output",
+            &text_path_arg,
+        ],
+    );
+    assert!(
+        file_output.status.success(),
+        "{}",
+        stderr_text(&file_output)
+    );
+    assert!(stdout_text(&file_output).is_empty());
+    assert_eq!(std::fs::read_to_string(&text_path).unwrap(), text);
+
+    let json_path = home.path().join("export.json");
+    let json_path_arg = json_path.to_string_lossy().to_string();
+    let file_output = fnet(
+        home.path(),
+        &[
+            "--compare",
+            &base_id,
+            &target_id,
+            "--json",
+            "--compare-output",
+            &json_path_arg,
+        ],
+    );
+    assert!(
+        file_output.status.success(),
+        "{}",
+        stderr_text(&file_output)
+    );
+    assert!(stdout_text(&file_output).is_empty());
+    let file_json: Value =
+        serde_json::from_str(&std::fs::read_to_string(&json_path).unwrap()).unwrap();
+    assert_eq!(file_json, payload);
+
+    let md_path = home.path().join("export.md");
+    let md_path_arg = md_path.to_string_lossy().to_string();
+    let file_output = fnet(
+        home.path(),
+        &[
+            "--compare",
+            &base_id,
+            &target_id,
+            "--compare-format",
+            "markdown",
+            "--compare-output",
+            &md_path_arg,
+        ],
+    );
+    assert!(
+        file_output.status.success(),
+        "{}",
+        stderr_text(&file_output)
+    );
+    assert!(stdout_text(&file_output).is_empty());
+    let md_file = std::fs::read_to_string(&md_path).unwrap();
+    assert_eq!(
+        normalize_compare_markdown_timestamp(&md_file),
+        normalize_compare_markdown_timestamp(&markdown)
+    );
+}
+
+#[test]
+fn headless_compare_cli_rejects_invalid_options_and_write_failures() {
+    let home = tempfile::tempdir().unwrap();
+    let log = home.path().join("compare_invalid.log");
+    std::fs::write(&log, "2026-01-02T03:04:05Z info flag{invalid_options}\n").unwrap();
+    let base_id = analyze_log_job(home.path(), &log, "checkBox_61,checkBox_64");
+    let target_id = analyze_log_job(home.path(), &log, "checkBox_61,checkBox_64");
+
+    let output = fnet(
+        home.path(),
+        &["--compare", &base_id, &target_id, "--compare-format", "xml"],
+    );
+    assert_eq!(output.status.code(), Some(2), "{}", stderr_text(&output));
+    assert!(stdout_text(&output).is_empty());
+    let stderr = stderr_text(&output);
+    assert!(stderr.contains("未知的对比输出格式: xml"), "{stderr}");
+    assert!(stderr.contains("text、json、csv、html、markdown"), "{stderr}");
+
+    let output = fnet(home.path(), &["--compare-format", "csv"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stdout_text(&output).is_empty());
+    assert!(
+        stderr_text(&output).contains("--compare-format 仅可与 --compare 搭配使用"),
+        "{}",
+        stderr_text(&output)
+    );
+
+    let output = fnet(home.path(), &["--compare-output", "out.csv"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stdout_text(&output).is_empty());
+    assert!(
+        stderr_text(&output).contains("--compare-output 仅可与 --compare 搭配使用"),
+        "{}",
+        stderr_text(&output)
+    );
+
+    let output = fnet(
+        home.path(),
+        &[
+            "--compare",
+            &base_id,
+            &target_id,
+            "--json",
+            "--compare-format",
+            "csv",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stdout_text(&output).is_empty());
+    let stderr = stderr_text(&output);
+    assert!(stderr.contains("--json") && stderr.contains("冲突"), "{stderr}");
+
+    let output = fnet(
+        home.path(),
+        &["--compare", &base_id, &target_id, "--compare-output", ""],
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stdout_text(&output).is_empty());
+    assert!(
+        stderr_text(&output).contains("--compare-output 需要指定输出文件路径"),
+        "{}",
+        stderr_text(&output)
+    );
+
+    let missing = home.path().join("missing-dir").join("compare.csv");
+    let missing_arg = missing.to_string_lossy().to_string();
+    let output = fnet(
+        home.path(),
+        &[
+            "--compare",
+            &base_id,
+            &target_id,
+            "--compare-format",
+            "csv",
+            "--compare-output",
+            &missing_arg,
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1), "{}", stderr_text(&output));
+    assert!(stdout_text(&output).is_empty());
+    let stderr = stderr_text(&output);
+    assert!(
+        stderr.contains("写入") && stderr.contains("失败"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("panicked"), "{stderr}");
+
+    let dir_arg = home.path().to_string_lossy().to_string();
+    let output = fnet(
+        home.path(),
+        &[
+            "--compare",
+            &base_id,
+            &target_id,
+            "--compare-format",
+            "markdown",
+            "--compare-output",
+            &dir_arg,
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1), "{}", stderr_text(&output));
+    assert!(stdout_text(&output).is_empty());
+    let stderr = stderr_text(&output);
+    assert!(
+        stderr.contains("写入") && stderr.contains("失败"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("panicked"), "{stderr}");
 }
 
 #[test]
