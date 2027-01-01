@@ -114,7 +114,9 @@ fnet access.log --features checkBox_61,checkBox_64
   SVG 流量时间线、协议分层、Top 会话柱状图和会话拓扑；可切换“按字节/按帧数”
   和 30/60/120 个时间桶。时间线支持滚轮缩放、拖拽框选与双击重置，点击时间桶
   或协议条可下钻到对应数据包；键盘可左右选桶、Enter/空格下钻（活动桶高亮并显示
-  时间/帧数/字节与读屏提示）；图表可导出 SVG/PNG/CSV（时间线 CSV 含
+  时间/帧数/字节与读屏提示）；时间桶与协议详情下钻弹窗可复制弹窗文本，或下载
+  CSV（列 `frame,time,protocol,src,dst,info`，RFC 4180 转义 + CRLF）与 JSON（与
+  `/api/action` 响应一致，格式化缩进）；图表可导出 SVG/PNG/CSV（时间线 CSV 含
   `index,time,elapsed_seconds,frames,bytes,kind`，抓包/日志任务通用）。对文本日志任务同样可用：
   时间线基于日志时间戳聚合事件数，协议分层显示日志级别（error/warn/info/debug）
   计数，“Top 会话”切换为按 client_id/user/IP 统计的 **Top 实体**，拓扑在日志
@@ -403,6 +405,26 @@ WPA 22000 等，模式由功能写入 `extra.mode`，旧任务按摘要推断）
 （含多步解码链）以等宽块逐行展示在弹窗内，可复制，`flag{...}` 自动高亮。
 面板还提供“在 CyberChef 中打开”（浏览器整页打开，复用工具菜单的
 CyberChef 入口）。解码失败的原因只显示在面板内，不影响弹窗其余交互。
+
+#### 文本工具页
+
+主区域“文本工具”页在原有“一键解码”卡片下方提供纯前端“编码 / 哈希工具”
+卡片，所有计算都在浏览器本地完成、不调用后端：
+
+- **工具**：Base64、URL、Hex、ROT13、JSON、SHA-1、SHA-256；Base64/URL/Hex
+  支持编码与解码，JSON 支持格式化（2 空格缩进）与压缩，ROT13 为对称替换，
+  SHA-1/SHA-256 输出小写十六进制摘要
+- **操作**：选择工具与操作模式后点击“编码/解码/格式化/压缩”或按
+  `Ctrl/Cmd+Enter` 执行；“交换输入/输出”把结果回填为输入，“清空”重置状态，
+  “复制结果”复制输出并给出成功/失败提示
+- **输入处理**：按 UTF-8 处理 Unicode；Base64 解码忽略空白并容忍缺失的 `=`
+  填充；Hex 解码忽略空白、逗号、冒号与 `0x` 前缀；URL 解码遇到非法百分号
+  报错且 `+` 不转空格；JSON 非法时提示原因与行列位置；SHA 哈希通过 Web Crypto
+  异步计算（不可用时提示需 HTTPS/localhost），计算期间按钮 disabled 并带
+  `aria-busy`
+- **可访问性与国际化**：工具/操作按钮使用 `aria-pressed`，输入输出带
+  `aria-describedby` 提示与 `role="status"` live region；中英文案成对覆盖按钮、
+  提示与错误信息，390px 视口不溢出
 
 #### Flag 汇总条与载荷破解
 
