@@ -1,6 +1,6 @@
 # Rust 性能基准
 
-本页记录 `fnet` 在合成输入上的实测耗时与峰值 RSS，以及 C/H/J/L/M 波性能优化的前后对比。
+本页记录 `fnet` 在合成输入上的实测耗时与峰值 RSS，以及 C/H/J/L/M/R 波性能优化的前后对比。
 
 ## 运行环境
 
@@ -24,7 +24,7 @@
 - 同一台机器重复运行会有波动；不同批次的基线（迁移阶段 vs C 波各 PR）不完全相同，
   下表分别标注。
 
-## 最终基准（合并全部 H/I/J/K/L/M 波后，master 实测）
+## 最终基准（合并全部 H/I/J/K/L/M/R 波后，master 实测）
 
 | 输入 | 大小 | 功能 | 中位耗时 | 峰值 RSS | findings |
 | --- | ---: | --- | ---: | ---: | ---: |
@@ -32,8 +32,12 @@
 | `bench-10mb.pcap` | 10 MB | `checkBox_10,checkBox_30` | 31 ms | 15 MB | 210 |
 | `bench-100mb.pcap` | 100 MB | `checkBox_10` | 43 ms | 14 MB | 210 |
 | `bench-100mb.pcap` | 100 MB | `checkBox_10,checkBox_30` | 44 ms | 15 MB | 210 |
-| `bench-64mb.log` | 64 MB | `checkBox_61..64` | 215 ms | 188 MB | 32 |
-| `bench-64mb.log` | 64 MB | `checkBox_61..65`（含日志关联） | 271 ms | 188 MB | 32 |
+| `bench-64mb.log` | 64 MB | `checkBox_61..64` | 193 ms | 187 MB | 32 |
+| `bench-64mb.log` | 64 MB | `checkBox_61..65`（含日志关联） | 206 ms | 187 MB | 32 |
+
+日志两行为 R 波 R1b（#69）复测（base/opt 交替 9 次中位数，基线为 212.7 ms /
+274.0 ms，RSS 187 MB）；其余行为同机 3 次中位数。`checkBox_10` 10 MB / 100 MB、
+组合与 10 MB `--all` 暖态在 R1b 复测中无回退。
 
 `--all` 暖态/冷态复测（同机最终 master，3 次中位）：`http_ntlm.pcap` 702 ms 冷 /
 61 ms 暖（35 findings）、`dns_arp_icmp.pcap` 576 ms 冷 / 58 ms 暖（20 findings）、
@@ -104,6 +108,30 @@ L4 暖态内存/耗时优化（#43，同机 wait4 `ru_maxrss` 含 tshark/capinfo
 `query_cache`/streams 增加 per-key 单飞、`CompactRows` 扁平紧凑存储与只读
 `RowSet` 视图，并让 ipid/端口扫描直接消费紧凑行，避免 8 万–9 万行的大投影分配；
 `--all` 冷/暖输出与产物保持一致。
+
+## R 波优化前后对比（#69）
+
+R1b（#69）针对日志解析与审计热点：日志切行改为 `BufReader::fill_buf` + `memchr`
+流式扫描（保持 limit/截断/CRLF/BOM/非法 UTF-8/尾行语义，解析线程上限 8→16，
+新增分桶单槽缓存）；日志字段统计合并为单遍（超过 40 字段自动回退两遍路径），
+`first_value_for_keys` 按 key 优先级单遍取值；审计命令标签改用字节索引预筛，
+`command_of_simple` 合并为单个 Vec 排序，单日志跳过跨源索引与关联，总记录
+≥4000 时按全局 chunk 并行扫描（线程数 ≤16，保持记录顺序与取消检查）。
+
+基准（release，独立 `FNET_HOME`，base/opt 交替，9 次中位数，`tshark_cache=1`；
+RSS 取 wait4 `ru_maxrss`）：
+
+| 优化（PR） | 场景 | 优化前 | 优化后 | 提升 |
+| --- | --- | ---: | ---: | ---: |
+| 日志/审计热点（#69） | 64 MB 日志 `checkBox_61..64` | 212.7 ms / 187.1 MB | 193.4 ms / 186.9 MB | 1.10x（-9.1%） |
+| 日志/审计热点（#69） | 64 MB 日志 `checkBox_61..65` | 274.0 ms / 187.1 MB | 206.3 ms / 186.8 MB | 1.33x（-24.7%） |
+
+`checkBox_10` 10 MB / 100 MB 抓包、`checkBox_10,checkBox_30` 组合与 10 MB
+`--all` 暖态（196.2→194.7 ms）无回退；`--all` 冷态 1000.4→1041.6 ms 在噪声范围。
+Parity：64 MB 日志 61..64 / 61..65、10 MB / 100 MB pcap、`--all`、
+`dns_arp_icmp`、`ftp_smtp_telnet` 与混合 Unicode/宽字段/双日志并行的 findings 与
+产物一致；`http_ntlm --all` findings 数一致，未排序报告行序差异与基线自身并行
+顺序波动一致（排序后完全一致）。
 
 ## C 波优化前后对比
 
