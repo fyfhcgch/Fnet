@@ -534,6 +534,7 @@ dependencies = [
  "encoding_rs",
  "fancy-regex",
  "hex",
+ "memchr",
  "parking_lot",
  "rand",
  "regex",
