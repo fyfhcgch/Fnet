@@ -1,6 +1,6 @@
 # Rust 性能基准
 
-本页记录 `fnet` 在合成输入上的实测耗时与峰值 RSS，以及 C/H/J/L/M/R/T 波性能优化的前后对比。
+本页记录 `fnet` 在合成输入上的实测耗时与峰值 RSS，以及 C/H/J/L/M/R/T/W/X 波性能优化的前后对比。
 
 ## 运行环境
 
@@ -157,6 +157,39 @@ Parity：log61、log61..64、log61..65、bench10、bench100、`dns_arp_icmp --al
 `ftp_smtp_telnet --all` 的 findings/产物/报告/CSV/stdout/stderr 归一化 diff 一致；
 `http_ntlm --all` findings 数一致，报告顺序差异为基线自身并行非确定性（findings.json
 归一化后一致）。>40 字段日志自动回退原两遍路径。
+
+## X 波冷启动优化（#86）
+
+X3（#86）针对小抓包多特征冷启动：此前 `TShark::fields()` 每次查询前调用
+`known_fields()`，全新 `FNET_HOME` 首次执行 `tshark -G fields`（约 340 ms、
+22.6 MB 输出）并解析/写入 8 MB 字段缓存，期间持有全局 `FIELD_LOAD_LOCK`，并行
+功能因此普遍出现约 480 ms 固定等待。改为冷启动直接执行 `-T fields` 查询；若
+`tshark` 因非法字段失败，从 stderr 逐行识别被拒绝字段并剔除重试，非法字段缓存到
+进程内存与 `cache/tshark/invalid_fields_<hash>.txt`，仅当 stderr 无法识别字段名时
+回退 `known_fields()`；结果、findings、缓存 key 与日志契约保持一致。
+
+基准（release，`tests/data/http_ntlm.pcap`，独立 `FNET_HOME`，3 次中位数；冷态每次
+新建 `FNET_HOME`，暖态复用同一 `FNET_HOME`）：
+
+| 优化（PR） | 场景 | 优化前 | 优化后 | 提升 |
+| --- | --- | ---: | ---: | ---: |
+| 冷启动字段惰性校验（#86） | 冷 `--preset web` | 560 ms | 228 ms | 2.46x |
+| 冷启动字段惰性校验（#86） | 冷 `--preset web` + `feature_parallelism=1` | 853 ms | 540 ms | 1.58x |
+| 冷启动字段惰性校验（#86） | 冷 `--preset web` + `tshark_protocol_prefilter=0` | 535 ms | 165 ms | 3.24x |
+| 冷启动字段惰性校验（#86） | 冷 `--features checkBox_10` | 464 ms | 88 ms | 5.27x |
+| 冷启动字段惰性校验（#86） | 冷 `--features checkBox_30` | 522 ms | 136 ms | 3.84x |
+| 冷启动字段惰性校验（#86） | 冷 `--features checkBox_39` | 516 ms | 201 ms | 2.57x |
+| 冷启动字段惰性校验（#86） | 冷 `--features checkBox_10,30,39` | 475 ms | 209 ms | 2.27x |
+| 冷启动字段惰性校验（#86） | 暖 `--preset web` | 57 ms | 26 ms | 2.19x |
+| 冷启动字段惰性校验（#86） | 暖 `--features checkBox_10,30,39` | 55 ms | 28 ms | 1.96x |
+
+冷 `--preset web` 关键 feature_timings：`checkBox_10` 483→90 ms、`checkBox_30`
+481→150 ms、`checkBox_39` 482→218 ms、`checkBox_26/46` 548→218 ms。冷
+`--preset web` tshark 子进程总耗时 845→604 ms（不再执行 `-G fields`；因
+`checkBox_39` 的非法 NTLMSSP 字段多一次失败发现+重试）；冷 `checkBox_10` tshark
+调用 2→1 次（总耗时 378→64 ms）。PM 在合并 X1/X2/X3 后的 master 上独立复测
+（同机 release，3 次中位）：冷 `--preset web` 595→248 ms（约 2.4x）、冷
+`checkBox_10` 478→94 ms（约 5.1x），与上表趋势一致；输出与 findings 契约不变。
 
 ## C 波优化前后对比
 

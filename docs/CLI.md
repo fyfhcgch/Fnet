@@ -42,7 +42,14 @@ tshark 字段提取按「命令 + 抓包大小/mtime」缓存成 TSV，默认上
 fnet --clean-cache
 ```
 
-缓存只影响速度，删掉不会丢任何分析结果。
+缓存只影响速度，删掉不会丢任何分析结果。WebUI 的“设置 → 存储与清理…”也可查看
+占用并清理 tshark 缓存与已完成任务（接口 `GET /api/maintenance`、
+`POST /api/maintenance/clean`，详见 [docs/WEBUI.md](WEBUI.md)）。
+
+冷启动字段校验采用惰性策略：不再预先执行 `tshark -G fields` 加载完整字段表，而是
+直接执行查询；tshark 因非法字段失败时从 stderr 识别字段名并剔除重试，非法字段
+缓存到 `cache/tshark/invalid_fields_<hash>.txt`（仅当无法识别时回退 `-G fields`）。
+因此新 `FNET_HOME` 的小抓包首次查询无需承担约 340 ms 字段表开销，结果与缓存 key 不变。
 
 ### 单任务内存缓存与协议前置短路
 
