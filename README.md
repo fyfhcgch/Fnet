@@ -59,7 +59,10 @@ WebUI 顶栏可切换中文 / English（菜单、设置、结果表、历史、�
 拖拽；顶栏菜单、结果表头排序、时间线缩放/平移/框选与拓扑节点均支持键盘操作。
 WebUI 响应统一带 `X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options`、
 `Permissions-Policy` 安全头；`/api/*` 与首页 `Cache-Control: no-store`，静态资源
-使用 `no-cache` + ETag（未变更返回 304）。
+使用 `no-cache` + ETag（未变更返回 304）。回环绑定仅接受
+`localhost`/`127.0.0.1`/`[::1]` 的 Host，并拒绝跨站 Origin 的写请求，防止
+DNS rebinding 读取首页 token 与 CSRF；非回环绑定或本机反代自定义域名可用
+`allowed_hosts` 配置（逗号分隔，`*` 表示任意）。
 
 ### 3. 无界面分析
 
@@ -106,7 +109,7 @@ fnet -C capture.pcapng --features checkBox_30 --rules rules.yar
 fnet --resume <job-id>
 fnet --compare <base-job-id> <target-job-id> --json
 
-# MCP stdio 服务器：把功能列表/分析/findings/帧上下文/报告/对比/续跑/历史暴露为 MCP 工具（JSON-RPC 2.0）
+# MCP stdio 服务器：把功能列表/分析/findings/帧上下文/跟随流/报告/对比/续跑/历史暴露为 MCP 工具（JSON-RPC 2.0）
 fnet --mcp
 # 预载默认抓包或日志，analyze 工具可省略 pcap_path
 fnet --mcp capture.pcapng
@@ -179,8 +182,9 @@ HTML 报告自带样式、无需联网，适合直接交付或打印成 PDF。
 加速档位、`-O`、`--force`、超时和附加参数，日志与密码实时回显，设置会持久化。
 
 日志与分析结果中的“帧 N”是可点击按钮：弹窗会显示该帧的摘要、前后文帧和
-`tshark -V` 解码详情，可一键导出包含上下文的小 pcapng 片段，或在检测到
-Wireshark 时直接打开对应帧。
+`tshark -V` 解码详情，可跟随该帧所属的 TCP/UDP 流（ASCII / Raw 十六进制、
+复制与下载），一键导出包含上下文的小 pcapng 片段，或在检测到 Wireshark 时
+直接打开对应帧。
 
 ### 自定义规则
 
@@ -282,16 +286,17 @@ Fnet/
 
 ```bash
 cd rust
-cargo test --workspace --locked   # 513 项单元/集成/契约/快照测试
+cargo test --workspace --locked   # 578 项单元/集成/契约/快照测试
 cargo build --release --workspace --locked  # 产物：rust/target/release/fnet
 cd ..
 node --check rust/webui/static/app.js
 ```
 
-Rust 测试共 513 项：核心基础设施 133 项（含解析器健壮性 9 项）、功能处理器与
-协议/加解密单元测试 296 项 + 日志健壮性 2 项、快照/样例断言 13 项（oracle 3、
-shards 6、w1f 4）、WebUI 51 项（单元 37 + API 契约 9 + MCP 契约 3 + 静态契约 2）、
-CLI 18 项（单元 3 + 契约 12 + smoke 2 + shards 1）。CI 在 ubuntu-24.04 上安装 `tshark` 后
+Rust 测试共 578 项：核心基础设施 158 项（含解析器健壮性 9 项与管道安全 4 项）、
+功能处理器与协议/加解密单元测试 305 项 + 日志健壮性 2 项、快照/样例断言 13 项
+（oracle 3、shards 6、w1f 4）、WebUI 79 项（单元 51 + API 契约 9 + MCP 契约 4 +
+跟随流契约 2 + Host/Origin 3 + 管道安全 3 + 静态契约 7）、CLI 18 项（单元 3 +
+契约 12 + smoke 2 + shards 1）、fnet-bench 3 项。CI 在 ubuntu-24.04 上安装 `tshark` 后
 运行 `cargo test --workspace --locked`、release 构建与 CLI 冒烟；macOS arm64 与
 Windows x86_64 runner 做 release 构建与 CLI 冒烟；Docker job 构建并冒烟镜像。
 标签 `v*` 或手动触发 `Release` workflow 会为 Linux x86_64、macOS x86_64/aarch64、

@@ -24,9 +24,15 @@ Fnet 不假设：
 - 默认绑定 `127.0.0.1`，不监听外部网卡。
 - 启动时生成随机 token，注入首页；所有写操作与敏感读操作要求
   `X-Fnet-Token`。
+- Host/Origin 校验：回环绑定默认仅接受 `localhost`/`127.0.0.1`/`[::1]`（可带端口），
+  拒绝其他 Host 以阻断 DNS rebinding 读取首页 token；非 GET 写请求的 Origin
+  必须与 Host 主机名一致，拒绝 `Origin: null` 与 `Sec-Fetch-Site: cross-site`。
+  非回环绑定默认兼容任意 Host，可用 `allowed_hosts` 配置精确白名单；回环绑定
+  下 `allowed_hosts` 作为追加项（用于本机反代自定义域名）。
 - 服务不主动联网。“检查更新”只提示从项目仓库获取版本。
 - 若确需远程访问，请使用 SSH 隧道或带认证的反向代理；不要直接
-  `--host 0.0.0.0` 暴露到公网。
+  `--host 0.0.0.0` 暴露到公网。反向代理应保留原始 Host 头（如 nginx
+  `proxy_set_header Host $host`）。
 
 ## 输入处理
 
@@ -61,13 +67,17 @@ Fnet 不会：
 - 外部工具缺失时功能报错并继续，不会让整个任务崩溃。
 - “在 Wireshark 中打开”只在用户点击时启动本机 Wireshark（参数数组，不经
   shell）；未安装或路径不可用时返回提示，不会回退到其它程序。
-- `/api/packet` 只接受任务 ID 与数字帧号，不接收任意路径。
+- `/api/packet` 与 `/api/stream` 只接受任务 ID 与数字帧号，不接收任意路径；
+  跟随流通过 tshark `-z follow` 只读执行，输出上限 4 MiB，超时终止子进程。
+- WebUI/MCP/PCAP-over-IP 与 fnet-core logger/tshark echo 均使用管道安全输出
+  helper：stdout/stderr 管道关闭（BrokenPipe）时安静忽略/退出，不 panic。
 
 ## 资源限制
 
 - 日志按任务缓冲，前端用增量 cursor 拉取，避免重复传输。
 - 文本/表格输出有行数上限（通常 300 行或 800 行），防止超大抓包或日志耗尽内存。
-- 上传、JSON、解码都有上限；任务输出写入独立目录，便于清理。
+- 上传、JSON、解码都有上限；跟随流输出上限 4 MiB 且带 120s 超时；任务输出
+  写入独立目录，便于清理。
 
 ## 已知限制
 

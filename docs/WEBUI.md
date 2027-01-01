@@ -59,6 +59,13 @@ fnet access.log --features checkBox_61,checkBox_64
   `X-Frame-Options`、`Permissions-Policy`；`/api/*` 与首页 `Cache-Control:
   no-store`；`/static/*` 与 `/favicon.ico` 使用 `no-cache` + ETag（`If-None-Match`
   返回 304）；CSP 含 `frame-ancestors 'none'`。
+- **Host/Origin 防护**：回环绑定仅允许 `localhost`/`127.0.0.1`/`[::1]`（可带端口），
+  拒绝 `evil.com` 等 Host 以阻断 DNS rebinding；非 GET 写请求的 Origin 必须与
+  Host 一致并拒绝 `Sec-Fetch-Site: cross-site`。非回环绑定默认兼容任意 Host，
+  可用 `config.ini` 的 `allowed_hosts` 配置精确白名单（回环绑定下为追加项）。
+- **跟随流**：帧上下文弹窗提供“跟随流”，调用 `GET /api/stream` 定位并展示该帧
+  所属 TCP/UDP 流（ASCII 文本 / Raw 十六进制、协议与流编号、截断提示、复制与
+  下载）；流内容上限 4 MiB，超时与错误给出中文提示。
 - **上传进度与取消**：大文件上传使用 `XMLHttpRequest.upload.onprogress`
   显示百分比，按 `Esc` 或再次选择文件可中止，服务端会清理未完成的临时文件。
 - **暂停 / 继续**：运行中可点击“暂停”，任务在当前功能结束后停在功能边界并
@@ -77,7 +84,8 @@ fnet access.log --features checkBox_61,checkBox_64
   凭据的抓包或日志。
 - **日志**：按级别（info/good/warn/error/debug）与关键字过滤，支持复制、
   高亮 flag/哈希/URL、自动滚动。日志与分析结果表格里的“帧 N”可以点击：
-  弹窗展示该帧摘要、前后文帧与 `tshark -V` 解码详情，并可导出上下文
+  弹窗展示该帧摘要、前后文帧与 `tshark -V` 解码详情，可跟随所属 TCP/UDP 流
+  （ASCII / Raw 十六进制、复制/下载），并可导出上下文
   pcapng 片段或交给本机 Wireshark 打开。
 - **分析结果**：凭据、哈希、flag、导出的文件等会进入可排序表格；支持按
   类别/级别筛选、关键字搜索、点击表头排序、分页与每页条数、列显示/隐藏
@@ -133,8 +141,14 @@ fnet access.log --features checkBox_61,checkBox_64
   首页 CSP 为 `script-src 'self' 'nonce-<每响应随机>'`——只有内联注入 token 的
   那一段脚本带 nonce，`'unsafe-inline'` 已移除；`style-src` 仍保留
   `'unsafe-inline'`，因为进度条等位置使用内联 `style=`。
+- Host 校验：回环绑定默认只允许 `localhost`、`127.0.0.1`、`[::1]`（可带端口），
+  缺失 Host（HTTP/1.0 或非浏览器客户端）放行；非回环绑定默认任意 Host，配置
+  `allowed_hosts` 后按逗号分隔的白名单匹配（`*` 表示任意；回环绑定下作为追加项）。
+  写请求若带 Origin 则必须与 Host 主机名一致，`Origin: null` 与
+  `Sec-Fetch-Site: cross-site` 被拒绝，无 Origin 的 curl/CLI 保持可用。
 - token 比较前统一编码为字节，非 ASCII 输入只会得到 401，不会触发预认证异常；
-  500 响应只返回通用文案，异常详情写日志。
+  500 响应只返回通用文案，异常详情写日志。WebUI/MCP/PCAP-over-IP 与核心
+  logger/tshark echo 输出均走管道安全 helper，stdout/stderr 管道关闭时不 panic。
 - 服务没有 shell 执行接口：菜单动作是固定枚举，外部工具一律以 argv 数组启动；
   但 `plugin_add`/`plugin_run` 允许用户登记自己的工具命令（见 `docs/PLUGINS.md`）。
 
@@ -162,6 +176,7 @@ fnet access.log --features checkBox_61,checkBox_64
 | POST | `/api/history/<id>/delete` | 删除历史任务及其输出目录 |
 | GET | `/api/findings?job=<id>` | 结构化结果（`q`/`kind`/`level` 过滤，`format=csv` 下载） |
 | GET | `/api/packet?job=<id>&frame=N&context=2` | 数据包摘要、相邻帧与 `-V` 解码详情；`format=pcap` 下载片段 |
+| GET | `/api/stream?job=<id>&frame=N&format=ascii|raw` | 跟随该帧所属 TCP/UDP 流；`format=ascii` 返回 UTF-8 文本，`format=raw` 返回十六进制；上限 4 MiB，返回 `protocol/stream/truncated/bytes/limit` |
 | POST | `/api/analyze` | 创建分析任务 |
 | POST | `/api/jobs/<id>/pause` | 请求在当前功能结束后暂停 |
 | POST | `/api/jobs/<id>/resume` | 继续已暂停/中断的任务 |
@@ -478,4 +493,7 @@ SSH 隧道或带认证的反向代理之后：
 ssh -L 8765:127.0.0.1:8765 user@server
 ```
 
-不要把 `--host 0.0.0.0` 直接暴露到公网。
+不要把 `--host 0.0.0.0` 直接暴露到公网。若反向代理在回环地址上使用自定义域名，
+请在 `config.ini` 配置 `allowed_hosts = fnet.lan,10.0.0.5:8765`；代理应保留原始
+Host（如 nginx `proxy_set_header Host $host`），否则跨站写请求的 Origin 校验会
+拒绝不匹配的请求。
