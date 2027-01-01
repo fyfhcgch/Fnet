@@ -68,8 +68,9 @@ Fnet 不会：
 ## 子进程与取消
 
 - 所有子进程都有超时；用户取消时通过 `cancel` 事件终止进程组。
-- `tshark` 字段名先经 `tshark -G fields` 校验，避免未知字段导致整条查询
-  静默失败。
+- `tshark` 字段名冷启动直接查询，失败时从 stderr 识别被拒绝字段并剔除重试，非法
+  字段名缓存到 `cache/tshark/invalid_fields_<hash>.txt`；仅在无法识别时回退
+  `tshark -G fields` 校验，避免未知字段导致整条查询静默失败。
 - 外部工具缺失时功能报错并继续，不会让整个任务崩溃。
 - “在 Wireshark 中打开”只在用户点击时启动本机 Wireshark（参数数组，不经
   shell）；未安装或路径不可用时返回提示，不会回退到其它程序。
@@ -84,14 +85,17 @@ Fnet 不会：
 - 日志按任务缓冲，前端用增量 cursor 拉取，避免重复传输。
 - 文本/表格输出有行数上限（通常 300 行或 800 行），防止超大抓包或日志耗尽内存。
 - 上传、JSON、解码都有上限；跟随流输出上限 4 MiB 且带 120s 超时；任务输出
-  写入独立目录，便于清理。
+  写入独立目录，便于清理。WebUI“设置 → 存储与清理…”（`GET /api/maintenance`、
+  `POST /api/maintenance/clean`）可查看占用并清理 tshark 缓存或已完成/失败/取消
+  任务，保留 queued/running/paused 任务；tshark 缓存在 queued/running 任务期间
+  拒绝清理（409），未知 target 返回 400，接口沿用 token 与同源 Origin 校验。
 
 ## 已知限制
 
 - WebUI 无内置 TLS、无多用户/权限模型；token 只防跨站请求，不防本机其它
   进程读取页面。
-- 浏览器 `localStorage` 保存主题、部分设置与“最近使用”的功能编号，不会保存
-  token。
+- 浏览器 `localStorage` 保存主题、部分设置、“最近使用”的功能编号与命令面板最近
+  使用命令 ID（`fnet.commands.recent`），不会保存 token。
 - 任务历史 `~/.cache/fnet/jobs/<id>/job.json` 会保存该次分析的参数（可能
   包含用户输入的密码、密钥或路径），以便“一键重跑”。共享机器上请使用
   `FNET_HOME` 隔离，或分析结束后删除对应历史任务。

@@ -4,7 +4,7 @@ Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet`），覆盖
 **57 个复选框功能**、9 个 `protocols.*` 协议处理器与 7 个额外处理器（共 73 个
 已注册 handler），以及 WebUI HTTP API、MCP stdio、PCAP-over-IP 与实时抓包。
 
-> 功能覆盖与输出契约由 `cargo test --workspace --locked` 的 740 项单元/集成/
+> 功能覆盖与输出契约由 `cargo test --workspace --locked` 的 755 项单元/集成/
 > 契约/快照测试与 `tests/data` 样例夹具校验；仓库只包含 Rust 实现、WebUI 前端
 > 静态资源与抓包夹具。
 
@@ -14,7 +14,7 @@ Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet`），覆盖
 
 ```bash
 cd rust
-cargo test --workspace --locked        # 740 项单元/集成/契约/快照测试
+cargo test --workspace --locked        # 755 项单元/集成/契约/快照测试
 cargo build --release --workspace --locked  # 产物：rust/target/release/fnet
 cd ..
 
@@ -92,8 +92,9 @@ FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet --pcap-over-ip 18000
 
 性能路径：`checkBox_10` 默认走原生流式 pcap 扫描（无法原生还原的协议自动回退
 tshark）、日志解析缓存、原生 TCP 流重组与协议解析、tshark 磁盘/内存/进程查询
-缓存、功能并行调度（`feature_parallelism` / `tshark_max_concurrency`，默认
-`0` = 自动 `min(CPU, 8)`）、WebUI findings/report/ZIP 流式与指纹缓存。
+缓存与冷启动字段表惰性校验（跳过 `-G fields`，非法字段按需缓存）、功能并行调度
+（`feature_parallelism` / `tshark_max_concurrency`，默认 `0` = 自动 `min(CPU, 8)`）、
+WebUI findings/report/ZIP 流式与指纹缓存。
 
 ## 性能基准
 
@@ -118,11 +119,23 @@ M2 审计命令单遍扫描把 64 MB 日志 `checkBox_61..65` 从 517 ms 降到 
 64 MB 日志 `checkBox_61..64` / `checkBox_61..65` 降到 193.6 ms / 203.0 ms，
 峰值 RSS 187 MB → 168.4 / 170.3 MB（-10.1% / -8.9%），findings/产物 parity 一致。
 
+X 波冷启动优化（#86）：此前 `TShark::fields()` 每次查询前调用 `known_fields()`，新
+`FNET_HOME` 首次执行 `tshark -G fields`（约 340 ms、22.6 MB 输出）并解析/写入
+8 MB 字段缓存，期间持有全局 `FIELD_LOAD_LOCK`，并行功能普遍等待约 480 ms；现在
+冷启动直接执行字段查询，仅在 tshark 报非法字段时从 stderr 识别并剔除重试，非法
+字段缓存到进程内存与 `cache/tshark/invalid_fields_<hash>.txt`，无法识别时才回退
+`known_fields()`。`http_ntlm.pcap` 上 `--preset web` 冷启动 560→228 ms（2.46x）、
+单 `checkBox_10` 464→88 ms（5.27x）、暖态 57→26 ms（2.19x），findings/输出契约一致。
+
 ## WebUI API、MCP、PCAP-over-IP 与任务控制
 
 - 元数据与配置：`GET /api/meta`（含 57 功能/14 分类、6 个 `presets` 场景预设、
   内置示例 `samples`、主题/工具/路径/initial）、`GET/POST /api/config`（热更新到
   后续任务与 tshark 设置，无需重启）、`/api/rules`（与 CLI 共用 `fancy-regex` 规则引擎）；
+- 存储维护：`GET /api/maintenance`（tshark 缓存/任务/上传临时文件占用与活跃/可清理
+  任务数）、`POST /api/maintenance/clean`（`targets` 支持 `tshark_cache`、
+  `completed_jobs`；活跃 queued/running 时拒绝 tshark 清理 409，未知 target 400，
+  需 token 与同源 Origin）；
 - 任务与历史：`POST /api/analyze`、`POST /api/batch` 及 `pause`/`resume`/
   `reorder`/`concurrency`/`report`、`GET /api/jobs`、`GET /api/jobs/<id>`
   （增量日志与产出）、`cancel`/`pause`/`resume`、`GET /api/history`、
@@ -192,7 +205,9 @@ M2 审计命令单遍扫描把 64 MB 日志 `checkBox_61..65` 从 517 ms 降到 
   全部/仅新增/仅消失/共有筛选；视觉上建立字号/间距/圆角/阴影 token 与现代石墨
   信号台重设计（五套主题刷新、胶囊标签、毛玻璃顶栏、等宽日志控制台），并带
   WCAG 对比度契约（文本 ≥4.5、控件边框 ≥3）；W 波新增场景预设胶囊条、内置示例
-  一键体验与「运行诊断」耗时分解面板，job JSON 记录 `feature_timings`（毫秒）。
+  一键体验与「运行诊断」耗时分解面板，job JSON 记录 `feature_timings`（毫秒）；
+  X 波新增命令面板（`Ctrl/Cmd+Shift+P`，搜索操作/导航/预设/主题/语言/57 功能与
+  最近使用）与设置菜单「存储与清理」弹窗（占用统计、两步确认、活跃任务保护）。
 
 ## 已知差异与限制
 
@@ -215,7 +230,7 @@ M2 审计命令单遍扫描把 64 MB 日志 `checkBox_61..65` 从 517 ms 降到 
 - 需要 Rust stable 与 `tshark`；依赖已提交 `rust/Cargo.lock`，可锁定构建。
 - CI（`.github/workflows/ci.yml`）：
   - `Rust workspace`：ubuntu-24.04 执行 `node --check rust/webui/static/app.js`，
-    安装 tshark 后运行 `cargo test --workspace --locked`（740 项）、
+    安装 tshark 后运行 `cargo test --workspace --locked`（755 项）、
     `cargo build --release --workspace --locked` 与 `fnet` CLI 冒烟
     （`--list-features`、`--list-presets`、`tests/data/http_ntlm.pcap`）；
   - `cross-platform`：macOS arm64 与 Windows x86_64 原生 runner 执行 release 构建
