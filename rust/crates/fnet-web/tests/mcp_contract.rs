@@ -39,6 +39,14 @@ fn server_with(
 }
 
 fn call_tool(server: &mut McpServer, name: &str, arguments: Value) -> Value {
+    let result = call_tool_response(server, name, arguments);
+    let text = result["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing content text: {result}"));
+    serde_json::from_str(text).unwrap()
+}
+
+fn call_tool_response(server: &mut McpServer, name: &str, arguments: Value) -> Value {
     let response = server
         .handle_message(json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -46,10 +54,7 @@ fn call_tool(server: &mut McpServer, name: &str, arguments: Value) -> Value {
         }))
         .unwrap();
     assert!(response.get("error").is_none(), "{response}");
-    let text = response["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap_or_else(|| panic!("missing content text: {response}"));
-    serde_json::from_str(text).unwrap()
+    response["result"].clone()
 }
 
 #[test]
@@ -68,6 +73,10 @@ fn mcp_tool_schemas_protocol_errors_and_notifications() {
         .as_str()
         .unwrap()
         .contains("follow_stream"));
+    assert!(response["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("decode"));
     assert!(server
         .handle_message(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
         .is_none());
@@ -90,7 +99,7 @@ fn mcp_tool_schemas_protocol_errors_and_notifications() {
         .handle_message(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list"}))
         .unwrap();
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 9);
+    assert_eq!(tools.len(), 10);
     let by_name = |name: &str| -> &Value {
         tools
             .iter()
@@ -129,6 +138,15 @@ fn mcp_tool_schemas_protocol_errors_and_notifications() {
         json!(["markdown", "html", "txt"])
     );
     assert!(by_name("list_jobs")["inputSchema"]["properties"]["limit"].is_object());
+    let decode = by_name("decode");
+    assert_eq!(decode["inputSchema"]["required"], json!(["text"]));
+    assert_eq!(decode["inputSchema"]["properties"]["text"]["type"], "string");
+    assert_eq!(
+        decode["inputSchema"]["properties"]["mode"]["enum"],
+        json!([
+            "auto", "base64", "base32", "hex", "url", "rot13", "gbk", "gzip", "zlib"
+        ])
+    );
 
     let response = server
         .handle_message(json!({
@@ -710,4 +728,200 @@ fn mcp_follow_stream_contracts() {
     );
     assert_eq!(log_stream["ok"], false, "{log_stream}");
     assert!(log_stream["error"].as_str().unwrap().contains("无法读取抓包"));
+}
+
+#[test]
+fn mcp_decode_contracts() {
+    use base64::Engine;
+    use std::io::Write;
+
+    let (_dir, state) = test_state();
+    let mut server = server_with(&state, String::new(), None);
+
+    // Auto mode mirrors POST /api/decode: full candidate scan plus flags.
+    let auto_b64 = base64::engine::general_purpose::STANDARD.encode("flag{mcp_decode_auto}");
+    let result = call_tool_response(&mut server, "decode", json!({"text": auto_b64}));
+    assert_eq!(result["isError"], false, "{result}");
+    let content: Value =
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(content, result["structuredContent"]);
+    assert_eq!(content["ok"], true, "{content}");
+    assert!(content["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["label"] == "Base64"
+            && item["value"]
+                .as_str()
+                .unwrap_or("")
+                .contains("flag{mcp_decode_auto}")));
+    assert!(content["flags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|flag| flag == "flag{mcp_decode_auto}"));
+    assert!(content["text"]
+        .as_str()
+        .unwrap()
+        .contains("[Base64]\nflag{mcp_decode_auto}"));
+
+    // Explicit modes return the same response shape as /api/decode.
+    let base64_input = base64::engine::general_purpose::STANDARD.encode("flag{mcp_decode_mode}");
+    let hex_input = hex::encode("flag{mcp_decode_hex}");
+    let cases = [
+        ("base64", base64_input.as_str(), "Base64", "flag{mcp_decode_mode}"),
+        ("HEX", hex_input.as_str(), "Hex", "flag{mcp_decode_hex}"),
+        ("url", "flag%7Bmcp_decode_url%7D", "URL", "flag{mcp_decode_url}"),
+        ("rot13", "synt{zpc_qrpbqr_ebg13}", "ROT13", "flag{mcp_decode_rot13}"),
+        ("base32", "MZXW6YTBOI======", "Base32", "foobar"),
+        ("gbk", "\u{ba}\u{c3}", "GBK", "好"),
+    ];
+    for (mode, input, label, expected) in cases {
+        let result = call_tool_response(
+            &mut server,
+            "decode",
+            json!({"text": input, "mode": mode}),
+        );
+        assert_eq!(result["isError"], false, "mode={mode}: {result}");
+        let content: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(content, result["structuredContent"], "mode={mode}");
+        assert_eq!(content["ok"], true, "mode={mode}: {content}");
+        let candidates = content["candidates"].as_array().unwrap();
+        assert_eq!(candidates.len(), 1, "mode={mode}: {candidates:?}");
+        assert_eq!(candidates[0]["label"], label, "mode={mode}: {candidates:?}");
+        assert!(candidates[0]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains(expected), "mode={mode}: {candidates:?}");
+        assert_eq!(
+            content["text"].as_str().unwrap(),
+            format!("[{label}]\n{}", candidates[0]["value"].as_str().unwrap()),
+            "mode={mode}"
+        );
+    }
+
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(b"flag{mcp_decode_gzip}").unwrap();
+    let gzip_b64 = base64::engine::general_purpose::STANDARD.encode(gz.finish().unwrap());
+    for (mode, expected_label, expected_flag) in [
+        ("gzip", "Gzip", "flag{mcp_decode_gzip}"),
+        ("GZIP", "Gzip", "flag{mcp_decode_gzip}"),
+    ] {
+        let content = call_tool(
+            &mut server,
+            "decode",
+            json!({"text": gzip_b64, "mode": mode}),
+        );
+        assert_eq!(content["ok"], true, "mode={mode}: {content}");
+        assert!(content["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["label"] == expected_label
+                && item["value"].as_str().unwrap_or("").contains(expected_flag)));
+        assert!(content["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|flag| flag == expected_flag));
+    }
+    let auto_gzip = call_tool(&mut server, "decode", json!({"text": gzip_b64}));
+    assert_eq!(auto_gzip["ok"], true, "{auto_gzip}");
+    assert!(auto_gzip["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["label"] == "Gzip"
+            && item["value"]
+                .as_str()
+                .unwrap_or("")
+                .contains("flag{mcp_decode_gzip}")));
+
+    let mut zl = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    zl.write_all(b"flag{mcp_decode_zlib}").unwrap();
+    let zlib_b64 = base64::engine::general_purpose::STANDARD.encode(zl.finish().unwrap());
+    let zlib = call_tool(
+        &mut server,
+        "decode",
+        json!({"text": zlib_b64, "mode": "zlib"}),
+    );
+    assert_eq!(zlib["ok"], true, "{zlib}");
+    assert!(zlib["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["label"] == "Zlib"
+            && item["value"]
+                .as_str()
+                .unwrap_or("")
+                .contains("flag{mcp_decode_zlib}")));
+
+    // Error paths: missing/invalid text, invalid mode, oversized input, decode failures.
+    let error_cases = [
+        (json!({}), "缺少 text 参数"),
+        (json!({"text": null}), "缺少 text 参数"),
+        (json!({"text": 123}), "text 必须是字符串"),
+        (json!({"text": ""}), "text 不能为空"),
+        (json!({"text": "   "}), "text 不能为空"),
+    ];
+    for (arguments, expected) in error_cases {
+        let result = call_tool_response(&mut server, "decode", arguments.clone());
+        assert_eq!(result["isError"], true, "{arguments}: {result}");
+        let payload: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(payload, result["structuredContent"], "{arguments}");
+        assert_eq!(payload["ok"], false, "{arguments}: {payload}");
+        assert_eq!(payload["error"], expected, "{arguments}: {payload}");
+    }
+
+    for bad_mode in [json!("rot47"), json!(1), json!(["base64"])] {
+        let result = call_tool_response(
+            &mut server,
+            "decode",
+            json!({"text": "Zm9v", "mode": bad_mode}),
+        );
+        assert_eq!(result["isError"], true, "mode={bad_mode}: {result}");
+        let payload: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(payload, result["structuredContent"]);
+        assert_eq!(payload["ok"], false, "mode={bad_mode}: {payload}");
+        let error = payload["error"].as_str().unwrap();
+        assert!(error.contains("不支持的 mode"), "mode={bad_mode}: {error}");
+        let needle = bad_mode
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| bad_mode.to_string());
+        assert!(error.contains(&needle), "mode={bad_mode}: {error}");
+    }
+
+    let huge = "a".repeat(2_000_001);
+    let result = call_tool_response(&mut server, "decode", json!({"text": huge}));
+    assert_eq!(result["isError"], true, "{result}");
+    let payload: Value =
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(payload, result["structuredContent"]);
+    assert_eq!(payload["ok"], false);
+    assert_eq!(payload["error"], "文本过长");
+
+    for (arguments, expected) in [
+        (json!({"text": "zz", "mode": "hex"}), "Hex 解码失败"),
+        (json!({"text": "hello", "mode": "base64"}), "Base64 解码失败"),
+        (json!({"text": "Zm9v", "mode": "gzip"}), "Gzip 解码失败"),
+        (json!({"text": "Zm9v", "mode": "zlib"}), "Zlib 解码失败"),
+        (json!({"text": "12345", "mode": "rot13"}), "ROT13 解码失败"),
+        (json!({"text": "plain", "mode": "url"}), "URL 解码失败"),
+    ] {
+        let result = call_tool_response(&mut server, "decode", arguments.clone());
+        assert_eq!(result["isError"], true, "{arguments}: {result}");
+        let payload: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(payload, result["structuredContent"], "{arguments}");
+        assert_eq!(payload["ok"], false, "{arguments}: {payload}");
+        let error = payload["error"].as_str().unwrap();
+        assert!(
+            error.contains(expected) && error.contains("解码失败"),
+            "{arguments}: {error}"
+        );
+    }
 }
