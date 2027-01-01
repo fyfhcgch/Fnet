@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::UNIX_EPOCH;
@@ -2431,6 +2431,141 @@ pub fn job_log_slice(records: &[LogRecord], filter: &JobLogQuery<'_>) -> JobLogP
 }
 
 // ---------------------------------------------------------------------------
+// Job artifacts (GET /api/download, MCP list_artifacts / get_artifact)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtifactPathError {
+    MissingDir,
+    Invalid,
+    NotFound,
+}
+
+/// Resolve a relative path inside a job output directory. Mirrors the
+/// existing `/api/download` validation: canonicalize both sides and require
+/// the candidate to stay inside the output directory and be a regular file.
+pub fn resolve_artifact_path(output: &Path, relative: &str) -> Result<PathBuf, ArtifactPathError> {
+    let base = output
+        .canonicalize()
+        .map_err(|_| ArtifactPathError::MissingDir)?;
+    let candidate = base
+        .join(relative)
+        .canonicalize()
+        .map_err(|_| ArtifactPathError::NotFound)?;
+    if !candidate.starts_with(&base) {
+        return Err(ArtifactPathError::Invalid);
+    }
+    if !candidate.is_file() {
+        return Err(ArtifactPathError::NotFound);
+    }
+    Ok(candidate)
+}
+
+/// Strict relative path check for MCP callers: rejects empty paths, NUL
+/// bytes, absolute paths and any `.`/`..`/root component before touching the
+/// filesystem.
+pub fn validate_artifact_relative_path(relative: &str) -> Result<(), String> {
+    if relative.trim().is_empty() {
+        return Err("path 不能为空".to_string());
+    }
+    if relative.contains('\0') {
+        return Err(format!("路径非法：包含非法字符: {relative}"));
+    }
+    let path = Path::new(relative);
+    if path.is_absolute() {
+        return Err(format!("路径非法：不允许使用绝对路径: {relative}"));
+    }
+    for component in path.components() {
+        if !matches!(component, std::path::Component::Normal(_)) {
+            return Err(format!("路径非法：不允许路径穿越或目录引用: {relative}"));
+        }
+    }
+    Ok(())
+}
+
+pub fn is_printable_text(text: &str) -> bool {
+    text.chars()
+        .all(|ch| ch == '\n' || ch == '\r' || ch == '\t' || !ch.is_control())
+}
+
+fn utf8_prefix(bytes: &[u8], file_truncated: bool) -> Option<&str> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Some(text),
+        Err(err) if file_truncated && err.error_len().is_none() => {
+            std::str::from_utf8(&bytes[..err.valid_up_to()]).ok()
+        }
+        Err(_) => None,
+    }
+}
+
+pub struct ArtifactContent {
+    pub encoding: &'static str,
+    pub content: String,
+    pub truncated: bool,
+    pub bytes: usize,
+    pub size: u64,
+}
+
+#[derive(Debug)]
+pub enum ArtifactContentError {
+    Io(String),
+    NotText,
+}
+
+/// Read up to `max_bytes` bytes of an artifact for MCP `get_artifact`.
+/// `encoding` is `"auto"`, `"text"` or `"base64"` (already validated).
+/// `auto` keeps printable UTF-8 text as text and falls back to base64;
+/// truncation never splits a UTF-8 character for text output.
+pub fn read_artifact_content(
+    path: &Path,
+    encoding: &str,
+    max_bytes: usize,
+) -> Result<ArtifactContent, ArtifactContentError> {
+    use base64::Engine;
+    let size = fs::metadata(path)
+        .map_err(|err| ArtifactContentError::Io(err.to_string()))?
+        .len();
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .map_err(|err| ArtifactContentError::Io(err.to_string()))?
+        .take(max_bytes as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|err| ArtifactContentError::Io(err.to_string()))?;
+    let file_truncated = size > bytes.len() as u64;
+    let want_text = match encoding {
+        "text" => true,
+        "base64" => false,
+        _ => utf8_prefix(&bytes, file_truncated)
+            .map(is_printable_text)
+            .unwrap_or(false),
+    };
+    if want_text {
+        let Some(text) = utf8_prefix(&bytes, file_truncated) else {
+            return Err(ArtifactContentError::NotText);
+        };
+        if !is_printable_text(text) {
+            return Err(ArtifactContentError::NotText);
+        }
+        let returned = text.len();
+        return Ok(ArtifactContent {
+            encoding: "text",
+            content: text.to_string(),
+            truncated: (returned as u64) < size,
+            bytes: returned,
+            size,
+        });
+    }
+    let returned = bytes.len();
+    Ok(ArtifactContent {
+        encoding: "base64",
+        content: base64::engine::general_purpose::STANDARD.encode(&bytes),
+        truncated: file_truncated,
+        bytes: returned,
+        size,
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Shared stats dispatch (POST /api/action action=stats and MCP get_stats)
 // ---------------------------------------------------------------------------
 
@@ -4268,5 +4403,114 @@ esac
         assert_eq!(slice.log_total, 6);
         assert!(!slice.has_more);
         assert_eq!(slice.next_cursor, 6);
+    }
+
+    #[test]
+    fn artifact_path_validation_and_content_encoding() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out");
+        fs::create_dir_all(output.join("sub")).unwrap();
+        let text_bytes = "中文 flag\n".as_bytes().to_vec();
+        fs::write(output.join("flag.txt"), &text_bytes).unwrap();
+        fs::write(output.join("bin.dat"), [0xffu8, 0x00, 0x01]).unwrap();
+        fs::write(output.join("empty.txt"), b"").unwrap();
+        let outside = dir.path().join("outside.txt");
+        fs::write(&outside, "outside").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, output.join("link.txt")).unwrap();
+
+        assert!(validate_artifact_relative_path("flag.txt").is_ok());
+        assert!(validate_artifact_relative_path("sub/a.txt").is_ok());
+        for bad in [
+            "",
+            "   ",
+            "../outside.txt",
+            "sub/../flag.txt",
+            "./flag.txt",
+            "/etc/passwd",
+            "a\0b",
+        ] {
+            assert!(validate_artifact_relative_path(bad).is_err(), "{bad}");
+        }
+
+        assert_eq!(
+            resolve_artifact_path(&output, "flag.txt").unwrap(),
+            output.join("flag.txt").canonicalize().unwrap()
+        );
+        // Mirrors /api/download: `..` that resolves inside the output stays valid.
+        assert_eq!(
+            resolve_artifact_path(&output, "sub/../flag.txt").unwrap(),
+            output.join("flag.txt").canonicalize().unwrap()
+        );
+        assert_eq!(
+            resolve_artifact_path(&output, "missing.txt").unwrap_err(),
+            ArtifactPathError::NotFound
+        );
+        assert_eq!(
+            resolve_artifact_path(&output, "sub").unwrap_err(),
+            ArtifactPathError::NotFound
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            resolve_artifact_path(&output, "link.txt").unwrap_err(),
+            ArtifactPathError::Invalid
+        );
+        assert_eq!(
+            resolve_artifact_path(&dir.path().join("nope"), "flag.txt").unwrap_err(),
+            ArtifactPathError::MissingDir
+        );
+
+        let text = read_artifact_content(&output.join("flag.txt"), "auto", 1024).unwrap();
+        assert_eq!(text.encoding, "text");
+        assert_eq!(text.content, "中文 flag\n");
+        assert_eq!(text.bytes, text_bytes.len());
+        assert_eq!(text.size, text_bytes.len() as u64);
+        assert!(!text.truncated);
+
+        let empty = read_artifact_content(&output.join("empty.txt"), "auto", 1024).unwrap();
+        assert_eq!(empty.encoding, "text");
+        assert_eq!(empty.content, "");
+        assert!(!empty.truncated);
+
+        let binary = read_artifact_content(&output.join("bin.dat"), "auto", 1024).unwrap();
+        assert_eq!(binary.encoding, "base64");
+        assert_eq!(binary.content, "/wAB");
+        assert_eq!(binary.bytes, 3);
+        assert!(!binary.truncated);
+        assert!(matches!(
+            read_artifact_content(&output.join("bin.dat"), "text", 1024),
+            Err(ArtifactContentError::NotText)
+        ));
+
+        // UTF-8 boundary truncation for text.
+        let cut_one = read_artifact_content(&output.join("flag.txt"), "text", 1).unwrap();
+        assert_eq!(cut_one.encoding, "text");
+        assert_eq!(cut_one.content, "");
+        assert_eq!(cut_one.bytes, 0);
+        assert!(cut_one.truncated);
+        let cut_four = read_artifact_content(&output.join("flag.txt"), "text", 4).unwrap();
+        assert_eq!(cut_four.content, "中");
+        assert_eq!(cut_four.bytes, 3);
+        assert!(cut_four.truncated);
+
+        // Base64 truncation cuts raw bytes.
+        let cut_b64 = read_artifact_content(&output.join("bin.dat"), "base64", 2).unwrap();
+        assert_eq!(cut_b64.encoding, "base64");
+        assert_eq!(cut_b64.content, "/wA=");
+        assert_eq!(cut_b64.bytes, 2);
+        assert!(cut_b64.truncated);
+
+        // Invalid UTF-8 in a fully read file stays base64 even with auto.
+        fs::write(output.join("broken.txt"), [0xe4u8, 0xb8]).unwrap();
+        let broken = read_artifact_content(&output.join("broken.txt"), "auto", 1024).unwrap();
+        assert_eq!(broken.encoding, "base64");
+        assert!(matches!(
+            read_artifact_content(&output.join("broken.txt"), "text", 1024),
+            Err(ArtifactContentError::NotText)
+        ));
+
+        assert!(is_printable_text("中文\n\t\r"));
+        assert!(!is_printable_text("nul\0byte"));
+        assert!(!is_printable_text("esc\x1b[0m"));
     }
 }
