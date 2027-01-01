@@ -63,6 +63,7 @@
     featureMap: new Map(),
     kindLabels: {},
     jobMeta: null,
+    diagnostics: { timings: {}, statuses: {}, features: [], titles: [] },
     fileSize: 0,
     uploading: false,
     inputKind: "",
@@ -300,6 +301,11 @@
       clear_log: "清空", download_log: "下载日志",
       log_frame_hint: "帧号可点击定位",
       log_empty: "暂无日志。选择一个输入文件和功能后点击“开始分析”。",
+      diagnostics_title: "运行诊断", diagnostics_hint: "按耗时降序排列",
+      diagnostics_list_label: "功能耗时列表",
+      diagnostics_summary: "{count} 个功能 · 总耗时 {total}",
+      diagnostics_total: "总耗时 {total}",
+      diagnostics_ms_unit: "ms",
       log_cleared: "日志已清空。",
       log_load_earlier: "加载更早",
       log_jump_latest: "回到最新",
@@ -952,6 +958,11 @@
       clear_log: "Clear", download_log: "Download",
       log_frame_hint: "Frame numbers are clickable",
       log_empty: "No logs yet. Choose an input file and features, then click Start.",
+      diagnostics_title: "Run diagnostics", diagnostics_hint: "Sorted by duration, longest first",
+      diagnostics_list_label: "Feature timing list",
+      diagnostics_summary: "{count} feature(s) · total {total}",
+      diagnostics_total: "Total {total}",
+      diagnostics_ms_unit: "ms",
       log_cleared: "Log cleared.",
       log_load_earlier: "Load earlier",
       log_jump_latest: "Jump to latest",
@@ -1446,6 +1457,7 @@
     renderHistory();
     renderBatch();
     renderFindings();
+    renderDiagnostics();
     if (state.jobId) renderArtifacts({ id: state.jobId }, state.artifacts);
     else renderArtifacts(null, []);
     renderTools((state.meta && state.meta.tools) || {});
@@ -4671,6 +4683,8 @@
     state.logs = [];
     state.artifacts = [];
     state.jobMeta = null;
+    state.diagnostics = { timings: {}, statuses: {}, features: [], titles: [] };
+    renderDiagnostics();
     resetLogView();
     showLogEmpty("log_empty");
     updateLogMeta();
@@ -4780,6 +4794,94 @@
     }
   }
 
+  function diagnosticsDuration(value) {
+    const ms = Number(value);
+    if (!Number.isFinite(ms) || ms < 0) return "0";
+    return ms >= 100 ? String(Math.round(ms)) : String(Math.round(ms * 10) / 10);
+  }
+
+  function diagnosticsLabel(key, titles) {
+    const feature = state.featureMap.get(key);
+    const fallback = titles.get(key) || (feature && feature.title) || key;
+    return featureTitle({ checkbox: key, feature: fallback }) || fallback;
+  }
+
+  function renderDiagnostics() {
+    const panel = $("#run-diagnostics");
+    if (!panel) return;
+    const data = state.diagnostics || {};
+    const timings = data.timings && typeof data.timings === "object" ? data.timings : {};
+    const statuses = data.statuses && typeof data.statuses === "object" ? data.statuses : {};
+    const features = Array.isArray(data.features) ? data.features : [];
+    const titles = new Map();
+    (Array.isArray(data.titles) ? data.titles : []).forEach((title, index) => {
+      const key = features[index];
+      if (key && title) titles.set(String(key), String(title));
+    });
+    const rows = Object.entries(timings).map(([key, raw]) => {
+      if (raw === null || raw === undefined || raw === "" || typeof raw === "boolean") return null;
+      const ms = Number(raw);
+      if (!Number.isFinite(ms) || ms < 0) return null;
+      return { key, ms };
+    }).filter(Boolean).sort((left, right) =>
+      right.ms - left.ms || left.key.localeCompare(right.key));
+    const list = $("#diagnostics-list");
+    const summary = $("#diagnostics-summary");
+    const totalEl = $("#diagnostics-total");
+    if (!rows.length) {
+      panel.classList.add("hidden");
+      if (list) list.innerHTML = "";
+      if (summary) summary.textContent = "";
+      if (totalEl) totalEl.textContent = "";
+      return;
+    }
+    panel.classList.remove("hidden");
+    const total = rows.reduce((sum, row) => sum + row.ms, 0);
+    const max = Math.max(...rows.map((row) => row.ms), 0);
+    const unit = t("diagnostics_ms_unit");
+    const totalText = `${diagnosticsDuration(total)} ${unit}`;
+    if (summary) {
+      summary.textContent = t("diagnostics_summary")
+        .replace("{count}", String(rows.length))
+        .replace("{total}", totalText);
+    }
+    if (totalEl) {
+      totalEl.textContent = t("diagnostics_total").replace("{total}", totalText);
+    }
+    if (!list) return;
+    list.innerHTML = rows.map((row) => {
+      const status = String(statuses[row.key] || "done");
+      const statusClass = ["done", "error", "cancelled", "running", "paused"].includes(status)
+        ? status : "other";
+      const pct = max > 0 && row.ms > 0
+        ? Math.max(2, Math.round((row.ms / max) * 100)) : 0;
+      const name = diagnosticsLabel(row.key, titles);
+      return `<div class="diagnostics-row" role="listitem">
+        <div class="diagnostics-row-head">
+          <span class="diagnostics-name" title="${esc(name)}">${esc(name)}</span>
+          <span class="diagnostics-meta">
+            <span class="diagnostics-status ${esc(statusClass)}">${esc(statusLabel(status))}</span>
+            <span class="diagnostics-ms">${esc(diagnosticsDuration(row.ms))} ${esc(unit)}</span>
+          </span>
+        </div>
+        <div class="diagnostics-bar-track" aria-hidden="true"><div class="diagnostics-bar-fill" style="width:${pct}%"></div></div>
+      </div>`;
+    }).join("");
+  }
+
+  function updateDiagnostics(job) {
+    const timings = job && job.feature_timings && typeof job.feature_timings === "object"
+      && !Array.isArray(job.feature_timings) ? job.feature_timings : {};
+    state.diagnostics = {
+      timings,
+      statuses: job && job.feature_status && typeof job.feature_status === "object"
+        ? job.feature_status : {},
+      features: job && Array.isArray(job.features) ? job.features : [],
+      titles: job && Array.isArray(job.feature_titles) ? job.feature_titles : [],
+    };
+    renderDiagnostics();
+  }
+
   function updateJob(job, artifacts) {
     setProgress(job.progress);
     state.jobStatus = job.status || state.jobStatus;
@@ -4804,6 +4906,7 @@
       setText("#findings-count", String(job.findings_count));
     }
     if (artifacts && artifacts.length) renderArtifacts(job, artifacts);
+    updateDiagnostics(job);
     updateStatusBar();
   }
 
