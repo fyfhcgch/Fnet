@@ -52,7 +52,7 @@
     uploading: false,
     inputKind: "",
     batch: { ids: [], jobs: [], timer: null, active: false, summary: null, drag: null },
-    viz: { timeline: null, hierarchy: null, talkers: null, topology: null, topologyApi: null, zoom: null, svg: "", log: false, entityData: null },
+    viz: { timeline: null, hierarchy: null, talkers: null, topology: null, topologyApi: null, zoom: null, active: null, svg: "", log: false, entityData: null },
     tlsKeyKind: "keylog",
     language: "zh",
     featureSearch: "",
@@ -288,9 +288,14 @@
       viz_buckets_120: "120 桶",
       viz_refresh: "刷新图表", viz_zoom_reset: "重置缩放",
       viz_export_svg: "导出 SVG", viz_export_png: "导出 PNG",
-      viz_hint: "时间线支持滚轮缩放与拖拽框选；点击协议条可下钻到对应数据包。",
+      viz_hint: "时间线支持滚轮缩放与拖拽框选；键盘可用左右方向键选择时间桶，Enter/空格打开该桶数据包（缩放后方向键平移、Shift+方向键选择，+/- 缩放、0/Home 重置、Esc 取消缩放）。点击协议条可下钻到对应数据包。",
       viz_timeline: "流量时间线", viz_topology: "会话拓扑", viz_protocols: "协议分层",
       viz_talkers: "Top 会话", viz_talkers_log: "Top 实体",
+      viz_timeline_zoom: "当前显示 {shown}/{total} 个时间桶（滚轮缩放，拖拽框选，双击重置）",
+      viz_timeline_keyboard: "方向键选择时间桶，Enter/空格下钻数据包；缩放后方向键平移，Shift+方向键选择；+/- 缩放，0/Home 重置，Esc 取消缩放",
+      viz_timeline_bucket: "第 {index}/{total} 个时间桶：{time}s，{frames} {unit}，{bytes}",
+      viz_timeline_bucket_hint: "按 Enter 或空格打开该时间桶的数据包",
+      viz_timeline_live: "{bucket}。{hint}",
       viz_timeline_empty: "选择一个流量包后点击“刷新图表”。",
       viz_topology_empty: "刷新图表后显示 IP 会话拓扑。",
       viz_no_data: "尚无数据", viz_no_timeline: "没有时间线数据",
@@ -345,7 +350,7 @@
       live_not_started: "尚未开始",
       modal_title: "设置", modal_cancel: "取消", modal_ok: "确定", close: "关闭",
       shortcuts_title: "键盘快捷键",
-      shortcuts_body: "Ctrl / Cmd + K\t聚焦功能搜索\n/\t聚焦功能搜索\nCtrl / Cmd + Enter\t开始分析\n?\t显示快捷键\nEsc\t关闭弹窗 / 菜单 / 侧栏\n时间线：滚轮缩放，拖拽框选，双击重置",
+      shortcuts_body: "Ctrl / Cmd + K\t聚焦功能搜索\n/\t聚焦功能搜索\nCtrl / Cmd + Enter\t开始分析\n?\t显示快捷键\nEsc\t关闭弹窗 / 菜单 / 侧栏\n时间线：滚轮缩放，拖拽框选，双击重置；方向键选择时间桶，Enter/空格下钻，+/- 缩放，0/Home 重置，Esc 取消缩放",
       ws_type: "解密类型", ws_off: "关闭 Webshell 解密", ws_auto: "自动识别类型及密钥",
       ws_godzilla: "哥斯拉 Godzilla", ws_behinder: "冰蝎 Behinder",
       ws_antsword: "蚁剑 AntSword", ws_caidao: "菜刀 Caidao", ws_tianxie: "天蝎 Tianxie",
@@ -666,10 +671,15 @@
       viz_buckets_120: "120 buckets",
       viz_refresh: "Refresh charts", viz_zoom_reset: "Reset zoom",
       viz_export_svg: "Export SVG", viz_export_png: "Export PNG",
-      viz_hint: "Scroll to zoom and drag to select on the timeline; click a protocol bar to drill into its packets.",
+      viz_hint: "Timeline supports scroll zoom and drag-to-select; with the keyboard use Left/Right to pick a bucket and Enter/Space to open its packets (when zoomed, arrows pan and Shift+Arrows select; +/- zoom, 0/Home reset, Esc clears zoom). Click a protocol bar to drill into its packets.",
       viz_timeline: "Traffic timeline", viz_topology: "Conversation topology",
       viz_protocols: "Protocol hierarchy",
       viz_talkers: "Top conversations", viz_talkers_log: "Top entities",
+      viz_timeline_zoom: "Showing {shown}/{total} buckets (scroll to zoom, drag to select, double-click to reset)",
+      viz_timeline_keyboard: "Arrows select a bucket, Enter/Space opens its packets; when zoomed arrows pan and Shift+Arrows select; +/- zoom, 0/Home reset, Esc clears zoom",
+      viz_timeline_bucket: "Bucket {index}/{total}: {time}s, {frames} {unit}, {bytes}",
+      viz_timeline_bucket_hint: "Press Enter or Space to open packets in this bucket",
+      viz_timeline_live: "{bucket}. {hint}",
       viz_timeline_empty: "Select a capture and click Refresh charts.",
       viz_topology_empty: "Refresh charts to show the IP conversation topology.",
       viz_no_data: "No data", viz_no_timeline: "No timeline data",
@@ -725,7 +735,7 @@
       live_not_started: "Not started",
       modal_title: "Settings", modal_cancel: "Cancel", modal_ok: "OK", close: "Close",
       shortcuts_title: "Keyboard shortcuts",
-      shortcuts_body: "Ctrl / Cmd + K\tFocus feature search\n/\tFocus feature search\nCtrl / Cmd + Enter\tStart analysis\n?\tShow shortcuts\nEsc\tClose dialogs / menus / sidebar\nTimeline: scroll to zoom, drag to select, double-click to reset",
+      shortcuts_body: "Ctrl / Cmd + K\tFocus feature search\n/\tFocus feature search\nCtrl / Cmd + Enter\tStart analysis\n?\tShow shortcuts\nEsc\tClose dialogs / menus / sidebar\nTimeline: scroll to zoom, drag to select, double-click to reset; arrows select a bucket, Enter/Space drills down, +/- zoom, 0/Home reset, Esc clears zoom",
       ws_type: "Decryption type", ws_off: "Disable Webshell decryption", ws_auto: "Auto-detect type and key",
       ws_godzilla: "Godzilla", ws_behinder: "Behinder",
       ws_antsword: "AntSword", ws_caidao: "Caidao", ws_tianxie: "Tianxie",
@@ -2735,6 +2745,56 @@
     return { points: points.slice(start, end + 1), start, end };
   }
 
+  function timelineBucketLabel(data, point, index, total) {
+    const unit = data && data.kind === "log" ? msg("条", "items") : msg("帧", "frames");
+    const time = (Number(point.time) - Number((data && data.start) || 0)).toFixed(2);
+    return t("viz_timeline_bucket")
+      .replace("{index}", String(index + 1))
+      .replace("{total}", String(total))
+      .replace("{time}", time)
+      .replace("{frames}", String(point.frames ?? 0))
+      .replace("{unit}", unit)
+      .replace("{bytes}", fmtSize(point.bytes));
+  }
+
+  function syncTimelineActive(svg, data, all) {
+    if (!svg || !data) return;
+    const active = state.viz.active;
+    svg.querySelectorAll(".tl-bar").forEach((bar) => {
+      const on = active != null && Number(bar.dataset.index) === active;
+      bar.classList.toggle("active", on);
+      bar.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    if (active == null) svg.removeAttribute("aria-activedescendant");
+    else svg.setAttribute("aria-activedescendant", `tl-bucket-${active}`);
+    const point = active == null ? null : all[active];
+    const label = point ? timelineBucketLabel(data, point, active, all.length) : "";
+    const info = $("#viz-timeline-active");
+    if (info) info.textContent = label;
+    const live = $("#viz-timeline-live");
+    if (live) {
+      const next = label
+        ? t("viz_timeline_live")
+          .replace("{bucket}", label)
+          .replace("{hint}", t("viz_timeline_bucket_hint"))
+        : "";
+      if (live.textContent !== next) live.textContent = next;
+    }
+    state.viz.svg = svg.outerHTML;
+  }
+
+  function setTimelineActive(index) {
+    const data = state.viz.timeline;
+    const all = (data && data.points) || [];
+    if (!all.length) return;
+    const { start, end } = timelineVisible();
+    const next = Math.max(start, Math.min(end, Number(index)));
+    if (!Number.isFinite(next)) return;
+    state.viz.active = next;
+    const svg = $("#viz-timeline-svg");
+    if (svg) syncTimelineActive(svg, data, all);
+  }
+
   function renderTimeline() {
     const box = $("#viz-timeline");
     if (!box) return;
@@ -2744,12 +2804,18 @@
       box.classList.add("muted");
       box.innerHTML = emptyState((data && data.text) || t("viz_no_timeline"), "", "history");
       state.viz.svg = "";
+      state.viz.active = null;
+      const live = $("#viz-timeline-live");
+      if (live) live.textContent = "";
       return;
     }
     const { points, start, end } = timelineVisible();
+    if (state.viz.active != null) {
+      state.viz.active = Math.max(start, Math.min(end, state.viz.active));
+    }
+    const active = state.viz.active;
     const isLog = !!(data && data.kind === "log");
     const metric = isLog || val("viz-metric") === "frames" ? "frames" : "bytes";
-    const unit = isLog ? msg("条", "items") : msg("帧", "frames");
     const max = Math.max(...points.map((point) => Number(point[metric]) || 0), 1);
     box.classList.remove("muted");
     const width = 1000, height = 260, left = 42, right = 12, top = 12, bottom = 34;
@@ -2761,10 +2827,14 @@
       const barH = amount ? Math.max(2, Math.round(amount / max * plotH)) : 1;
       const x = left + index * slot + gap / 2;
       const y = top + plotH - barH;
-      const label = `${(point.time - (data.start || 0)).toFixed(2)}s · ${point.frames} ${unit} · ${fmtSize(point.bytes)}`;
-      return `<rect class="tl-bar" x="${x.toFixed(2)}" y="${y.toFixed(2)}"
+      const bucketIndex = start + index;
+      const label = timelineBucketLabel(data, point, bucketIndex, all.length);
+      const selected = active === bucketIndex;
+      return `<rect class="tl-bar${selected ? " active" : ""}" id="tl-bucket-${bucketIndex}"
+        role="option" aria-selected="${selected ? "true" : "false"}"
+        aria-label="${esc(label)}" x="${x.toFixed(2)}" y="${y.toFixed(2)}"
         width="${Math.max(1, slot - gap).toFixed(2)}" height="${barH}"
-        data-index="${start + index}" data-start="${point.time}"
+        data-index="${bucketIndex}" data-start="${point.time}"
         data-end="${point.time + ((data.duration || 0) / Math.max(all.length, 1))}">
         <title>${esc(label)}</title></rect>`;
     }).join("");
@@ -2777,27 +2847,34 @@
     const grid = [0, 0.25, 0.5, 0.75, 1].map((ratio) => {
       const x = left + plotW * ratio;
       const stamp = lowTime + spanTotal * ratio;
-      return `<line class="tl-grid" x1="${x}" y1="${top}" x2="${x}" y2="${top + plotH}"></line>
-        <text class="tl-label" x="${x}" y="${height - 10}" text-anchor="middle">${stampLabel(stamp)}</text>`;
+      return `<line class="tl-grid" x1="${x}" y1="${top}" x2="${x}" y2="${top + plotH}" aria-hidden="true"></line>
+        <text class="tl-label" x="${x}" y="${height - 10}" text-anchor="middle" aria-hidden="true">${stampLabel(stamp)}</text>`;
     }).join("");
-    const zoomHint = state.language === "en"
-      ? `showing ${points.length}/${all.length} buckets (scroll to zoom, drag to select, double-click to reset)`
-      : `当前显示 ${points.length}/${all.length} 个时间桶（滚轮缩放，拖拽框选，双击重置）`;
+    const zoomHint = t("viz_timeline_zoom")
+      .replace("{shown}", String(points.length))
+      .replace("{total}", String(all.length));
+    const keyboardHint = t("viz_timeline_keyboard");
+    const svgLabel = `${t("viz_timeline")} — ${zoomHint} · ${keyboardHint}`;
     const svg = `<svg id="viz-timeline-svg" viewBox="0 0 ${width} ${height}"
-      role="img" tabindex="0" aria-label="${esc(t("viz_timeline"))} — ${esc(zoomHint)}" xmlns="http://www.w3.org/2000/svg">
-      <rect class="tl-bg" x="0" y="0" width="${width}" height="${height}"></rect>
+      role="listbox" aria-orientation="horizontal" tabindex="0"
+      aria-label="${esc(svgLabel)}"${active != null ? ` aria-activedescendant="tl-bucket-${active}"` : ""}
+      xmlns="http://www.w3.org/2000/svg">
+      <rect class="tl-bg" x="0" y="0" width="${width}" height="${height}" aria-hidden="true"></rect>
       ${grid}
-      <line class="tl-axis" x1="${left}" y1="${top + plotH}" x2="${left + plotW}" y2="${top + plotH}"></line>
+      <line class="tl-axis" x1="${left}" y1="${top + plotH}" x2="${left + plotW}" y2="${top + plotH}" aria-hidden="true"></line>
       ${bars}
-      <rect id="tl-select" class="tl-select hidden" x="0" y="${top}" width="0" height="${plotH}"></rect>
+      <rect id="tl-select" class="tl-select hidden" x="0" y="${top}" width="0" height="${plotH}" aria-hidden="true"></rect>
     </svg>
-    <div class="muted small">${esc(data.text || "")} · ${esc(zoomHint)}</div>`;
+    <div class="tl-foot muted small">
+      <span class="tl-foot-summary">${esc(data.text || "")} · ${esc(zoomHint)} · ${esc(keyboardHint)}</span>
+      <span id="viz-timeline-active" class="tl-active-info"></span>
+    </div>`;
     const hadFocus = box.contains(document.activeElement)
       && document.activeElement.tagName.toLowerCase() === "svg";
     box.innerHTML = svg;
-    state.viz.svg = box.querySelector("svg").outerHTML;
     const rendered = box.querySelector("svg");
     bindTimeline(rendered, data, all);
+    syncTimelineActive(rendered, data, all);
     if (hadFocus && rendered) rendered.focus({ preventScroll: true });
   }
 
@@ -2888,10 +2965,15 @@
       state.viz.zoom = null;
       renderTimeline();
     });
+    svg.addEventListener("focus", () => {
+      if (state.viz.active == null) setTimelineActive(timelineVisible().start);
+    });
     svg.addEventListener("keydown", (event) => {
       const current = state.viz.zoom || [0, total];
       const span = Math.max(2, current[1] - current[0]);
       const center = Math.round((current[0] + current[1]) / 2);
+      const visible = timelineVisible();
+      const zoomed = !!state.viz.zoom;
       let handled = true;
       if (event.key === "+" || event.key === "=") zoomAround(center, 0.7);
       else if (event.key === "-" || event.key === "_") zoomAround(center, 1.4);
@@ -2899,13 +2981,33 @@
         state.viz.zoom = null;
         renderTimeline();
       } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-        if (!state.viz.zoom) {
-          handled = false;
+        const delta = event.key === "ArrowLeft" ? -1 : 1;
+        if (!zoomed || event.shiftKey) {
+          if (state.viz.active == null) {
+            setTimelineActive(visible.start);
+          } else {
+            const next = clamp(state.viz.active + delta, visible.start, visible.end);
+            if (next !== state.viz.active) setTimelineActive(next);
+          }
         } else {
-          const delta = Math.max(1, Math.round(span / 8)) * (event.key === "ArrowLeft" ? -1 : 1);
-          const low = clamp(current[0] + delta, 0, Math.max(0, total - span));
+          const step = Math.max(1, Math.round(span / 8)) * delta;
+          const low = clamp(current[0] + step, 0, Math.max(0, total - span));
           state.viz.zoom = [low, Math.min(total, low + span)];
           renderTimeline();
+        }
+      } else if (event.key === "Enter" || event.key === " " || event.key === "Spacebar") {
+        if (event.repeat) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+        const active = state.viz.active == null
+          ? visible.start : clamp(state.viz.active, visible.start, visible.end);
+        setTimelineActive(active);
+        const point = all[active];
+        if (point) {
+          const duration = (data.duration || 0) / Math.max(all.length, 1);
+          openTimelineBucket(Number(point.time), Number(point.time) + duration);
         }
       } else if (event.key === "Escape") {
         state.viz.zoom = null;
@@ -2922,6 +3024,9 @@
       if (justDragged) return;
       const bar = event.target.closest(".tl-bar");
       if (!bar) return;
+      const index = Number(bar.dataset.index);
+      if (Number.isFinite(index)) setTimelineActive(index);
+      svg.focus({ preventScroll: true });
       openTimelineBucket(Number(bar.dataset.start), Number(bar.dataset.end));
     });
   }
@@ -3124,6 +3229,7 @@
           ? talkers.items.slice(0, 8) : parseConversations(talkers.text)) : null;
       state.viz.topology = topology;
       state.viz.zoom = null;
+      state.viz.active = null;
       // Log jobs get the extra 实体统计 card (loaded in the background).
       if (state.viz.log) loadEntityStats().catch(() => {});
       // Prefer the job-scoped topology API when a task is attached; it keeps

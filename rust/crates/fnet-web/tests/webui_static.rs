@@ -622,3 +622,112 @@ fn compare_export_controls_i18n_and_modal_a11y_contract() {
         assert!(en.contains(key), "missing en key {key}");
     }
 }
+
+#[test]
+fn timeline_keyboard_drilldown_aria_and_i18n_contract() {
+    let live = tag_with_id(INDEX_HTML, "viz-timeline-live");
+    assert_eq!(attr_value(live, "role"), Some("status"));
+    assert_eq!(attr_value(live, "aria-live"), Some("polite"));
+    assert_eq!(attr_value(live, "aria-atomic"), Some("true"));
+    assert_eq!(attr_value(live, "class"), Some("sr-only"));
+
+    let hint = tag_with_class(INDEX_HTML, "muted small viz-hint");
+    assert_eq!(attr_value(hint, "data-i18n"), Some("viz_hint"));
+    assert!(
+        INDEX_HTML.contains("data-i18n=\"viz_hint\">时间线支持滚轮缩放与拖拽框选；键盘可用左右方向键选择时间桶"),
+        "viz-hint static text should describe the keyboard controls"
+    );
+    assert!(INDEX_HTML.contains("Enter/空格打开该桶数据包"));
+    assert!(INDEX_HTML.contains("Shift+方向键选择"));
+
+    for marker in [
+        "function timelineBucketLabel(",
+        "function syncTimelineActive(",
+        "function setTimelineActive(",
+        "state.viz.active",
+        "role=\"listbox\" aria-orientation=\"horizontal\" tabindex=\"0\"",
+        "aria-activedescendant",
+        "aria-activedescendant=\"tl-bucket-${active}\"",
+        "svg.setAttribute(\"aria-activedescendant\", `tl-bucket-${active}`)",
+        "role=\"option\" aria-selected=",
+        "id=\"tl-bucket-${bucketIndex}\"",
+        "aria-label=\"${esc(label)}\"",
+        "aria-hidden=\"true\"></line>",
+        "aria-hidden=\"true\">${stampLabel(stamp)}</text>",
+        "svg.addEventListener(\"focus\"",
+        "event.key === \"ArrowLeft\" || event.key === \"ArrowRight\"",
+        "event.shiftKey",
+        "event.key === \"Enter\" || event.key === \" \" || event.key === \"Spacebar\"",
+        "openTimelineBucket(Number(point.time), Number(point.time) + duration)",
+        "svg.focus({ preventScroll: true })",
+        "setTimelineActive(index)",
+        "viz-timeline-live",
+        "viz-timeline-active",
+        "tl-foot",
+        "tl-active-info",
+        "state.viz.active = null;",
+        "state.viz.active = Math.max(start, Math.min(end, state.viz.active));",
+        "t(\"viz_timeline_bucket_hint\")",
+        "t(\"viz_timeline_live\")",
+        "t(\"viz_timeline_zoom\")",
+        "t(\"viz_timeline_keyboard\")",
+        "方向键选择时间桶，Enter/空格下钻",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "app.js is missing timeline keyboard marker {marker}"
+        );
+    }
+    assert!(
+        !APP_JS.contains("role=\"img\" tabindex=\"0\""),
+        "timeline SVG should no longer use role=img"
+    );
+    for marker in [
+        ".tl-bar.active",
+        "stroke: var(--text)",
+        ".tl-foot",
+        ".tl-foot > span",
+        ".tl-active-info",
+        "overflow-wrap: anywhere",
+        ".viz-hint { padding: 0 2px 8px; overflow-wrap: anywhere; }",
+    ] {
+        assert!(
+            STYLE_CSS.contains(marker),
+            "style.css is missing timeline keyboard marker {marker}"
+        );
+    }
+
+    let zh = dictionary_keys(i18n_section(APP_JS, "zh"));
+    let en = dictionary_keys(i18n_section(APP_JS, "en"));
+    for key in [
+        "viz_hint",
+        "viz_timeline_zoom",
+        "viz_timeline_keyboard",
+        "viz_timeline_bucket",
+        "viz_timeline_bucket_hint",
+        "viz_timeline_live",
+    ] {
+        assert!(zh.contains(key), "missing zh key {key}");
+        assert!(en.contains(key), "missing en key {key}");
+    }
+    let zh_section = i18n_section(APP_JS, "zh");
+    let en_section = i18n_section(APP_JS, "en");
+    assert!(
+        zh_section.contains("第 {index}/{total} 个时间桶：{time}s，{frames} {unit}，{bytes}"),
+        "zh bucket aria template must include time, frames and bytes"
+    );
+    assert!(
+        en_section.contains("Bucket {index}/{total}: {time}s, {frames} {unit}, {bytes}"),
+        "en bucket aria template must include time, frames and bytes"
+    );
+    assert!(
+        zh_section.contains("Enter/空格打开该桶数据包")
+            && en_section.contains("Enter/Space to open its packets"),
+        "both viz_hint translations must mention Enter/Space drill-down"
+    );
+    assert!(
+        zh_section.contains("时间线：滚轮缩放，拖拽框选，双击重置；方向键选择时间桶")
+            && en_section.contains("Timeline: scroll to zoom, drag to select, double-click to reset; arrows select a bucket"),
+        "both shortcuts_body translations must mention timeline keyboard navigation"
+    );
+}
