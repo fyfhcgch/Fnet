@@ -46,6 +46,12 @@
     reportSections: [],
     pollTimer: null,
     decodeText: "",
+    textTool: "base64",
+    textToolOp: "encode",
+    textToolResult: null,
+    textToolError: null,
+    textToolBusy: false,
+    textToolSeq: 0,
     localSeq: 0,
     featureCount: 0,
     selectedCount: 0,
@@ -344,6 +350,63 @@
       decode_input_ph: "粘贴 Base64 / Hex / URL 编码 / 密文…",
       decode_input_label: "待解码文本",
       decode_output_empty: "解码结果会显示在这里",
+      text_utility_title: "编码 / 哈希工具",
+      text_utility_label: "编码与哈希工具",
+      text_tool_tabs_label: "选择文本工具",
+      text_tool_ops_label: "操作模式",
+      text_tool_base64: "Base64", text_tool_url: "URL", text_tool_hex: "Hex",
+      text_tool_rot13: "ROT13", text_tool_json: "JSON",
+      text_tool_sha1: "SHA-1", text_tool_sha256: "SHA-256",
+      text_tool_op_encode: "编码", text_tool_op_decode: "解码",
+      text_tool_op_format: "格式化", text_tool_op_minify: "压缩",
+      text_tool_action_encode: "编码", text_tool_action_decode: "解码",
+      text_tool_action_format: "格式化", text_tool_action_minify: "压缩",
+      text_tool_action_rot13: "ROT13 转换", text_tool_action_hash: "计算哈希",
+      text_tool_running: "计算中…",
+      text_tool_input_label: "输入文本",
+      text_tool_input_ph: "输入要编码、解码或格式化的文本…",
+      text_tool_output_label: "输出结果",
+      text_tool_output_ph: "结果会显示在这里",
+      text_tool_copy: "复制结果", text_tool_swap: "交换输入/输出", text_tool_clear: "清空",
+      text_tool_copied: "结果已复制",
+      text_tool_copy_failed: "复制失败，请手动选择文本",
+      text_tool_copy_empty: "还没有可复制的结果",
+      text_tool_done: "转换完成",
+      text_tool_hint_base64: "按 UTF-8 处理 Unicode；解码忽略空白并容忍缺失的 = 填充。",
+      text_tool_hint_url: "编码使用 encodeURIComponent（空格编码为 %20）；解码遇到非法百分号会报错，+ 不会转为空格。",
+      text_tool_hint_hex: "编码输出连续小写十六进制；解码忽略空白、逗号、冒号与 0x 前缀。",
+      text_tool_hint_rot13: "ROT13 为对称替换，仅处理 ASCII 字母 A–Z / a–z，其他字符原样保留。",
+      text_tool_hint_json: "格式化使用 2 空格缩进；压缩移除多余空白；非法 JSON 会提示位置与原因。",
+      text_tool_hint_sha1: "按 UTF-8 编码输入文本，使用 Web Crypto 输出小写十六进制 SHA-1 摘要。",
+      text_tool_hint_sha256: "按 UTF-8 编码输入文本，使用 Web Crypto 输出小写十六进制 SHA-256 摘要。",
+      text_tool_err_empty: "请先输入要处理的文本",
+      text_tool_err_generic: "处理失败：{error}",
+      text_tool_err_base64_chars: "Base64 解码失败：包含非法字符（仅允许 A–Z、a–z、0–9、+、/、= 与空白）",
+      text_tool_err_base64_padding: "Base64 解码失败：填充符 = 的位置或数量不合法",
+      text_tool_err_base64_length: "Base64 解码失败：数据长度不合法",
+      text_tool_err_base64_utf8: "Base64 解码失败：结果不是有效的 UTF-8 文本",
+      text_tool_err_url_percent: "URL 解码失败：第 {index} 个字符处的百分号编码无效",
+      text_tool_err_url_utf8: "URL 解码失败：百分号编码不是有效的 UTF-8 文本",
+      text_tool_err_url_encode: "URL 编码失败：输入包含无法编码的字符",
+      text_tool_err_hex_empty: "Hex 解码失败：没有可解码的十六进制数据",
+      text_tool_err_hex_chars: "Hex 解码失败：第 {index} 个字符“{char}”不是合法的十六进制字符",
+      text_tool_err_hex_odd: "Hex 解码失败：十六进制字符数量必须为偶数",
+      text_tool_err_hex_utf8: "Hex 解码失败：结果不是有效的 UTF-8 文本",
+      text_tool_err_json: "JSON 解析失败：{reason}（第 {line} 行第 {column} 列，位置 {index}）",
+      text_tool_json_err_end: "JSON 意外结束",
+      text_tool_json_err_unexpected: "意外的字符“{char}”",
+      text_tool_json_err_prop_name: "属性名必须使用双引号",
+      text_tool_json_err_colon: "属性名后缺少冒号",
+      text_tool_json_err_comma_obj: "属性值后缺少逗号或 }",
+      text_tool_json_err_comma_arr: "数组元素后缺少逗号或 ]",
+      text_tool_json_err_string: "字符串未闭合",
+      text_tool_json_err_escape: "字符串转义序列无效",
+      text_tool_json_err_control: "字符串中包含未转义的控制字符",
+      text_tool_json_err_number: "数字格式无效",
+      text_tool_json_err_trailing: "JSON 值后存在多余内容",
+      text_tool_json_err_generic: "语法错误",
+      text_tool_err_hash_unavailable: "当前环境不支持 Web Crypto，无法计算哈希（需在 HTTPS 或 localhost 下使用）",
+      text_tool_err_hash_failed: "哈希计算失败：{error}",
       about_tagline: "面向 CTF 与流量取证的开源工具箱",
       about_p1: "Fnet 是一个面向 CTF 与流量取证的开源工具箱，把协议解析、凭据提取、文件还原、隐写/隐蔽信道检测与解密流程集中到一个本地 WebUI 和对应的命令行里。输入既可以是 pcap / pcapng 抓包，也可以是 <code>.log</code> / <code>.txt</code> / <code>.jsonl</code> / <code>.csv</code> 文本日志；抓包解析交给 tshark，日志由内置解析器处理。Fnet 使用 Rust 实现，运行时不需要任何第三方依赖。",
       about_p2: "分析全部在本机完成，不上传任何文件，也不执行抓包或日志中的代码。",
@@ -762,6 +825,63 @@
       decode_input_ph: "Paste Base64 / Hex / URL-encoded text / ciphertext…",
       decode_input_label: "Text to decode",
       decode_output_empty: "Decoded output appears here",
+      text_utility_title: "Encoding & hashing tools",
+      text_utility_label: "Encoding and hashing tools",
+      text_tool_tabs_label: "Choose a text tool",
+      text_tool_ops_label: "Operation mode",
+      text_tool_base64: "Base64", text_tool_url: "URL", text_tool_hex: "Hex",
+      text_tool_rot13: "ROT13", text_tool_json: "JSON",
+      text_tool_sha1: "SHA-1", text_tool_sha256: "SHA-256",
+      text_tool_op_encode: "Encode", text_tool_op_decode: "Decode",
+      text_tool_op_format: "Format", text_tool_op_minify: "Minify",
+      text_tool_action_encode: "Encode", text_tool_action_decode: "Decode",
+      text_tool_action_format: "Format", text_tool_action_minify: "Minify",
+      text_tool_action_rot13: "Apply ROT13", text_tool_action_hash: "Compute hash",
+      text_tool_running: "Computing…",
+      text_tool_input_label: "Input text",
+      text_tool_input_ph: "Enter text to encode, decode or format…",
+      text_tool_output_label: "Output",
+      text_tool_output_ph: "Result appears here",
+      text_tool_copy: "Copy result", text_tool_swap: "Swap input/output", text_tool_clear: "Clear",
+      text_tool_copied: "Result copied",
+      text_tool_copy_failed: "Copy failed; select the text manually",
+      text_tool_copy_empty: "Nothing to copy yet",
+      text_tool_done: "Done",
+      text_tool_hint_base64: "Handles Unicode as UTF-8; decoding ignores whitespace and tolerates missing = padding.",
+      text_tool_hint_url: "Encoding uses encodeURIComponent (spaces become %20); decoding rejects invalid percent escapes and leaves + as-is.",
+      text_tool_hint_hex: "Encoding emits contiguous lowercase hex; decoding ignores whitespace, commas, colons and 0x prefixes.",
+      text_tool_hint_rot13: "ROT13 is symmetric and only shifts ASCII letters A–Z / a–z; other characters are left unchanged.",
+      text_tool_hint_json: "Formatting uses 2-space indentation; minifying removes extra whitespace; invalid JSON reports position and reason.",
+      text_tool_hint_sha1: "Hashes UTF-8 input with Web Crypto and outputs a lowercase hex SHA-1 digest.",
+      text_tool_hint_sha256: "Hashes UTF-8 input with Web Crypto and outputs a lowercase hex SHA-256 digest.",
+      text_tool_err_empty: "Enter some text first",
+      text_tool_err_generic: "Processing failed: {error}",
+      text_tool_err_base64_chars: "Base64 decode failed: invalid character (only A–Z, a–z, 0–9, +, /, = and whitespace are allowed)",
+      text_tool_err_base64_padding: "Base64 decode failed: misplaced or excessive = padding",
+      text_tool_err_base64_length: "Base64 decode failed: invalid data length",
+      text_tool_err_base64_utf8: "Base64 decode failed: result is not valid UTF-8 text",
+      text_tool_err_url_percent: "URL decode failed: invalid percent-encoding at character {index}",
+      text_tool_err_url_utf8: "URL decode failed: percent-encoded bytes are not valid UTF-8",
+      text_tool_err_url_encode: "URL encode failed: input contains characters that cannot be encoded",
+      text_tool_err_hex_empty: "Hex decode failed: no hex data to decode",
+      text_tool_err_hex_chars: "Hex decode failed: “{char}” at position {index} is not a valid hex digit",
+      text_tool_err_hex_odd: "Hex decode failed: hex digit count must be even",
+      text_tool_err_hex_utf8: "Hex decode failed: result is not valid UTF-8 text",
+      text_tool_err_json: "JSON parse failed: {reason} (line {line}, column {column}, position {index})",
+      text_tool_json_err_end: "unexpected end of JSON",
+      text_tool_json_err_unexpected: "unexpected character “{char}”",
+      text_tool_json_err_prop_name: "property name must be double-quoted",
+      text_tool_json_err_colon: "missing colon after property name",
+      text_tool_json_err_comma_obj: "missing comma or } after property value",
+      text_tool_json_err_comma_arr: "missing comma or ] after array element",
+      text_tool_json_err_string: "unterminated string",
+      text_tool_json_err_escape: "invalid string escape",
+      text_tool_json_err_control: "unescaped control character in string",
+      text_tool_json_err_number: "invalid number",
+      text_tool_json_err_trailing: "unexpected content after JSON value",
+      text_tool_json_err_generic: "syntax error",
+      text_tool_err_hash_unavailable: "Web Crypto is unavailable, so hashing cannot run (requires HTTPS or localhost)",
+      text_tool_err_hash_failed: "Hashing failed: {error}",
       about_tagline: "Open-source toolkit for CTF and traffic forensics",
       about_p1: "Fnet is an open-source toolkit for CTF and traffic forensics. It brings protocol parsing, credential extraction, file recovery, steganography/covert-channel detection and decryption into one local WebUI and matching CLI. Inputs can be pcap / pcapng captures or <code>.log</code> / <code>.txt</code> / <code>.jsonl</code> / <code>.csv</code> text logs; captures are parsed with tshark and logs by the built-in parser. Fnet is written in Rust and needs no third-party runtime dependencies.",
       about_p2: "All analysis runs locally. No files are uploaded and no code from captures or logs is executed.",
@@ -985,6 +1105,7 @@
         ? emptyState(t("decode_no_result"), "", "search")
         : `<span data-i18n="decode_output_empty">${esc(t("decode_output_empty"))}</span>`;
     }
+    syncTextToolUI();
     if (state.viz.timeline || state.viz.topology) {
       renderViz();
       const talkersTitle = document.querySelector("#viz-talkers")
@@ -7683,6 +7804,7 @@
         toast(msg("复制失败，请手动选择文本", "Copy failed; select the text manually"), "warn");
       }
     });
+    bindTextTools();
 
     // Settings persistence.
     ["webshell_mode", "webshell_password", "webshell_filter", "shiro_mode",
@@ -8360,6 +8482,558 @@
   }
 
   /* ---------------------------------------------------------- text tools */
+  const TEXT_TOOLS = ["base64", "url", "hex", "rot13", "json", "sha1", "sha256"];
+  const TEXT_TOOL_OPS = {
+    base64: ["encode", "decode"],
+    url: ["encode", "decode"],
+    hex: ["encode", "decode"],
+    rot13: [],
+    json: ["format", "minify"],
+    sha1: [],
+    sha256: [],
+  };
+  const TEXT_TOOL_DEFAULT_OP = {
+    base64: "encode", url: "encode", hex: "encode",
+    rot13: "rot13", json: "format", sha1: "sha1", sha256: "sha256",
+  };
+  const TEXT_TOOL_HINTS = {
+    base64: "text_tool_hint_base64",
+    url: "text_tool_hint_url",
+    hex: "text_tool_hint_hex",
+    rot13: "text_tool_hint_rot13",
+    json: "text_tool_hint_json",
+    sha1: "text_tool_hint_sha1",
+    sha256: "text_tool_hint_sha256",
+  };
+  const TEXT_TOOL_ACTIONS = {
+    encode: "text_tool_action_encode",
+    decode: "text_tool_action_decode",
+    format: "text_tool_action_format",
+    minify: "text_tool_action_minify",
+    rot13: "text_tool_action_rot13",
+    sha1: "text_tool_action_hash",
+    sha256: "text_tool_action_hash",
+  };
+
+  class TextToolError extends Error {
+    constructor(key, params = {}) {
+      super(key);
+      this.name = "TextToolError";
+      this.key = key;
+      this.params = params;
+    }
+  }
+
+  function formatMessage(key, params = {}) {
+    return t(key).replace(/\{(\w+)\}/g, (match, name) =>
+      Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : match);
+  }
+
+  function textToolErrorMessage(error) {
+    const params = { ...((error && error.params) || {}) };
+    if (params.reasonKey) {
+      params.reason = formatMessage(params.reasonKey, { char: params.char ?? "" });
+    }
+    return formatMessage((error && error.key) || "text_tool_err_generic", params);
+  }
+
+  function utf8Encode(text) {
+    return new TextEncoder().encode(String(text));
+  }
+
+  function utf8Decode(bytes, errorKey) {
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch (error) {
+      throw new TextToolError(errorKey);
+    }
+  }
+
+  function bytesToBinary(bytes) {
+    let binary = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return binary;
+  }
+
+  function base64Encode(text) {
+    return btoa(bytesToBinary(utf8Encode(text)));
+  }
+
+  function base64Decode(text) {
+    const raw = String(text).replace(/\s+/g, "");
+    if (!raw) throw new TextToolError("text_tool_err_empty");
+    if (/[^A-Za-z0-9+/=]/.test(raw)) {
+      throw new TextToolError("text_tool_err_base64_chars");
+    }
+    const firstPad = raw.indexOf("=");
+    if (firstPad !== -1) {
+      if (!/^={1,2}$/.test(raw.slice(firstPad)) || raw.length % 4 !== 0) {
+        throw new TextToolError("text_tool_err_base64_padding");
+      }
+    }
+    if (raw.length % 4 === 1) {
+      throw new TextToolError("text_tool_err_base64_length");
+    }
+    const padded = raw.length % 4 === 0
+      ? raw : raw + "=".repeat(4 - (raw.length % 4));
+    let binary;
+    try {
+      binary = atob(padded);
+    } catch (error) {
+      throw new TextToolError("text_tool_err_base64_chars");
+    }
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return utf8Decode(bytes, "text_tool_err_base64_utf8");
+  }
+
+  function urlEncode(text) {
+    try {
+      return encodeURIComponent(String(text));
+    } catch (error) {
+      throw new TextToolError("text_tool_err_url_encode");
+    }
+  }
+
+  function urlDecode(text) {
+    const value = String(text);
+    for (let i = 0; i < value.length; i++) {
+      if (value[i] !== "%") continue;
+      if (!/^[0-9A-Fa-f]{2}$/.test(value.slice(i + 1, i + 3))) {
+        throw new TextToolError("text_tool_err_url_percent", { index: i + 1 });
+      }
+      i += 2;
+    }
+    try {
+      return decodeURIComponent(value);
+    } catch (error) {
+      throw new TextToolError("text_tool_err_url_utf8");
+    }
+  }
+
+  function hexEncode(text) {
+    const bytes = utf8Encode(text);
+    let out = "";
+    for (let i = 0; i < bytes.length; i++) {
+      out += bytes[i].toString(16).padStart(2, "0");
+    }
+    return out;
+  }
+
+  function hexDecode(text) {
+    const tokens = String(text).replace(/[\s,;:]+/g, " ").trim().split(" ").filter(Boolean);
+    const hex = tokens.map((token) => token.replace(/^0[xX]/, "")).join("");
+    if (!hex) throw new TextToolError("text_tool_err_hex_empty");
+    for (let i = 0; i < hex.length; i++) {
+      if (!/[0-9A-Fa-f]/.test(hex[i])) {
+        throw new TextToolError("text_tool_err_hex_chars", { index: i + 1, char: hex[i] });
+      }
+    }
+    if (hex.length % 2 !== 0) throw new TextToolError("text_tool_err_hex_odd");
+    const bytes = new Uint8Array(hex.length / 2);
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    }
+    return utf8Decode(bytes, "text_tool_err_hex_utf8");
+  }
+
+  function rot13(text) {
+    return String(text).replace(/[A-Za-z]/g, (ch) => {
+      const code = ch.charCodeAt(0);
+      const base = code >= 97 ? 97 : 65;
+      return String.fromCharCode(base + ((code - base + 13) % 26));
+    });
+  }
+
+  function scanJsonError(text) {
+    const len = text.length;
+    let i = 0;
+    const isDigit = (ch) => ch >= "0" && ch <= "9";
+    const isHex = (ch) => /[0-9A-Fa-f]/.test(ch || "");
+    const skipWs = () => {
+      while (i < len) {
+        const ch = text[i];
+        if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r") i += 1;
+        else break;
+      }
+    };
+    const fail = (reasonKey, index = i, char = "") => ({ index, reasonKey, char });
+
+    function parseString() {
+      i += 1;
+      while (i < len) {
+        const ch = text[i];
+        if (ch === '"') { i += 1; return null; }
+        if (ch === "\\") {
+          i += 1;
+          if (i >= len) return fail("text_tool_json_err_escape", i, "\\");
+          const esc = text[i];
+          if (esc === "u") {
+            for (let k = 1; k <= 4; k++) {
+              if (i + k >= len || !isHex(text[i + k])) {
+                return fail("text_tool_json_err_escape", i + k, text[i + k] || "");
+              }
+            }
+            i += 5;
+          } else if ('"\\/bfnrt'.includes(esc)) {
+            i += 1;
+          } else {
+            return fail("text_tool_json_err_escape", i, esc);
+          }
+          continue;
+        }
+        if (ch.charCodeAt(0) < 0x20) {
+          const shown = ch === "\n" ? "\\n" : ch === "\t" ? "\\t" : ch === "\r" ? "\\r" : ch;
+          return fail("text_tool_json_err_control", i, shown);
+        }
+        i += 1;
+      }
+      return fail("text_tool_json_err_string", i, "");
+    }
+
+    function parseNumber() {
+      if (text[i] === "-") i += 1;
+      if (i >= len) return fail("text_tool_json_err_number", i, "");
+      if (text[i] === "0") {
+        i += 1;
+        if (i < len && isDigit(text[i])) return fail("text_tool_json_err_number", i, text[i]);
+      } else if (text[i] >= "1" && text[i] <= "9") {
+        while (i < len && isDigit(text[i])) i += 1;
+      } else {
+        return fail("text_tool_json_err_number", i, text[i]);
+      }
+      if (i < len && text[i] === ".") {
+        i += 1;
+        if (i >= len || !isDigit(text[i])) return fail("text_tool_json_err_number", i, text[i] || "");
+        while (i < len && isDigit(text[i])) i += 1;
+      }
+      if (i < len && (text[i] === "e" || text[i] === "E")) {
+        i += 1;
+        if (i < len && (text[i] === "+" || text[i] === "-")) i += 1;
+        if (i >= len || !isDigit(text[i])) return fail("text_tool_json_err_number", i, text[i] || "");
+        while (i < len && isDigit(text[i])) i += 1;
+      }
+      return null;
+    }
+
+    function parseValue() {
+      skipWs();
+      if (i >= len) return fail("text_tool_json_err_end", i, "");
+      const ch = text[i];
+      if (ch === "{") return parseObject();
+      if (ch === "[") return parseArray();
+      if (ch === '"') return parseString();
+      if (ch === "-" || isDigit(ch)) return parseNumber();
+      if (text.startsWith("true", i)) { i += 4; return null; }
+      if (text.startsWith("false", i)) { i += 5; return null; }
+      if (text.startsWith("null", i)) { i += 4; return null; }
+      return fail("text_tool_json_err_unexpected", i, ch);
+    }
+
+    function parseObject() {
+      i += 1;
+      skipWs();
+      if (i < len && text[i] === "}") { i += 1; return null; }
+      while (true) {
+        skipWs();
+        if (i >= len) return fail("text_tool_json_err_end", i, "");
+        if (text[i] !== '"') return fail("text_tool_json_err_prop_name", i, text[i]);
+        let err = parseString();
+        if (err) return err;
+        skipWs();
+        if (i >= len) return fail("text_tool_json_err_end", i, "");
+        if (text[i] !== ":") return fail("text_tool_json_err_colon", i, text[i]);
+        i += 1;
+        err = parseValue();
+        if (err) return err;
+        skipWs();
+        if (i >= len) return fail("text_tool_json_err_end", i, "");
+        if (text[i] === ",") { i += 1; continue; }
+        if (text[i] === "}") { i += 1; return null; }
+        return fail("text_tool_json_err_comma_obj", i, text[i]);
+      }
+    }
+
+    function parseArray() {
+      i += 1;
+      skipWs();
+      if (i < len && text[i] === "]") { i += 1; return null; }
+      while (true) {
+        let err = parseValue();
+        if (err) return err;
+        skipWs();
+        if (i >= len) return fail("text_tool_json_err_end", i, "");
+        if (text[i] === ",") { i += 1; continue; }
+        if (text[i] === "]") { i += 1; return null; }
+        return fail("text_tool_json_err_comma_arr", i, text[i]);
+      }
+    }
+
+    skipWs();
+    if (i >= len) return fail("text_tool_json_err_end", i, "");
+    const err = parseValue();
+    if (err) return err;
+    skipWs();
+    if (i < len) return fail("text_tool_json_err_trailing", i, text[i]);
+    return null;
+  }
+
+  function jsonParseError(text, error) {
+    let info = scanJsonError(text);
+    if (!info) {
+      const message = String((error && error.message) || "");
+      const match = message.match(/position (\d+)/);
+      const index = match ? Math.min(Number(match[1]), text.length) : text.length;
+      info = { index, reasonKey: "text_tool_json_err_generic", char: "" };
+    }
+    const index = Math.max(0, Math.min(info.index, text.length));
+    let line = 1;
+    let column = 1;
+    for (let i = 0; i < index; i++) {
+      if (text[i] === "\n") { line += 1; column = 1; } else column += 1;
+    }
+    return new TextToolError("text_tool_err_json", {
+      reasonKey: info.reasonKey,
+      char: info.char || "",
+      line,
+      column,
+      index,
+    });
+  }
+
+  function jsonTransform(text, op) {
+    let value;
+    try {
+      value = JSON.parse(String(text));
+    } catch (error) {
+      throw jsonParseError(String(text), error);
+    }
+    return op === "minify" ? JSON.stringify(value) : JSON.stringify(value, null, 2);
+  }
+
+  async function hashText(text, algorithm) {
+    const subtle = typeof crypto !== "undefined" && crypto ? crypto.subtle : null;
+    if (!subtle || typeof subtle.digest !== "function") {
+      throw new TextToolError("text_tool_err_hash_unavailable");
+    }
+    let buffer;
+    try {
+      buffer = await subtle.digest(algorithm, utf8Encode(text));
+    } catch (error) {
+      throw new TextToolError("text_tool_err_hash_failed", {
+        error: String((error && error.message) || error),
+      });
+    }
+    const bytes = new Uint8Array(buffer);
+    let out = "";
+    for (let i = 0; i < bytes.length; i++) {
+      out += bytes[i].toString(16).padStart(2, "0");
+    }
+    return out;
+  }
+
+  function renderTextToolOutput() {
+    const out = $("#text-tool-output");
+    if (!out) return;
+    const status = $("#text-tool-status");
+    if (state.textToolError) {
+      const message = textToolErrorMessage(state.textToolError);
+      out.value = message;
+      out.dataset.state = "error";
+      if (status) status.textContent = message;
+      return;
+    }
+    if (typeof state.textToolResult === "string") {
+      out.value = state.textToolResult;
+      out.dataset.state = "ok";
+      if (status) status.textContent = t("text_tool_done");
+      return;
+    }
+    out.value = "";
+    delete out.dataset.state;
+    if (status) status.textContent = "";
+  }
+
+  function syncTextToolUI() {
+    const tool = TEXT_TOOLS.includes(state.textTool) ? state.textTool : "base64";
+    const ops = TEXT_TOOL_OPS[tool] || [];
+    $$(".text-tool-tab").forEach((button) => {
+      const active = button.dataset.textTool === tool;
+      button.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+    const opBox = $("#text-tool-ops");
+    if (opBox) opBox.hidden = ops.length === 0;
+    $$(".text-tool-op").forEach((button) => {
+      const op = button.dataset.textOp;
+      button.hidden = !ops.includes(op);
+      button.setAttribute("aria-pressed", op === state.textToolOp ? "true" : "false");
+    });
+    const hint = $("#text-tool-hint");
+    if (hint) hint.textContent = t(TEXT_TOOL_HINTS[tool] || "text_tool_hint_base64");
+    const run = $("#text-tool-run");
+    if (run) {
+      const actionKey = TEXT_TOOL_ACTIONS[state.textToolOp] || "text_tool_action_encode";
+      run.textContent = state.textToolBusy ? t("text_tool_running") : t(actionKey);
+      run.disabled = !!state.textToolBusy;
+      if (state.textToolBusy) run.setAttribute("aria-busy", "true");
+      else run.removeAttribute("aria-busy");
+    }
+    const copy = $("#text-tool-copy");
+    const swap = $("#text-tool-swap");
+    const hasResult = typeof state.textToolResult === "string" && !state.textToolError;
+    if (copy) copy.disabled = !hasResult;
+    if (swap) swap.disabled = !hasResult;
+    renderTextToolOutput();
+  }
+
+  function setTextToolBusy(busy) {
+    state.textToolBusy = !!busy;
+    syncTextToolUI();
+  }
+
+  function resetTextToolOutput() {
+    state.textToolResult = null;
+    state.textToolError = null;
+    syncTextToolUI();
+  }
+
+  function selectTextTool(tool) {
+    if (!TEXT_TOOLS.includes(tool)) return;
+    state.textTool = tool;
+    state.textToolOp = TEXT_TOOL_DEFAULT_OP[tool] || "";
+    state.textToolSeq += 1;
+    state.textToolBusy = false;
+    resetTextToolOutput();
+  }
+
+  function selectTextToolOp(op) {
+    const ops = TEXT_TOOL_OPS[state.textTool] || [];
+    if (!ops.includes(op)) return;
+    state.textToolOp = op;
+    state.textToolSeq += 1;
+    state.textToolBusy = false;
+    resetTextToolOutput();
+  }
+
+  function setTextToolSuccess(value) {
+    state.textToolResult = String(value);
+    state.textToolError = null;
+    syncTextToolUI();
+  }
+
+  function showTextToolError(error) {
+    state.textToolResult = null;
+    state.textToolError = error instanceof TextToolError
+      ? error
+      : new TextToolError("text_tool_err_generic", {
+        error: String((error && error.message) || error),
+      });
+    syncTextToolUI();
+  }
+
+  async function runTextTool() {
+    if (state.textToolBusy) return;
+    const inputEl = $("#text-tool-input");
+    const input = inputEl ? inputEl.value : "";
+    if (!input.trim()) {
+      showTextToolError(new TextToolError("text_tool_err_empty"));
+      return;
+    }
+    const tool = state.textTool;
+    const op = state.textToolOp;
+    const seq = ++state.textToolSeq;
+    if (tool === "sha1" || tool === "sha256") {
+      setTextToolBusy(true);
+      try {
+        const digest = await hashText(input, tool === "sha1" ? "SHA-1" : "SHA-256");
+        if (seq !== state.textToolSeq || state.textTool !== tool) return;
+        setTextToolSuccess(digest);
+      } catch (error) {
+        if (seq !== state.textToolSeq || state.textTool !== tool) return;
+        showTextToolError(error);
+      } finally {
+        if (seq === state.textToolSeq) setTextToolBusy(false);
+      }
+      return;
+    }
+    try {
+      let result = "";
+      if (tool === "base64") result = op === "decode" ? base64Decode(input) : base64Encode(input);
+      else if (tool === "url") result = op === "decode" ? urlDecode(input) : urlEncode(input);
+      else if (tool === "hex") result = op === "decode" ? hexDecode(input) : hexEncode(input);
+      else if (tool === "rot13") result = rot13(input);
+      else if (tool === "json") result = jsonTransform(input, op);
+      if (seq !== state.textToolSeq) return;
+      setTextToolSuccess(result);
+    } catch (error) {
+      if (seq !== state.textToolSeq) return;
+      showTextToolError(error);
+    }
+  }
+
+  function swapTextTool() {
+    if (typeof state.textToolResult !== "string" || state.textToolError) return;
+    const input = $("#text-tool-input");
+    if (input) input.value = state.textToolResult;
+    state.textToolSeq += 1;
+    state.textToolBusy = false;
+    resetTextToolOutput();
+    if (input) input.focus();
+  }
+
+  async function copyTextTool() {
+    if (typeof state.textToolResult !== "string" || state.textToolError) {
+      toast(t("text_tool_copy_empty"), "warn", 2000);
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(state.textToolResult);
+      toast(t("text_tool_copied"), "good", 1600);
+    } catch (error) {
+      toast(t("text_tool_copy_failed"), "warn");
+    }
+  }
+
+  function clearTextTool() {
+    const input = $("#text-tool-input");
+    if (input) input.value = "";
+    state.textToolSeq += 1;
+    state.textToolBusy = false;
+    resetTextToolOutput();
+    if (input) input.focus();
+  }
+
+  function bindTextTools() {
+    $$(".text-tool-tab").forEach((button) => {
+      button.addEventListener("click", () => selectTextTool(button.dataset.textTool));
+    });
+    $$(".text-tool-op").forEach((button) => {
+      button.addEventListener("click", () => selectTextToolOp(button.dataset.textOp));
+    });
+    const run = $("#text-tool-run");
+    if (run) run.addEventListener("click", runTextTool);
+    const copy = $("#text-tool-copy");
+    if (copy) copy.addEventListener("click", copyTextTool);
+    const swap = $("#text-tool-swap");
+    if (swap) swap.addEventListener("click", swapTextTool);
+    const clear = $("#text-tool-clear");
+    if (clear) clear.addEventListener("click", clearTextTool);
+    const input = $("#text-tool-input");
+    if (input) {
+      input.addEventListener("keydown", (event) => {
+        if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+          event.preventDefault();
+          event.stopPropagation();
+          runTextTool();
+        }
+      });
+    }
+    syncTextToolUI();
+  }
+
   async function runDecode() {
     const text = $("#decode-input").value;
     if (!text.trim()) { toast(msg("请先粘贴文本", "Paste some text first"), "warn"); return; }
