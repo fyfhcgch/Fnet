@@ -4,7 +4,7 @@ Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet`），覆盖
 **57 个复选框功能**、9 个 `protocols.*` 协议处理器与 7 个额外处理器（共 73 个
 已注册 handler），以及 WebUI HTTP API、MCP stdio、PCAP-over-IP 与实时抓包。
 
-> 功能覆盖与输出契约由 `cargo test --workspace --locked` 的 691 项单元/集成/
+> 功能覆盖与输出契约由 `cargo test --workspace --locked` 的 712 项单元/集成/
 > 契约/快照测试与 `tests/data` 样例夹具校验；仓库只包含 Rust 实现、WebUI 前端
 > 静态资源与抓包夹具。
 
@@ -14,7 +14,7 @@ Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet`），覆盖
 
 ```bash
 cd rust
-cargo test --workspace --locked        # 691 项单元/集成/契约/快照测试
+cargo test --workspace --locked        # 712 项单元/集成/契约/快照测试
 cargo build --release --workspace --locked  # 产物：rust/target/release/fnet
 cd ..
 
@@ -104,13 +104,16 @@ x86_64，24 线程，tshark 5.0.1，独立 `FNET_HOME`，`tshark_cache=0`，3 �
 | --- | --- | ---: | ---: | ---: |
 | 10 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 30 ms / 31 ms | 14 / 15 MB | 210 |
 | 100 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 43 ms / 44 ms | 14 / 15 MB | 210 |
-| 64 MB 日志 | `checkBox_61..64` / `checkBox_61..65` | 215 ms / 271 ms | 188 MB | 32 |
+| 64 MB 日志 | `checkBox_61..64` / `checkBox_61..65` | 193 ms / 206 ms | 187 MB | 32 |
 
 `--all` 暖态内存/耗时（L4，wait4 maxrss 含子进程峰值，3 次中位）：合成 10 MB
 `synth10.pcap` 冷 4.32→4.05 s、635→337 MB（-47%），暖 371→231 ms（-38%）、
 620→302 MB（-51%）；`bench10` 暖 230→196 ms；`http_ntlm` 冷/暖基本持平。
 M2 审计命令单遍扫描把 64 MB 日志 `checkBox_61..65` 从 517 ms 降到 265 ms
-（关联额外开销 308→60 ms，-80%），输出/产物与基线一致。
+（关联额外开销 308→60 ms，-80%），输出/产物与基线一致；R 波日志/审计热点优化
+（`memchr` 流式切行、字段单遍统计、审计扫描并行）把 64 MB 日志
+`checkBox_61..64` / `checkBox_61..65` 进一步降到 193.4 ms / 206.3 ms（-9.1% /
+-24.7%，9 次中位数，RSS 持平），产物/报告与基线 parity 一致。
 
 ## WebUI API、MCP、PCAP-over-IP 与任务控制
 
@@ -126,7 +129,7 @@ M2 审计命令单遍扫描把 64 MB 日志 `checkBox_61..65` 从 517 ms 降到 
   分页与截断）、`GET /api/report`（md/html/txt，章节筛选）、`GET /api/packet`
   （帧上下文与 pcapng 片段）、`GET /api/stream`（按帧跟随 TCP/UDP 流，ascii/raw，
   4 MiB 截断上限）、`GET /api/log`；
-- 分析辅助：`GET /api/compare`（JSON/CSV/HTML 导出）、`GET /api/topology`、`GET/POST /api/annotations`、
+- 分析辅助：`GET /api/compare`（JSON/CSV/HTML/Markdown 导出）、`GET /api/topology`、`GET/POST /api/annotations`、
   `GET /api/smb/hints`、`POST /api/smb/decrypt`、`GET/POST /api/crack`、
   `GET/POST /api/ntlmcrack` 及 cancel、`POST /api/replay`、`POST /api/decode`
   （Base64/Hex/URL/Gzip/Zlib，输入上限 2 MiB UTF-8 字节）、`POST /api/payload/crack`；
@@ -176,7 +179,9 @@ M2 审计命令单遍扫描把 64 MB 日志 `checkBox_61..65` 从 517 ms 降到 
   支持加载更早、回到最新与全量复制/导出；i18n 覆盖占位符/aria/title/动态内容
   与英文标点，findings 排序/列显示/分页重渲染后保持键盘焦点，补齐 landmark、
   live region 与表格 scope；帮助菜单与 `?` 打开分组快捷键帮助面板（复用弹窗焦点
-  陷阱与归还）；帧上下文弹窗支持跟随 TCP/UDP 流（ASCII/Raw）。
+  陷阱与归还）；帧上下文弹窗支持跟随 TCP/UDP 流（ASCII/Raw）；文本工具新增
+  纯前端 JWT 解码（Header/Payload/签名摘要与 `exp`/`iat`/`nbf` 本地/UTC 状态），
+  任务对比弹窗新增 Markdown 导出。
 
 ## 已知差异与限制
 
@@ -199,7 +204,7 @@ M2 审计命令单遍扫描把 64 MB 日志 `checkBox_61..65` 从 517 ms 降到 
 - 需要 Rust stable 与 `tshark`；依赖已提交 `rust/Cargo.lock`，可锁定构建。
 - CI（`.github/workflows/ci.yml`）：
   - `Rust workspace`：ubuntu-24.04 安装 tshark 后执行
-    `cargo test --workspace --locked`（691 项）、`cargo build --release --workspace
+    `cargo test --workspace --locked`（712 项）、`cargo build --release --workspace
     --locked` 与 `fnet` CLI 冒烟（`--list-features`、`tests/data/http_ntlm.pcap`）；
   - `cross-platform`：macOS arm64 与 Windows x86_64 原生 runner 执行 release 构建
     与 `--version`/`--list-features`/`--doctor` 冒烟；
