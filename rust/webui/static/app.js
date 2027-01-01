@@ -35,6 +35,7 @@
     findingsHidden: new Set(),
     findingsVisibleText: "",
     findingsVirtual: null,
+    findingsBatchBusy: false,
     history: [],
     historyQuery: "",
     historyFeature: "all",
@@ -111,6 +112,19 @@
       ann_status: "标注状态", ann_none: "无标注",
       ann_all: "全部", ann_confirmed: "已确认", ann_false_positive: "误报", ann_starred: "星标",
       ann_note: "备注", ann_save: "保存标注", ann_saved: "标注已保存",
+      ann_batch_label: "批量标注", ann_batch_group_label: "批量标注选中结果",
+      ann_batch_selected: "已选 {count} 条", ann_batch_none: "未选择",
+      ann_batch_confirm: "标为已确认", ann_batch_false_positive: "标为误报",
+      ann_batch_starred: "标为星标", ann_batch_clear: "清除标注",
+      ann_batch_confirm_title: "将选中的结果标为已确认",
+      ann_batch_false_positive_title: "将选中的结果标为误报",
+      ann_batch_starred_title: "将选中的结果标为星标",
+      ann_batch_clear_title: "清除选中结果的标注",
+      ann_batch_saved: "已更新 {count} 条结果的标注",
+      ann_batch_cleared: "已清除 {count} 条结果的标注",
+      ann_batch_failed: "批量标注失败：{error}",
+      ann_batch_no_selection: "请先勾选要标注的结果",
+      ann_batch_no_job: "还没有可标注的分析任务",
       decode_panel_title: "检测到疑似编码串", decode_run: "一键解码",
       decode_copy: "复制结果", decode_cyberchef: "在 CyberChef 中打开",
       decode_cyberchef_opened: "已在浏览器中打开 CyberChef",
@@ -672,6 +686,19 @@
       ann_all: "All", ann_confirmed: "Confirmed", ann_false_positive: "False positive",
       ann_starred: "Starred",
       ann_note: "Note", ann_save: "Save annotation", ann_saved: "Annotation saved",
+      ann_batch_label: "Batch annotate", ann_batch_group_label: "Batch annotate selected findings",
+      ann_batch_selected: "{count} selected", ann_batch_none: "None selected",
+      ann_batch_confirm: "Mark confirmed", ann_batch_false_positive: "Mark false positive",
+      ann_batch_starred: "Mark starred", ann_batch_clear: "Clear annotation",
+      ann_batch_confirm_title: "Mark selected findings as confirmed",
+      ann_batch_false_positive_title: "Mark selected findings as false positives",
+      ann_batch_starred_title: "Mark selected findings as starred",
+      ann_batch_clear_title: "Clear annotations on selected findings",
+      ann_batch_saved: "Updated annotations for {count} finding(s)",
+      ann_batch_cleared: "Cleared annotations for {count} finding(s)",
+      ann_batch_failed: "Batch annotation failed: {error}",
+      ann_batch_no_selection: "Select findings to annotate first",
+      ann_batch_no_job: "No analysis job available",
       decode_panel_title: "Suspected encoded strings", decode_run: "Decode",
       decode_copy: "Copy result", decode_cyberchef: "Open in CyberChef",
       decode_cyberchef_opened: "CyberChef opened in the browser",
@@ -4929,6 +4956,7 @@
     updateFindingsVisibleText();
     const copySel = $("#findings-copy-selected");
     if (copySel) copySel.disabled = state.findingsSelected.size === 0;
+    updateBatchAnnotationControls();
   }
 
   function applySelectionToRenderedRows() {
@@ -7044,6 +7072,93 @@
     renderFindings();
   }
 
+  function updateBatchAnnotationControls() {
+    const count = state.findingsSelected.size;
+    const busy = Boolean(state.findingsBatchBusy);
+    const hasJob = Boolean(state.findingsJob || state.jobId);
+    const bar = $("#findings-batch-bar");
+    if (bar) {
+      if (busy) bar.setAttribute("aria-busy", "true");
+      else bar.removeAttribute("aria-busy");
+    }
+    const countNode = $("#findings-batch-count");
+    if (countNode) {
+      countNode.textContent = count
+        ? t("ann_batch_selected").replace("{count}", String(count))
+        : t("ann_batch_none");
+    }
+    $$("#findings-batch-bar [data-ann-batch]").forEach((button) => {
+      button.disabled = busy || count === 0 || !hasJob;
+    });
+  }
+
+  async function batchAnnotate(status, button) {
+    if (state.findingsBatchBusy) return;
+    const items = selectedFindingItems();
+    if (!items.length) {
+      toast(t("ann_batch_no_selection"), "warn");
+      return;
+    }
+    const job = state.findingsJob || state.jobId || packetJob();
+    if (!job) {
+      toast(t("ann_batch_no_job"), "warn");
+      return;
+    }
+    const seqs = items
+      .map((item) => Number(item.seq))
+      .filter((seq) => Number.isInteger(seq) && seq > 0);
+    if (!seqs.length) {
+      toast(t("ann_batch_no_selection"), "warn");
+      return;
+    }
+    const restoreFocus = Boolean(button) && document.activeElement === button;
+    state.findingsBatchBusy = true;
+    if (button) button.setAttribute("aria-busy", "true");
+    updateBatchAnnotationControls();
+    try {
+      const result = await api("/api/annotations/batch", {
+        method: "POST",
+        body: { job, seqs, status },
+      });
+      const updated = new Set((Array.isArray(result.updated) ? result.updated : seqs)
+        .map((seq) => String(seq)));
+      const annotations = result.annotations && typeof result.annotations === "object"
+        && !Array.isArray(result.annotations) ? result.annotations : {};
+      if ((state.findingsJob || state.jobId || "") === job) {
+        state.findings = state.findings.map((item) => {
+          const seq = String(item.seq);
+          if (!updated.has(seq)) return item;
+          const next = { ...item };
+          const record = annotations[seq];
+          if (record && typeof record === "object" && !Array.isArray(record)) {
+            next.annotation = record;
+          } else if (status) {
+            next.annotation = { status, note: "" };
+          } else {
+            delete next.annotation;
+          }
+          return next;
+        });
+        renderFindings();
+      }
+      const count = Number.isFinite(Number(result.count)) ? Number(result.count) : seqs.length;
+      const message = (status ? t("ann_batch_saved") : t("ann_batch_cleared"))
+        .replace("{count}", String(count));
+      toast(message, "good", 2000);
+    } catch (error) {
+      const detail = (error && error.message) || String(error);
+      toast(t("ann_batch_failed").replace("{error}", () => detail), "error", 7000);
+    } finally {
+      state.findingsBatchBusy = false;
+      if (button) button.removeAttribute("aria-busy");
+      updateBatchAnnotationControls();
+      if (restoreFocus && button && !button.disabled
+          && (document.activeElement === document.body || document.activeElement === null)) {
+        button.focus({ preventScroll: true });
+      }
+    }
+  }
+
   function selectedFindingItems() {
     return state.findings.filter((item) =>
       state.findingsSelected.has(String(item.seq)));
@@ -8093,6 +8208,15 @@
     $("#findings-copy").addEventListener("click", () => copyFindings("page"));
     $("#findings-copy-selected").addEventListener("click",
       () => copyFindings("selected"));
+    const batchBar = $("#findings-batch-bar");
+    if (batchBar) {
+      batchBar.addEventListener("click", (event) => {
+        const button = event.target.closest("[data-ann-batch]");
+        if (!button || button.disabled) return;
+        const action = button.dataset.annBatch || "";
+        batchAnnotate(action === "clear" ? "" : action, button);
+      });
+    }
     const findingsJson = $("#findings-json");
     if (findingsJson) {
       findingsJson.addEventListener("click", () => {

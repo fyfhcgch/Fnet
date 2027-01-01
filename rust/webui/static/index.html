@@ -499,6 +499,31 @@
           <button id="findings-jump" class="ghost small" type="button" data-i18n="jump_frame">跳转帧</button>
           <span class="muted small toolbar-hint" id="findings-visible" aria-live="polite"></span>
         </div>
+        <div id="findings-batch-bar" class="findings-batch-bar" role="group"
+             aria-label="批量标注选中结果" data-i18n-aria-label="ann_batch_group_label">
+          <span class="findings-batch-label">
+            <span data-i18n="ann_batch_label">批量标注</span>
+            <span id="findings-batch-count" class="findings-batch-count" aria-live="polite"></span>
+          </span>
+          <div class="findings-batch-actions">
+            <button id="findings-batch-confirm" class="ghost small" type="button" data-ann-batch="confirmed"
+                    data-i18n="ann_batch_confirm"
+                    aria-label="将选中的结果标为已确认" data-i18n-aria-label="ann_batch_confirm_title"
+                    title="将选中的结果标为已确认" data-i18n-title="ann_batch_confirm_title" disabled>标为已确认</button>
+            <button id="findings-batch-false-positive" class="ghost small" type="button" data-ann-batch="false_positive"
+                    data-i18n="ann_batch_false_positive"
+                    aria-label="将选中的结果标为误报" data-i18n-aria-label="ann_batch_false_positive_title"
+                    title="将选中的结果标为误报" data-i18n-title="ann_batch_false_positive_title" disabled>标为误报</button>
+            <button id="findings-batch-starred" class="ghost small" type="button" data-ann-batch="starred"
+                    data-i18n="ann_batch_starred"
+                    aria-label="将选中的结果标为星标" data-i18n-aria-label="ann_batch_starred_title"
+                    title="将选中的结果标为星标" data-i18n-title="ann_batch_starred_title" disabled>标为星标</button>
+            <button id="findings-batch-clear" class="ghost small" type="button" data-ann-batch="clear"
+                    data-i18n="ann_batch_clear"
+                    aria-label="清除选中结果的标注" data-i18n-aria-label="ann_batch_clear_title"
+                    title="清除选中结果的标注" data-i18n-title="ann_batch_clear_title" disabled>清除标注</button>
+          </div>
+        </div>
         <div id="flag-bar" class="flag-bar hidden"></div>
         <div id="findings" class="findings-table-wrap" role="region" tabindex="0" aria-label="分析结果" data-i18n-aria-label="tab_findings">
           <div class="empty-state">

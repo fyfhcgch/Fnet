@@ -272,6 +272,356 @@ async fn findings_csv_filters_annotations_and_job_errors() {
 }
 
 #[tokio::test]
+async fn batch_annotations_contract() {
+    let (dir, state) = test_state();
+    let router = build_router(state);
+    let log = write_log(
+        dir.path(),
+        "batch-annotations.log",
+        concat!(
+            "Jan  2 03:04:05 host sshd[123]: Failed password for root from 10.0.0.7 port 22 ssh2\n",
+            "Jan  2 03:04:06 host sshd[123]: Accepted password for admin from 10.0.0.8 port 22 ssh2\n",
+            "Jan  2 03:04:07 host app[9]: INFO user=alice flag{batch_one} password=secret\n",
+            "Jan  2 03:04:08 host app[9]: INFO user=bob flag{batch_two} token=abc123\n",
+            "Jan  2 03:04:09 host app[9]: ERROR user=carol flag{batch_three} password=hunter2\n",
+        ),
+    );
+    let job_id = analyze(
+        &router,
+        &log,
+        &["checkBox_61", "checkBox_62", "checkBox_63", "checkBox_64"],
+    )
+    .await;
+
+    let (status, body) = get_json(&router, &format!("/api/findings?job={job_id}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let seqs: Vec<i64> = body["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["seq"].as_i64())
+        .collect();
+    assert!(seqs.len() >= 3, "expected at least 3 findings, got {seqs:?}: {body}");
+    let (seq_a, seq_b, seq_c) = (seqs[0], seqs[1], seqs[2]);
+    let key_a = seq_a.to_string();
+    let key_b = seq_b.to_string();
+    let key_c = seq_c.to_string();
+    let annotations_path = dir
+        .path()
+        .join("cache")
+        .join("jobs")
+        .join(&job_id)
+        .join("annotations.json");
+
+    // Warm the report cache before any annotation exists.
+    let (status, headers, bytes) =
+        get(&router, &format!("/api/report?job={job_id}&format=md")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(header(&headers, "content-type").contains("text/markdown"));
+    let before_report = String::from_utf8(bytes).unwrap();
+    assert!(!before_report.contains("批量复核"), "{before_report}");
+
+    // Malformed JSON body.
+    let (status, body) = post_raw(
+        &router,
+        "/api/annotations/batch",
+        Some("application/json"),
+        b"{not json".to_vec(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        body["error"].as_str().unwrap_or("").contains("JSON 解析失败"),
+        "{body}"
+    );
+
+    // Unknown / missing / empty job -> 404.
+    for payload in [
+        json!({"job": "0123456789abcdef", "seqs": [seq_a], "status": "confirmed"}),
+        json!({"seqs": [seq_a], "status": "confirmed"}),
+        json!({"job": "", "seqs": [seq_a], "status": "confirmed"}),
+    ] {
+        let (status, body) = post_json(&router, "/api/annotations/batch", payload.clone()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{payload}: {body}");
+        assert_eq!(body["error"], "任务不存在");
+    }
+
+    // Invalid seqs / status -> 400 and nothing written.
+    for payload in [
+        json!({"job": job_id, "status": "confirmed"}),
+        json!({"job": job_id, "seqs": "1", "status": "confirmed"}),
+        json!({"job": job_id, "seqs": [], "status": "confirmed"}),
+    ] {
+        let (status, body) = post_json(&router, "/api/annotations/batch", payload.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}: {body}");
+        assert!(
+            body["error"].as_str().unwrap_or("").contains("seqs"),
+            "{payload}: {body}"
+        );
+    }
+    let too_many: Vec<i64> = (1..=1001).collect();
+    let (status, body) = post_json(
+        &router,
+        "/api/annotations/batch",
+        json!({"job": job_id, "seqs": too_many, "status": "confirmed"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"].as_str().unwrap_or("").contains("1000"),
+        "{body}"
+    );
+    for bad_seq in [json!(0), json!(-1), json!("abc"), json!(1.5), json!(true), json!(null)] {
+        let (status, body) = post_json(
+            &router,
+            "/api/annotations/batch",
+            json!({"job": job_id, "seqs": [bad_seq], "status": "confirmed"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_seq}: {body}");
+        assert_eq!(body["error"], "seq 必须是正整数", "{bad_seq}: {body}");
+    }
+    let (status, body) = post_json(
+        &router,
+        "/api/annotations/batch",
+        json!({"job": job_id, "seqs": [seq_a], "status": "bogus"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["error"],
+        "status 仅支持 confirmed / false_positive / starred"
+    );
+    let missing_seq = seqs.iter().max().copied().unwrap_or(1) + 100;
+    let (status, body) = post_json(
+        &router,
+        "/api/annotations/batch",
+        json!({"job": job_id, "seqs": [seq_a, missing_seq], "status": "confirmed"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], format!("结果 #{missing_seq} 不存在"));
+    assert!(
+        !annotations_path.exists(),
+        "invalid batch requests must not create annotations.json"
+    );
+
+    // Batch set with note.
+    let (status, body) = post_json(
+        &router,
+        "/api/annotations/batch",
+        json!({"job": job_id, "seqs": [seq_a, seq_b], "status": "confirmed", "note": "批量复核"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["job"], job_id);
+    assert_eq!(body["count"], 2);
+    assert_eq!(body["updated"], json!([seq_a, seq_b]));
+    assert_eq!(body["text"], "已保存 2 条结果的标注");
+    for key in [&key_a, &key_b] {
+        assert_eq!(body["annotations"][key]["status"], "confirmed", "{body}");
+        assert_eq!(body["annotations"][key]["note"], "批量复核", "{body}");
+        assert!(body["annotations"][key]["updated"].is_string(), "{body}");
+    }
+    assert!(
+        annotations_path.is_file(),
+        "annotations.json should be persisted"
+    );
+    let persisted: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&annotations_path).unwrap()).unwrap();
+    assert_eq!(persisted[&key_a]["status"], "confirmed");
+    assert_eq!(persisted[&key_b]["note"], "批量复核");
+
+    // GET /api/annotations and GET /api/findings merge.
+    let (status, info) = get_json(&router, &format!("/api/annotations?job={job_id}")).await;
+    assert_eq!(status, StatusCode::OK, "{info}");
+    assert_eq!(info["annotations"][&key_a]["status"], "confirmed");
+    assert_eq!(info["annotations"][&key_b]["note"], "批量复核");
+    let (_, findings) = get_json(&router, &format!("/api/findings?job={job_id}")).await;
+    let items = findings["findings"].as_array().unwrap();
+    let find = |seq: i64| {
+        items
+            .iter()
+            .find(|item| item["seq"].as_i64() == Some(seq))
+            .unwrap_or_else(|| panic!("missing finding {seq}: {findings}"))
+    };
+    assert_eq!(find(seq_a)["annotation"]["status"], "confirmed");
+    assert_eq!(find(seq_a)["annotation"]["note"], "批量复核");
+    assert_eq!(find(seq_b)["annotation"]["status"], "confirmed");
+    assert!(find(seq_c).get("annotation").is_none(), "{:?}", find(seq_c));
+
+    // Report refresh (cache invalidated) and report files updated.
+    let (status, _, bytes) = get(&router, &format!("/api/report?job={job_id}&format=md")).await;
+    assert_eq!(status, StatusCode::OK);
+    let markdown = String::from_utf8(bytes).unwrap();
+    assert!(markdown.contains("| 标注 |"), "{markdown}");
+    assert!(markdown.contains("已确认 · 批量复核"), "{markdown}");
+    let (status, _, bytes) = get(&router, &format!("/api/report?job={job_id}&format=html")).await;
+    assert_eq!(status, StatusCode::OK);
+    let html = String::from_utf8(bytes).unwrap();
+    assert!(html.contains("批量复核") && html.contains("已确认"), "{html}");
+    let (status, _, bytes) =
+        get(&router, &format!("/api/download?job={job_id}&path=report.txt")).await;
+    assert_eq!(status, StatusCode::OK);
+    let report_txt = String::from_utf8(bytes).unwrap();
+    assert!(
+        report_txt.contains("人工标注")
+            && report_txt.contains(&format!("#{seq_a}"))
+            && report_txt.contains("已确认 · 批量复核"),
+        "{report_txt}"
+    );
+
+    // A single annotation note is preserved for untouched seqs, while a batch
+    // without note applies the empty-note semantics of the single API.
+    let (status, body) = post_json(
+        &router,
+        "/api/annotations",
+        json!({"job": job_id, "seq": seq_a, "status": "starred", "note": "保留备注A"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = post_json(
+        &router,
+        "/api/annotations/batch",
+        json!({"job": job_id, "seqs": [seq_b], "status": "false_positive"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["annotations"][&key_b]["status"], "false_positive");
+    assert_eq!(body["annotations"][&key_b]["note"], "");
+    assert_eq!(body["annotations"][&key_a]["status"], "starred");
+    assert_eq!(body["annotations"][&key_a]["note"], "保留备注A");
+
+    // Empty status with a note keeps a note-only annotation.
+    let (status, body) = post_json(
+        &router,
+        "/api/annotations/batch",
+        json!({"job": job_id, "seqs": [seq_c], "status": "", "note": "仅备注"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["text"], "已保存 1 条结果的标注");
+    assert_eq!(body["annotations"][&key_c]["status"], "");
+    assert_eq!(body["annotations"][&key_c]["note"], "仅备注");
+    let (_, findings) = get_json(&router, &format!("/api/findings?job={job_id}")).await;
+    let item_c = findings["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["seq"].as_i64() == Some(seq_c))
+        .unwrap();
+    assert_eq!(item_c["annotation"]["status"], "");
+    assert_eq!(item_c["annotation"]["note"], "仅备注");
+
+    // Clear selected seqs; unrelated annotations stay.
+    let (status, body) = post_json(
+        &router,
+        "/api/annotations/batch",
+        json!({"job": job_id, "seqs": [seq_b, seq_c], "status": ""}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["count"], 2);
+    assert_eq!(body["updated"], json!([seq_b, seq_c]));
+    assert_eq!(body["text"], "已清除 2 条结果的标注");
+    assert!(body["annotations"].get(&key_b).is_none(), "{body}");
+    assert!(body["annotations"].get(&key_c).is_none(), "{body}");
+    assert_eq!(body["annotations"][&key_a]["note"], "保留备注A");
+    let (_, findings) = get_json(&router, &format!("/api/findings?job={job_id}")).await;
+    let items = findings["findings"].as_array().unwrap();
+    assert!(items
+        .iter()
+        .find(|item| item["seq"].as_i64() == Some(seq_b))
+        .unwrap()
+        .get("annotation")
+        .is_none());
+    assert!(items
+        .iter()
+        .find(|item| item["seq"].as_i64() == Some(seq_c))
+        .unwrap()
+        .get("annotation")
+        .is_none());
+    assert_eq!(
+        items
+            .iter()
+            .find(|item| item["seq"].as_i64() == Some(seq_a))
+            .unwrap()["annotation"]["note"],
+        "保留备注A"
+    );
+    let persisted: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&annotations_path).unwrap()).unwrap();
+    let map = persisted.as_object().unwrap();
+    assert!(!map.contains_key(&key_b));
+    assert!(!map.contains_key(&key_c));
+    assert_eq!(map[&key_a]["note"], "保留备注A");
+
+    // Duplicate seqs are collapsed in the response.
+    let (status, body) = post_json(
+        &router,
+        "/api/annotations/batch",
+        json!({"job": job_id, "seqs": [seq_a, seq_a], "status": "confirmed"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["count"], 1);
+    assert_eq!(body["updated"], json!([seq_a]));
+    assert_eq!(body["annotations"][&key_a]["note"], "");
+}
+
+#[tokio::test]
+async fn batch_annotations_concurrent_writes_are_serialized() {
+    let (dir, state) = test_state();
+    let router = build_router(state);
+    let mut text = String::new();
+    for index in 0..10 {
+        text.push_str(&format!(
+            "Jan  2 03:04:{index:02} host app[9]: INFO user=u{index} flag{{batch_concurrent_{index}}} password=p{index}\n"
+        ));
+    }
+    let log = write_log(dir.path(), "batch-concurrent.log", &text);
+    let job_id = analyze(&router, &log, &["checkBox_64"]).await;
+    let (status, body) = get_json(&router, &format!("/api/findings?job={job_id}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let seqs: Vec<i64> = body["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["seq"].as_i64())
+        .take(8)
+        .collect();
+    assert!(seqs.len() >= 6, "expected at least 6 findings, got {seqs:?}: {body}");
+    let mut handles = Vec::new();
+    for seq in &seqs {
+        let router = router.clone();
+        let job_id = job_id.clone();
+        let seq = *seq;
+        handles.push(tokio::spawn(async move {
+            post_json(
+                &router,
+                "/api/annotations/batch",
+                json!({"job": job_id, "seqs": [seq], "status": "starred", "note": format!("并发-{seq}")}),
+            )
+            .await
+        }));
+    }
+    for handle in handles {
+        let (status, body) = handle.await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let (status, info) = get_json(&router, &format!("/api/annotations?job={job_id}")).await;
+    assert_eq!(status, StatusCode::OK, "{info}");
+    let annotations = info["annotations"].as_object().unwrap();
+    assert_eq!(annotations.len(), seqs.len(), "{info}");
+    for seq in &seqs {
+        let key = seq.to_string();
+        assert_eq!(annotations[&key]["status"], "starred", "{info}");
+        assert_eq!(annotations[&key]["note"], format!("并发-{seq}"), "{info}");
+    }
+}
+
+#[tokio::test]
 async fn report_html_sections_inline_and_download_paths() {
     let (dir, state) = test_state();
     let router = build_router(state);
