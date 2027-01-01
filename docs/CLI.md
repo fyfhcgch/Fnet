@@ -13,12 +13,18 @@ Fnet 除了本地 WebUI（见 [docs/WEBUI.md](WEBUI.md)），还提供三种命�
 fnet -C capture.pcapng                          # 默认勾选项
 fnet -C access.log                              # 日志默认 5 项
 fnet -C capture.pcapng --features checkBox_10,http.extract
+fnet -C capture.pcapng --preset web             # 应用场景预设（web/creds/c2/ics/logs/full）
+fnet --list-presets                             # 列出 6 个场景预设（支持 --json）
 fnet -C capture.pcapng --json                   # 机器可读输出
 ```
 
 `-C` 的输入既可以是 pcap/pcapng 抓包，也可以是 `.log`/`.txt`/`.out`/`.jsonl`/
 `.ndjson`/`.json`/`.csv`/`.tsv` 文本日志。日志任务使用内置解析器并默认选中
 “日志分析”分类的 5 项功能，不依赖 `tshark`。
+
+`--preset <ID>` 会展开为对应场景预设的复选框集合；与 `--features` 同用时取并集
+（预设在前），`--all` 仍全选；`--list-presets` 列出预设（搭配 `--json` 输出结构化
+结果），WebUI 启动预选、MCP 与 PCAP-over-IP 默认功能同样支持 `--preset`。
 
 完整参数见 `fnet --help` 与 README 的「无界面分析」一节；
 `--shards N` 对标记 `shardable` 的功能（当前为 `text_scan.keyword_scan`）按帧区间

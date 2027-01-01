@@ -30,6 +30,8 @@ jobs:
         with:
           workspaces: "rust -> target"
           cache-on-failure: true
+      - name: JS syntax check
+        run: node --check rust/webui/static/app.js
       - name: Install tshark
         run: |
           sudo debconf-set-selections <<< "wireshark-common wireshark-common/install-setuid boolean false"
@@ -45,8 +47,12 @@ jobs:
       - name: CLI smoke
         run: |
           FNET_HOME="$(mktemp -d)" rust/target/release/fnet --list-features
+          FNET_HOME="$(mktemp -d)" rust/target/release/fnet --list-presets >/dev/null
+          FNET_HOME="$(mktemp -d)" rust/target/release/fnet --list-presets --json >/dev/null
           FNET_HOME="$(mktemp -d)" rust/target/release/fnet \
             -C tests/data/http_ntlm.pcap --features checkBox_10,checkBox_30 --json >/dev/null
+          FNET_HOME="$(mktemp -d)" rust/target/release/fnet \
+            -C tests/data/http_ntlm.pcap --preset web --json >/dev/null
 
   cross-platform:
     name: Build & smoke (${{ matrix.name }})

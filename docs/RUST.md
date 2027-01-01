@@ -4,7 +4,7 @@ Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet`），覆盖
 **57 个复选框功能**、9 个 `protocols.*` 协议处理器与 7 个额外处理器（共 73 个
 已注册 handler），以及 WebUI HTTP API、MCP stdio、PCAP-over-IP 与实时抓包。
 
-> 功能覆盖与输出契约由 `cargo test --workspace --locked` 的 724 项单元/集成/
+> 功能覆盖与输出契约由 `cargo test --workspace --locked` 的 740 项单元/集成/
 > 契约/快照测试与 `tests/data` 样例夹具校验；仓库只包含 Rust 实现、WebUI 前端
 > 静态资源与抓包夹具。
 
@@ -14,7 +14,7 @@ Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet`），覆盖
 
 ```bash
 cd rust
-cargo test --workspace --locked        # 724 项单元/集成/契约/快照测试
+cargo test --workspace --locked        # 740 项单元/集成/契约/快照测试
 cargo build --release --workspace --locked  # 产物：rust/target/release/fnet
 cd ..
 
@@ -39,12 +39,12 @@ FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet --pcap-over-ip 18000
 - `--features` 接受复选框 id（如 `checkBox_10`）与处理器名（如
   `protocols.http2`、`protocols.detect`、`webshell.decrypt`）。`--json` 模式
   stdout 只输出 JSON，诊断信息写到 stderr。
-- CLI 支持 `-C`、`--all`、`--features`、`--param`、`--rules`、`--shards`、
+- CLI 支持 `-C`、`--all`、`--features`、`--preset`、`--param`、`--rules`、`--shards`、
   `--resume`、`--compare`（`--compare-format text/json/csv/html/markdown`、
   `--compare-output <file>`，与 WebUI `/api/compare` 共用 `fnet_web::compare`
-  渲染器）、`--json`、`--list-features`、`--list-tools`、
+  渲染器）、`--json`、`--list-features`、`--list-presets`、`--list-tools`、
   `--doctor`、`--clean-cache`、`--version`、`--no-browser`、`--host`/`--port`、
-  `--mcp`、`--pcap-over-ip`；`--list-features --json`、`--list-tools --json`、
+  `--mcp`、`--pcap-over-ip`；`--list-features --json`、`--list-presets --json`、`--list-tools --json`、
   `--doctor --json` 输出机器可读 JSON（人类输出保持不变）。
 - 输出契约：stdout JSON 为 `{ok, job, findings, count, kinds, artifacts}`，
   任务目录 `<FNET_HOME>/cache/jobs/<id>/` 写出 `findings.json`、`report.txt`、
@@ -120,8 +120,9 @@ M2 审计命令单遍扫描把 64 MB 日志 `checkBox_61..65` 从 517 ms 降到 
 
 ## WebUI API、MCP、PCAP-over-IP 与任务控制
 
-- 元数据与配置：`GET /api/meta`、`GET/POST /api/config`（热更新到后续任务与
-  tshark 设置，无需重启）、`/api/rules`（与 CLI 共用 `fancy-regex` 规则引擎）；
+- 元数据与配置：`GET /api/meta`（含 57 功能/14 分类、6 个 `presets` 场景预设、
+  内置示例 `samples`、主题/工具/路径/initial）、`GET/POST /api/config`（热更新到
+  后续任务与 tshark 设置，无需重启）、`/api/rules`（与 CLI 共用 `fancy-regex` 规则引擎）；
 - 任务与历史：`POST /api/analyze`、`POST /api/batch` 及 `pause`/`resume`/
   `reorder`/`concurrency`/`report`、`GET /api/jobs`、`GET /api/jobs/<id>`
   （增量日志与产出）、`cancel`/`pause`/`resume`、`GET /api/history`、
@@ -190,7 +191,8 @@ M2 审计命令单遍扫描把 64 MB 日志 `checkBox_61..65` 从 517 ms 降到 
   密钥/公钥不落盘、不进入输出），任务对比弹窗新增 Markdown 导出、互换基准/目标与
   全部/仅新增/仅消失/共有筛选；视觉上建立字号/间距/圆角/阴影 token 与现代石墨
   信号台重设计（五套主题刷新、胶囊标签、毛玻璃顶栏、等宽日志控制台），并带
-  WCAG 对比度契约（文本 ≥4.5、控件边框 ≥3）。
+  WCAG 对比度契约（文本 ≥4.5、控件边框 ≥3）；W 波新增场景预设胶囊条、内置示例
+  一键体验与「运行诊断」耗时分解面板，job JSON 记录 `feature_timings`（毫秒）。
 
 ## 已知差异与限制
 
@@ -212,9 +214,10 @@ M2 审计命令单遍扫描把 64 MB 日志 `checkBox_61..65` 从 517 ms 降到 
 
 - 需要 Rust stable 与 `tshark`；依赖已提交 `rust/Cargo.lock`，可锁定构建。
 - CI（`.github/workflows/ci.yml`）：
-  - `Rust workspace`：ubuntu-24.04 安装 tshark 后执行
-    `cargo test --workspace --locked`（724 项）、`cargo build --release --workspace
-    --locked` 与 `fnet` CLI 冒烟（`--list-features`、`tests/data/http_ntlm.pcap`）；
+  - `Rust workspace`：ubuntu-24.04 执行 `node --check rust/webui/static/app.js`，
+    安装 tshark 后运行 `cargo test --workspace --locked`（740 项）、
+    `cargo build --release --workspace --locked` 与 `fnet` CLI 冒烟
+    （`--list-features`、`--list-presets`、`tests/data/http_ntlm.pcap`）；
   - `cross-platform`：macOS arm64 与 Windows x86_64 原生 runner 执行 release 构建
     与 `--version`/`--list-features`/`--doctor` 冒烟；
   - `Docker image`：构建 `Dockerfile` 并冒烟 `/api/health`；

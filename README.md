@@ -51,6 +51,8 @@ fnet --doctor                        # 检查 tshark / java / hashcat 等
 fnet --doctor --json                 # 机器可读诊断结果
 fnet --list-features                 # 列出 57 个功能与复选框编号
 fnet --list-features --json          # 结构化功能列表（含 handler/category/default）
+fnet --list-presets                  # 列出 6 个场景预设（Web/凭据/C2/工控/日志/全量）
+fnet capture.pcapng --preset web     # 按场景预设勾选功能（可与 --features 并集）
 ```
 
 WebUI 顶栏可切换中文 / English（菜单、设置、结果表、历史、批量、图表、提示与
@@ -149,19 +151,19 @@ fnet --clean-cache
 
 ## WebUI 界面
 
-![Fnet WebUI：左侧 57 个功能的勾选面板，右侧分析结果表格与统计图表](docs/images/webui.webp)
+![Fnet WebUI：左侧场景预设与 57 个功能勾选面板，右侧分析日志、运行诊断与结果表格](docs/images/webui.webp)
 
 | 区域       | 说明                                                                                                             |
 | ---------- | ---------------------------------------------------------------------------------------------------------------- |
-| 左侧功能栏 | 57 个功能按 14 个分类折叠展示，可全选/全不选                                                                 |
+| 左侧功能栏 | 57 个功能按 14 个分类折叠展示，可全选/全不选；6 个场景预设（Web/凭据/C2/工控/日志/全量）一键替换勾选，最近使用快捷标签 |
 | 顶部       | 全局功能搜索、文件/统计/设置/工具/专项功能/帮助菜单、tshark 状态、中英文切换、五套主题切换                         |
-| 主区域     | 分析日志、分析结果、产出文件、批量队列、统计图表、任务历史、文本工具、关于                                        |
+| 主区域     | 拖拽区提供内置示例抓包/日志一键体验；分析日志、分析结果、产出文件、批量队列、统计图表、任务历史、文本工具、关于 |
 | 分析结果   | 凭据、哈希、flag、导出文件等汇总为表格：新增“时间”列、默认按时间倒序，支持类别/级别/标注状态筛选、搜索、分页、虚拟滚动、列显示/隐藏、批量复制、按帧号跳转与 CSV/JSON 导出；选中多条可批量标为已确认/误报/星标或清除标注 |
 | 任务历史   | 保存历次分析记录，支持搜索、按功能/状态过滤与排序；可回看报告（复制/下载 HTML/Markdown）、一键重跑、对比 findings diff（支持互换基准/目标与新增/消失/共有筛选）或删除 |
 | 文本工具   | 一键解码编码串（Base64/Hex/URL 等）之外，提供纯前端编码/哈希/JWT 工具：Base64、URL、Hex、ROT13、JSON 格式化/压缩、SHA-1/SHA-256 与 JWT 解码（Header/Payload/签名摘要，exp/iat/nbf 本地与 UTC 时间及状态）；JWT 可选签名校验支持 HS256/HS384/HS512（HMAC 密钥）与 RS256/RS384/RS512（SPKI/PKCS#1 PEM 公钥），密钥/公钥不落盘、不进入输出/复制/下载；支持载入 UTF-8 文件、下载结果、复制/交换/清空与中文错误提示 |
 | 批量队列   | 一次拖入多个抓包或日志，按并发数排队执行，可暂停/继续、拖拽排序、逐包查看日志、取消并合并报告                        |
 | 统计图表   | 流量时间线、协议分层、Top 会话与会话拓扑；日志任务同样可用（级别分层、Top 实体与「实体统计」维度卡片），时间线支持缩放/框选、键盘选桶与点击/Enter 下钻，下钻弹窗可复制文本或下载 CSV/JSON，图表可导出 SVG/PNG/CSV |
-| 日志区     | 级别过滤、关键字过滤、分页窗口（每页最多 1000 行，加载更早/回到最新/新日志提示）、全量复制与导出、进度与取消；日志中的帧号可点击定位数据包 |
+| 日志区     | 级别过滤、关键字过滤、分页窗口（每页最多 1000 行，加载更早/回到最新/新日志提示）、全量复制与导出、进度与取消；日志中的帧号可点击定位数据包；任务完成后显示可折叠「运行诊断」，按耗时降序列出每功能耗时/状态与总耗时 |
 | 产出区     | 任务结束后列出报告与导出文件，可单文件下载或打包下载；分析结果类文件（findings/log_*.csv 等）不出现在产出列表，详细发现在分析结果与统计图表查看 |
 | 报告导出   | 自动生成 `report.txt` / `report.md` / `report.html`，可自选章节，HTML 可直接打印为 PDF；历史报告弹窗可复制或下载 HTML/Markdown |
 | 快捷键帮助 | 帮助菜单或按 `?` 打开快捷键面板，分组列出全局、分析结果、时间线、文本工具与菜单/列表快捷键 |
@@ -169,7 +171,10 @@ fnet --clean-cache
 
 顶栏提供全局功能搜索，“最近使用”快捷入口显示在功能列表上方：搜索会匹配
 功能名称、说明、分类与 handler，最近使用的复选框会保存在浏览器本地，便于
-重复执行常用分析。
+重复执行常用分析。侧栏“场景预设”条（Web 攻击排查、凭据与横向移动、C2 与远控、
+工控与物联、日志审计、全量深度分析）可一键替换勾选；当前勾选与某预设完全一致时
+高亮。没有样本时，拖拽区的内置示例可一键载入示例抓包（HTTP NTLM）或示例日志
+（SSH 爆破与可疑命令）并按建议功能直接运行。
 
 “文件”菜单里的“查看 HTML 报告 / 导出分析报告…”使用同一套报告渲染器：
 任务详情、功能清单、关键发现、完整日志、产出文件与分析参数都可以单独勾选，
@@ -242,7 +247,8 @@ tshark，可信抓包跳过不必要的 tshark 探测），日志解析带缓存
 进一步降到 193 ms / 206 ms（-9.1% / -24.7%，9 次中位数）；T 波日志内存优化
 （`FieldMap` 紧凑存储、`norm_key` 零分配复用与 summary 单趟在线聚合）把 64 MB 日志
 4 项 / 含关联 5 项降到 194 ms / 203 ms，峰值 RSS 187 MB → 168 / 170 MB
-（-10.1% / -8.9%）。完整数据与 C/H/J/L/M/R/T 波前后对比见
+（-10.1% / -8.9%）；W 波为每个功能记录 `feature_timings`（毫秒）写入 job JSON，
+并在 WebUI「运行诊断」按耗时降序展示，便于定位慢功能。完整数据与 C/H/J/L/M/R/T 波前后对比见
 [`docs/RUST_PERFORMANCE.md`](docs/RUST_PERFORMANCE.md)，说明见
 [`docs/RUST.md`](docs/RUST.md)。
 
@@ -307,18 +313,18 @@ Fnet/
 
 ```bash
 cd rust
-cargo test --workspace --locked   # 724 项单元/集成/契约/快照测试
+cargo test --workspace --locked   # 740 项单元/集成/契约/快照测试
 cargo build --release --workspace --locked  # 产物：rust/target/release/fnet
 cd ..
 node --check rust/webui/static/app.js
 ```
 
-Rust 测试共 724 项：核心基础设施 172 项（含解析器健壮性 9 项与管道安全 4 项）、
+Rust 测试共 740 项：核心基础设施 179 项（含解析器健壮性 9 项与管道安全 4 项）、
 功能处理器与协议/加解密单元测试 332 项 + 日志健壮性 2 项、快照/样例断言 13 项
-（oracle 3、shards 6、w1f 4）、WebUI 157 项（单元 67 + API 契约 13 + MCP 契约 13 +
-压缩契约 9 + 跟随流契约 2 + Host/Origin 3 + 管道安全 3 + 响应加固 3 + 静态契约 44）、CLI 45 项
-（单元 22 + 契约 20 + smoke 2 + shards 1）、fnet-bench 3 项。CI 在 ubuntu-24.04 上安装 `tshark` 后
-运行 `cargo test --workspace --locked`、release 构建与 CLI 冒烟；macOS arm64 与
+（oracle 3、shards 6、w1f 4）、WebUI 162 项（单元 69 + API 契约 13 + MCP 契约 13 +
+压缩契约 9 + 跟随流契约 2 + Host/Origin 3 + 管道安全 3 + 响应加固 3 + 静态契约 47）、CLI 49 项
+（单元 26 + 契约 20 + smoke 2 + shards 1）、fnet-bench 3 项。CI 在 ubuntu-24.04 上安装 `tshark` 后
+先执行 `node --check rust/webui/static/app.js`，再运行 `cargo test --workspace --locked`、release 构建与 CLI 冒烟（含 `--list-presets`）；macOS arm64 与
 Windows x86_64 runner 做 release 构建与 CLI 冒烟；Docker job 构建并冒烟镜像。
 标签 `v*` 或手动触发 `Release` workflow 会为 Linux x86_64、macOS x86_64/aarch64、
 Windows x86_64 打包二进制 + 资源并上传 GitHub Release（含 SHA256）。GitHub Pages

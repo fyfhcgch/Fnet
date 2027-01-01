@@ -202,6 +202,9 @@ master 实测为准。
   回退的前提下，把非隧道 UDP 判为 `Other`，最终 master 组合耗时恢复到
   195 ms（10 MB）/ 214 ms（100 MB）。
 - C4 的 `smb_password` 热点在缓存预热后从约 11.77 s 降到约 0.01 s。
+- W 波新增每功能耗时观测：`job.json` 写入 `feature_timings`（毫秒，key 与
+  `feature_status` 一致），WebUI 在分析日志页「运行诊断」按耗时降序展示，便于后续
+  性能优化直接定位慢功能与做回归对比。
 - 并行调度与缓存由 `feature_parallelism`、`tshark_max_concurrency`（默认 `0` =
   自动 `min(CPU, 8)`）、任务级 tshark 内存缓存（32 MB / 256 条）、进程级查询缓存
   （64 项 / 160 MiB，紧凑行存储 + per-key 单飞）、磁盘 TSV/对象归档缓存（默认
