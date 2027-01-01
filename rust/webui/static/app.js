@@ -326,6 +326,19 @@
       viz_export_csv_downloaded: "时间线 CSV 已导出",
       viz_export_csv_failed: "时间线 CSV 导出失败：{error}",
       viz_export_csv_empty: "当前没有可导出的时间线数据",
+      drill_copy: "复制",
+      drill_copy_aria: "复制弹窗文本",
+      drill_copied: "内容已复制",
+      drill_copy_failed: "复制失败，请手动选择文本",
+      drill_copy_empty: "没有可复制的内容",
+      drill_csv: "下载 CSV",
+      drill_csv_aria: "下载为 CSV 文件",
+      drill_csv_downloaded: "CSV 已下载",
+      drill_json: "下载 JSON",
+      drill_json_aria: "下载为 JSON 文件",
+      drill_json_downloaded: "JSON 已下载",
+      drill_export_failed: "导出失败：{error}",
+      drill_export_empty: "没有可导出的数据",
       viz_hint: "时间线支持滚轮缩放与拖拽框选；键盘可用左右方向键选择时间桶，Enter/空格打开该桶数据包（缩放后方向键平移、Shift+方向键选择，+/- 缩放、0/Home 重置、Esc 取消缩放）。点击协议条可下钻到对应数据包。",
       viz_timeline: "流量时间线", viz_topology: "会话拓扑", viz_protocols: "协议分层",
       viz_talkers: "Top 会话", viz_talkers_log: "Top 实体",
@@ -742,6 +755,19 @@
       viz_export_csv_downloaded: "Timeline CSV exported",
       viz_export_csv_failed: "Timeline CSV export failed: {error}",
       viz_export_csv_empty: "No timeline data to export",
+      drill_copy: "Copy",
+      drill_copy_aria: "Copy dialog text",
+      drill_copied: "Content copied",
+      drill_copy_failed: "Copy failed; select the text manually",
+      drill_copy_empty: "Nothing to copy",
+      drill_csv: "Download CSV",
+      drill_csv_aria: "Download as CSV file",
+      drill_csv_downloaded: "CSV downloaded",
+      drill_json: "Download JSON",
+      drill_json_aria: "Download as JSON file",
+      drill_json_downloaded: "JSON downloaded",
+      drill_export_failed: "Export failed: {error}",
+      drill_export_empty: "No data to export",
       viz_hint: "Timeline supports scroll zoom and drag-to-select; with the keyboard use Left/Right to pick a bucket and Enter/Space to open its packets (when zoomed, arrows pan and Shift+Arrows select; +/- zoom, 0/Home reset, Esc clears zoom). Click a protocol bar to drill into its packets.",
       viz_timeline: "Traffic timeline", viz_topology: "Conversation topology",
       viz_protocols: "Protocol hierarchy",
@@ -3418,6 +3444,134 @@
     });
   }
 
+  function drilldownPackets(data) {
+    return Array.isArray(data && data.packets) ? data.packets : [];
+  }
+
+  function drilldownLines(packets) {
+    return packets.map((item) =>
+      `#${item.frame}  ${item.time}s  ${item.protocol || ""}  ` +
+      `${item.src || ""} → ${item.dst || ""}  ${item.info || ""}`);
+  }
+
+  function drilldownFileTag(value, fallback = "capture") {
+    const tag = String(value ?? "").trim()
+      .replace(/[^A-Za-z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+    return tag || fallback;
+  }
+
+  function timelineBucketBaseName(start) {
+    const startTag = csvSeconds(start) || "0";
+    return `fnet-timeline-bucket-${startTag}-${exportFileTag(packetJob())}`;
+  }
+
+  function protocolDetailBaseName(protocol) {
+    return `fnet-protocol-${drilldownFileTag(protocol, "protocol")}-${exportFileTag(packetJob())}`;
+  }
+
+  const DRILLDOWN_CSV_COLUMNS = ["frame", "time", "protocol", "src", "dst", "info"];
+
+  function buildDrilldownCsv(packets) {
+    const rows = [DRILLDOWN_CSV_COLUMNS];
+    (Array.isArray(packets) ? packets : []).forEach((item) => {
+      rows.push(DRILLDOWN_CSV_COLUMNS.map((key) => (item ? item[key] : "")));
+    });
+    return rows.map((row) => row.map(csvCell).join(",")).join("\r\n") + "\r\n";
+  }
+
+  async function runDrilldownAction(button, action) {
+    if (button && button.disabled) return;
+    const restoreFocus = !!button && document.activeElement === button;
+    if (button) {
+      button.disabled = true;
+      button.setAttribute("aria-busy", "true");
+    }
+    try {
+      await action();
+    } catch (error) {
+      const detail = (error && error.message) || String(error);
+      toast(t("drill_export_failed").replace("{error}", () => detail), "error", 7000);
+    } finally {
+      if (button) {
+        button.disabled = false;
+        button.removeAttribute("aria-busy");
+        if (restoreFocus
+            && (document.activeElement === document.body || document.activeElement === null)) {
+          button.focus({ preventScroll: true });
+        }
+      }
+    }
+  }
+
+  async function copyDrilldownText(text, button) {
+    if (!text) {
+      toast(t("drill_copy_empty"), "warn", 2400);
+      return;
+    }
+    await runDrilldownAction(button, async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+        toast(t("drill_copied"), "good", 1800);
+      } catch (error) {
+        toast(t("drill_copy_failed"), "warn", 5000);
+      }
+    });
+  }
+
+  async function downloadDrilldownCsv(baseName, packets, button) {
+    if (!Array.isArray(packets) || !packets.length) {
+      toast(t("drill_export_empty"), "warn", 2400);
+      return;
+    }
+    await runDrilldownAction(button, async () => {
+      downloadText(`${baseName}.csv`, buildDrilldownCsv(packets), "text/csv;charset=utf-8");
+      toast(t("drill_csv_downloaded"), "good", 1800);
+    });
+  }
+
+  async function downloadDrilldownJson(baseName, data, button) {
+    if (!drilldownPackets(data).length) {
+      toast(t("drill_export_empty"), "warn", 2400);
+      return;
+    }
+    await runDrilldownAction(button, async () => {
+      const json = JSON.stringify(data, null, 2) + "\n";
+      downloadText(`${baseName}.json`, json, "application/json;charset=utf-8");
+      toast(t("drill_json_downloaded"), "good", 1800);
+    });
+  }
+
+  async function openDrilldownModal({ idPrefix, title, text, data, packets, baseName }) {
+    const hasData = packets.length > 0;
+    const buttons = [
+      {
+        name: "drill-copy", id: `${idPrefix}-copy`, i18n: "drill_copy",
+        ariaLabelI18n: "drill_copy_aria", titleI18n: "drill_copy_aria",
+        className: "modal-export-btn drill-export-btn",
+        disabled: !hasData,
+        onClick: (button) => copyDrilldownText(hasData ? text : "", button),
+      },
+      {
+        name: "drill-csv", id: `${idPrefix}-csv`, i18n: "drill_csv",
+        ariaLabelI18n: "drill_csv_aria", titleI18n: "drill_csv_aria",
+        className: "modal-export-btn drill-export-btn",
+        disabled: !hasData,
+        onClick: (button) => downloadDrilldownCsv(baseName, packets, button),
+      },
+      {
+        name: "drill-json", id: `${idPrefix}-json`, i18n: "drill_json",
+        ariaLabelI18n: "drill_json_aria", titleI18n: "drill_json_aria",
+        className: "modal-export-btn drill-export-btn",
+        disabled: !hasData,
+        onClick: (button) => downloadDrilldownJson(baseName, data, button),
+      },
+    ];
+    await openModal({
+      title, text, hideCancel: true, okText: t("close"), extraButtons: buttons,
+    });
+  }
+
   async function openTimelineBucket(start, end) {
     if (!state.pcap) return;
     try {
@@ -3428,13 +3582,13 @@
           start, end, limit: 200,
         },
       });
-      const lines = (data.packets || []).map((item) =>
-        `#${item.frame}  ${item.time}s  ${item.protocol || ""}  ` +
-        `${item.src || ""} → ${item.dst || ""}  ${item.info || ""}`);
-      await openModal({
+      const packets = drilldownPackets(data);
+      const lines = drilldownLines(packets);
+      await openDrilldownModal({
+        idPrefix: "timeline-bucket",
         title: data.text || msg("时间线数据包", "Timeline packets"),
-        text: lines.join("\n") || msg("（无数据包）", "(no packets)"), hideCancel: true,
-        okText: t("close"),
+        text: lines.join("\n") || msg("（无数据包）", "(no packets)"),
+        data, packets, baseName: timelineBucketBaseName(start),
       });
     } catch (error) {
       toast(error.message, "error", 7000);
@@ -3451,14 +3605,14 @@
           protocol, limit: 300,
         },
       });
-      const lines = (data.packets || []).map((item) =>
-        `#${item.frame}  ${item.time}s  ${item.protocol || ""}  ` +
-        `${item.src || ""} → ${item.dst || ""}  ${item.info || ""}`);
-      await openModal({
+      const packets = drilldownPackets(data);
+      const lines = drilldownLines(packets);
+      await openDrilldownModal({
+        idPrefix: "protocol-detail",
         title: msg(`${protocol} 协议下钻 · ${lines.length} 个数据包`,
           `${protocol} drill-down · ${lines.length} packet(s)`),
-        text: lines.join("\n") || msg("（无数据包）", "(no packets)"), hideCancel: true,
-        okText: t("close"),
+        text: lines.join("\n") || msg("（无数据包）", "(no packets)"),
+        data, packets, baseName: protocolDetailBaseName(protocol),
       });
     } catch (error) {
       toast(error.message, "error", 7000);
@@ -7374,7 +7528,9 @@
     });
     $("#viz-protocols").addEventListener("click", (event) => {
       const row = event.target.closest("[data-protocol]");
-      if (row) openProtocolDetail(row.dataset.protocol);
+      if (!row) return;
+      row.focus({ preventScroll: true });
+      openProtocolDetail(row.dataset.protocol);
     });
     $("#viz-protocols").addEventListener("keydown", (event) => {
       if (event.key !== "Enter" && event.key !== " ") return;
@@ -8293,7 +8449,14 @@
       restore.focus({ preventScroll: true });
     } else if (restore && restore.closest) {
       const menuButton = restore.closest(".menu")?.querySelector(".menu-btn");
+      const timelineSvg = restore.id === "viz-timeline-svg"
+        ? $("#viz-timeline-svg") : null;
+      const protocolRow = restore.dataset && restore.dataset.protocol
+        ? $$("#viz-protocols [data-protocol]").find(
+          (node) => node.dataset.protocol === restore.dataset.protocol) : null;
       if (menuButton) menuButton.focus({ preventScroll: true });
+      else if (timelineSvg) timelineSvg.focus({ preventScroll: true });
+      else if (protocolRow) protocolRow.focus({ preventScroll: true });
     }
   }
 
