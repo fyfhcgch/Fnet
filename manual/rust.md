@@ -10,7 +10,7 @@ Fnet 使用 **Rust** 实现（`rust/` Cargo workspace，二进制 **`fnet`**）�
 
 - 57 个复选框功能**全部**实现，另有 9 个 `protocols.*` 处理器与 7 个额外处理器
   （共 73 个已注册 handler）。
-- `cargo test --workspace --locked` 共 **613 项**单元/集成/契约/快照测试通过。
+- `cargo test --workspace --locked` 共 **623 项**单元/集成/契约/快照测试通过。
 - WebUI、MCP stdio、PCAP-over-IP 与实时抓包均为 Rust 原生实现，前端静态资源位于
   `rust/webui/static`，内置字典/密钥/默认配置位于 `rust/assets`。
 
@@ -33,7 +33,7 @@ cd Fnet/rust
 cargo build --release
 # 产物：rust/target/release/fnet
 
-cargo test --workspace --locked  # 可选：运行 613 项单元/集成/契约/快照测试
+cargo test --workspace --locked  # 可选：运行 623 项单元/集成/契约/快照测试
 ```
 
 从仓库根目录运行 `fnet`，程序会自动找到 `rust/assets` 与 `rust/webui/static`；
@@ -110,7 +110,7 @@ tshark）、日志解析缓存、原生 TCP 流重组与协议解析、加解密
 
 ```bash
 cd rust
-cargo test --workspace --locked   # 613 项测试
+cargo test --workspace --locked   # 623 项测试
 cargo build --release --workspace --locked
 cd ..
 node --check rust/webui/static/app.js
@@ -123,10 +123,11 @@ node --check rust/webui/static/app.js
 | --- | --- | ---: | ---: | ---: |
 | 10 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 30 ms / 31 ms | 14 / 15 MB | 210 |
 | 100 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 43 ms / 44 ms | 14 / 15 MB | 210 |
-| 64 MB 日志 | `checkBox_61..64` / `checkBox_61..65` | 213 ms / 498 ms | 188 MB | 32 |
+| 64 MB 日志 | `checkBox_61..64` / `checkBox_61..65` | 215 ms / 271 ms | 188 MB | 32 |
 
 `--all` 暖态（L4）：合成 10 MB `synth10.pcap` 371→231 ms、620→302 MB（RSS -51%），
-冷态 4.32→4.05 s、635→337 MB（-47%）；`bench10` 暖 230→196 ms。
+冷态 4.32→4.05 s、635→337 MB（-47%）；`bench10` 暖 230→196 ms。64 MB 日志
+`checkBox_61..65` 经 M2 审计命令单遍扫描从 517 ms 降到 265 ms（约 2x）。
 
 完整数据见仓库中的
 [`docs/RUST_PERFORMANCE.md`](https://github.com/fyfhcgch/Fnet/blob/master/docs/RUST_PERFORMANCE.md)

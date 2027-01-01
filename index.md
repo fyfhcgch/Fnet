@@ -32,10 +32,11 @@ description: Rust 重写的 CTF 与流量取证工具箱：把 pcap 或文本日
 - **更快**：10 MB 抓包 `checkBox_10` / 组合 30 / 31 ms，100 MB 抓包
   `checkBox_10` / 组合 43 / 44 ms（原生流式 pcap 扫描 + UDP 预检细化 + 跳过
   不必要的 tshark 探测，210 findings，RSS 14–15 MB），64 MB 日志 4 项功能
-  213 ms、含日志关联 5 项 498 ms；`--all` 暖态、功能并行调度、日志热点优化、
+  215 ms、含日志关联 5 项 271 ms；`--all` 暖态、功能并行调度、日志热点优化、
   tshark 缓存/查询合并与 WebUI 缓存/流式进一步降低多特征与大响应耗时；L4 把合成
-  10 MB `--all` 暖态降到 231 ms / 302 MB（耗时 -38%、RSS -51%）。
-- **可验证**：`cargo test --workspace --locked` 613 项测试通过；CI 在 Linux 运行
+  10 MB `--all` 暖态降到 231 ms / 302 MB（耗时 -38%、RSS -51%），M2 审计命令
+  单遍扫描把日志关联 5 项从 498 ms 降到 271 ms。
+- **可验证**：`cargo test --workspace --locked` 623 项测试通过；CI 在 Linux 运行
   全量测试、release 构建、CLI 冒烟与 Docker 镜像冒烟，macOS arm64 / Windows
   x86_64 做跨平台构建冒烟；标签或手动触发发布多平台归档与 GitHub Release。
 - **怎么用**：见 [Rust 加速版]({{ '/manual/rust/' | relative_url }}) 与
