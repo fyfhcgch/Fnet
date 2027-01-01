@@ -1893,6 +1893,11 @@ button.ghost.text-tool-op[aria-pressed="true"] {
 }
 .text-tool-input { min-height: 110px; }
 .text-tool-output { background: var(--log); }
+.text-tool-output[data-tool="jwt"] {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 .text-tool-output[data-state="error"] {
   border-color: color-mix(in srgb, var(--danger) 62%, var(--border));
   background: var(--danger-soft);
