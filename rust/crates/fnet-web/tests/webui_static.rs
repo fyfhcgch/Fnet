@@ -4297,3 +4297,553 @@ fn batch_annotation_logic_css_and_responsive_contract() {
         );
     }
 }
+
+#[test]
+fn jwt_text_tool_signature_verify_dom_and_controls_contract() {
+    for id in [
+        "jwt-verify-panel",
+        "jwt-verify-title",
+        "jwt-verify-alg",
+        "jwt-verify-secret",
+        "jwt-verify-public-key",
+        "jwt-verify-run",
+        "jwt-verify-hint",
+        "jwt-verify-status",
+    ] {
+        assert!(
+            INDEX_HTML.contains(&format!("id=\"{id}\"")),
+            "index.html is missing #{id}"
+        );
+    }
+
+    let panel = tag_with_id(INDEX_HTML, "jwt-verify-panel");
+    assert!(panel.starts_with("<div"), "#jwt-verify-panel should be a div");
+    assert!(
+        panel.contains(" hidden"),
+        "#jwt-verify-panel should start hidden until the JWT tool is selected"
+    );
+    assert_eq!(attr_value(panel, "role"), Some("group"));
+    assert_eq!(attr_value(panel, "aria-labelledby"), Some("jwt-verify-title"));
+
+    let title = tag_with_id(INDEX_HTML, "jwt-verify-title");
+    assert_eq!(
+        attr_value(title, "data-i18n"),
+        Some("text_tool_jwt_verify_title")
+    );
+    let alg = tag_with_id(INDEX_HTML, "jwt-verify-alg");
+    assert_eq!(
+        attr_value(alg, "data-i18n"),
+        Some("text_tool_jwt_verify_alg_idle")
+    );
+
+    let secret = tag_with_id(INDEX_HTML, "jwt-verify-secret");
+    assert!(secret.starts_with("<input"), "#jwt-verify-secret should be an input");
+    assert_eq!(
+        attr_value(secret, "type"),
+        Some("password"),
+        "HMAC secret input must be type=password"
+    );
+    assert_eq!(attr_value(secret, "autocomplete"), Some("off"));
+    assert_eq!(attr_value(secret, "spellcheck"), Some("false"));
+    assert_eq!(
+        attr_value(secret, "data-i18n-aria-label"),
+        Some("text_tool_jwt_verify_secret_label")
+    );
+    assert_eq!(
+        attr_value(secret, "data-i18n-placeholder"),
+        Some("text_tool_jwt_verify_secret_ph")
+    );
+    assert_eq!(attr_value(secret, "aria-describedby"), Some("jwt-verify-hint"));
+
+    let pubkey = tag_with_id(INDEX_HTML, "jwt-verify-public-key");
+    assert!(
+        pubkey.starts_with("<textarea"),
+        "#jwt-verify-public-key should be a textarea for multi-line PEM input"
+    );
+    assert_eq!(attr_value(pubkey, "autocomplete"), Some("off"));
+    assert_eq!(attr_value(pubkey, "spellcheck"), Some("false"));
+    assert_eq!(
+        attr_value(pubkey, "data-i18n-aria-label"),
+        Some("text_tool_jwt_verify_pubkey_label")
+    );
+    assert_eq!(
+        attr_value(pubkey, "data-i18n-placeholder"),
+        Some("text_tool_jwt_verify_pubkey_ph")
+    );
+    assert_eq!(attr_value(pubkey, "aria-describedby"), Some("jwt-verify-hint"));
+
+    let run = tag_with_id(INDEX_HTML, "jwt-verify-run");
+    assert_eq!(attr_value(run, "type"), Some("button"));
+    assert_eq!(
+        attr_value(run, "data-i18n"),
+        Some("text_tool_jwt_verify_button")
+    );
+    assert_eq!(attr_value(run, "aria-describedby"), Some("jwt-verify-status"));
+
+    let hint = tag_with_id(INDEX_HTML, "jwt-verify-hint");
+    assert_eq!(attr_value(hint, "data-i18n"), Some("text_tool_jwt_verify_hint"));
+
+    let status = tag_with_id(INDEX_HTML, "jwt-verify-status");
+    assert_eq!(attr_value(status, "role"), Some("status"));
+    assert_eq!(attr_value(status, "aria-live"), Some("polite"));
+    assert_eq!(attr_value(status, "aria-atomic"), Some("true"));
+
+    // The panel lives inside the utility card and the 8-tool tab bar stays intact.
+    let utility = slice_between(INDEX_HTML, "id=\"text-utility\"", "id=\"text-tool-status\"");
+    assert!(
+        utility.contains("id=\"jwt-verify-panel\"")
+            && utility.contains("id=\"jwt-verify-secret\"")
+            && utility.contains("id=\"jwt-verify-public-key\"")
+            && utility.contains("id=\"jwt-verify-status\""),
+        "verify panel controls should stay inside #text-utility"
+    );
+    let tabs = slice_between(
+        INDEX_HTML,
+        "id=\"text-tool-tabs\"",
+        "class=\"text-tool-controls\"",
+    );
+    assert_eq!(
+        tabs.matches("data-text-tool=\"").count(),
+        8,
+        "adding signature verification must not add or remove text tools"
+    );
+
+    for marker in [
+        "function renderJwtVerify() {",
+        "if (panel) panel.hidden = tool !== \"jwt\";",
+        "function clearJwtVerifyState() {",
+        "function resetJwtVerify() {",
+        "if (secret) secret.value = \"\";",
+        "if (pubkey) pubkey.value = \"\";",
+        "const verifyRun = $(\"#jwt-verify-run\");",
+        "if (verifyRun) verifyRun.addEventListener(\"click\", verifyJwtFromButton);",
+        "for (const id of [\"jwt-verify-secret\", \"jwt-verify-public-key\"]) {",
+        "clearJwtVerifyState();",
+        "renderJwtVerify();",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "app.js is missing JWT verify UI marker {marker}"
+        );
+    }
+
+    let select_fn = slice_between(
+        APP_JS,
+        "function selectTextTool(tool) {",
+        "function selectTextToolOp(op) {",
+    );
+    assert!(
+        select_fn.contains("if (changed) resetJwtVerify();"),
+        "switching text tools should reset JWT verification state and key inputs"
+    );
+    let clear_fn = slice_between(
+        APP_JS,
+        "function clearTextTool() {",
+        "function textToolDownloadFilename(",
+    );
+    assert!(
+        clear_fn.contains("resetJwtVerify();"),
+        "clearing the text tool should reset JWT verification state and key inputs"
+    );
+    let bind_fn = slice_between(
+        APP_JS,
+        "function bindTextTools() {",
+        "async function runDecode() {",
+    );
+    for marker in [
+        "verifyRun.addEventListener(\"click\", verifyJwtFromButton);",
+        "field.addEventListener(\"input\", () => {",
+        "input.addEventListener(\"input\", () => {",
+    ] {
+        assert!(
+            bind_fn.contains(marker),
+            "bindTextTools is missing verify interaction {marker}"
+        );
+    }
+    assert!(
+        !bind_fn.contains("localStorage") && !bind_fn.contains("saveConfig"),
+        "JWT verification inputs must never be persisted to local storage or config"
+    );
+
+    let copy_fn = slice_between(
+        APP_JS,
+        "async function copyTextTool() {",
+        "function clearTextTool() {",
+    );
+    assert!(
+        copy_fn.contains("navigator.clipboard.writeText(state.textToolResult)"),
+        "copy must only write the decoded result, never verification keys or status"
+    );
+    let download_fn = slice_between(
+        APP_JS,
+        "function downloadTextTool() {",
+        "function bindTextTools() {",
+    );
+    assert!(
+        download_fn.contains("downloadText(textToolDownloadFilename(tool), state.textToolResult, \"text/plain;charset=utf-8\");"),
+        "download must only write the decoded result, never verification keys or status"
+    );
+}
+
+#[test]
+fn jwt_text_tool_signature_verify_logic_and_algorithms_contract() {
+    let verify_core = slice_between(
+        APP_JS,
+        "const JWT_HMAC_ALGS = { HS256: \"SHA-256\", HS384: \"SHA-384\", HS512: \"SHA-512\" };",
+        "function renderTextToolOutput() {",
+    );
+    for marker in [
+        "const JWT_RSA_ALGS = { RS256: \"SHA-256\", RS384: \"SHA-384\", RS512: \"SHA-512\" };",
+        "const JWT_VERIFY_KIND_KEYS = {",
+        "const JWT_VERIFY_TONES = {",
+        "function jwtVerifyMessage(result) {",
+        "function parseJwtForVerify(input) {",
+        "const signature = signatureSeg ? base64UrlToBytes(signatureSeg, \"Signature\") : new Uint8Array(0);",
+        "function jwtDerLength(length) {",
+        "function jwtDerWrap(tag, content) {",
+        "function jwtPkcs1ToSpki(pkcs1) {",
+        "const algorithm = [",
+        "function pemToDer(pem) {",
+        "const match = text.match(/^-----BEGIN ([A-Z0-9 ]+)-----([\\s\\S]*?)-----END \\1-----$/);",
+        "if (label !== \"PUBLIC KEY\" && label !== \"RSA PUBLIC KEY\") {",
+        "return label === \"RSA PUBLIC KEY\" ? jwtPkcs1ToSpki(der) : der;",
+        "function jwtSubtleCrypto() {",
+        "const subtle = cryptoObj ? cryptoObj.subtle : null;",
+        "typeof subtle.importKey !== \"function\" || typeof subtle.verify !== \"function\"",
+        "async function verifyJwtSignature(input, secret, publicKey) {",
+        "token = parseJwtForVerify(input);",
+        "const alg = typeof token.header.alg === \"string\" ? token.header.alg : \"\";",
+        "if (alg && alg.toLowerCase() === \"none\") {",
+        "return { kind: \"unsigned\", alg, params: {} };",
+        "const hmacHash = JWT_HMAC_ALGS[alg];",
+        "const rsaHash = JWT_RSA_ALGS[alg];",
+        "if (!hmacHash && !rsaHash) {",
+        "return { kind: \"unsupported\", alg, params: { alg } };",
+        "if (secretText.length === 0) {",
+        "return { kind: \"missing_key\", alg, params: { alg } };",
+        "if (!keyText.trim()) {",
+        "return { kind: \"unavailable\", alg, params: {} };",
+        "const signingInput = utf8Encode(`${token.headerSeg}.${token.payloadSeg}`);",
+        "key = await subtle.importKey(",
+        "\"raw\",",
+        "utf8Encode(secretText),",
+        "{ name: \"HMAC\", hash: hmacHash },",
+        "[\"verify\"],",
+        "const ok = await subtle.verify(\"HMAC\", key, token.signature, signingInput);",
+        "return { kind: ok ? \"verified\" : \"mismatch\", alg, params: { alg } };",
+        "\"spki\",",
+        "der,",
+        "{ name: \"RSASSA-PKCS1-v1_5\", hash: rsaHash },",
+        "const ok = await subtle.verify(\"RSASSA-PKCS1-v1_5\", key, token.signature, signingInput);",
+        "new JwtVerifyError(\"bad_key_pem\"",
+        "kind: \"bad_key_import\"",
+        "kind: \"token_error\"",
+        "kind: \"failed\"",
+        "async function verifyJwtFromButton() {",
+        "async function runJwtVerify(input) {",
+        "function clearJwtVerifyState() {",
+        "function renderJwtVerify() {",
+        "status.dataset.state = JWT_VERIFY_TONES[result.kind] || \"error\";",
+    ] {
+        assert!(
+            verify_core.contains(marker),
+            "JWT signature verification implementation is missing {marker}"
+        );
+    }
+
+    // Algorithm dispatch and failure ordering: none -> supported alg -> missing key -> Web Crypto.
+    let none_check = verify_core
+        .find("if (alg && alg.toLowerCase() === \"none\") {")
+        .expect("verify must special-case alg=none");
+    let supported_check = verify_core
+        .find("const hmacHash = JWT_HMAC_ALGS[alg];")
+        .expect("verify must dispatch HMAC algorithms");
+    let rsa_check = verify_core
+        .find("const rsaHash = JWT_RSA_ALGS[alg];")
+        .expect("verify must dispatch RSA algorithms");
+    let unsupported_branch = verify_core
+        .find("return { kind: \"unsupported\", alg, params: { alg } };")
+        .expect("verify must reject unsupported algorithms");
+    let missing_key_branch = verify_core
+        .find("if (secretText.length === 0) {")
+        .expect("verify must report missing HMAC keys");
+    let unavailable_branch = verify_core
+        .find("return { kind: \"unavailable\", alg, params: {} };")
+        .expect("verify must report unavailable Web Crypto");
+    let hmac_import = verify_core
+        .find("\"raw\",")
+        .expect("HMAC verification must import the secret as a raw key");
+    let hmac_verify = verify_core
+        .find("const ok = await subtle.verify(\"HMAC\", key, token.signature, signingInput);")
+        .expect("HMAC verification must use subtle.verify");
+    let rsa_import = verify_core
+        .find("\"spki\",")
+        .expect("RSA verification must import the PEM as an SPKI key");
+    let rsa_verify = verify_core
+        .find("const ok = await subtle.verify(\"RSASSA-PKCS1-v1_5\", key, token.signature, signingInput);")
+        .expect("RSA verification must use subtle.verify");
+    assert!(
+        none_check < supported_check
+            && supported_check < rsa_check
+            && rsa_check < unsupported_branch
+            && unsupported_branch < missing_key_branch
+            && missing_key_branch < unavailable_branch
+            && unavailable_branch < hmac_import
+            && hmac_import < hmac_verify
+            && hmac_verify < rsa_import
+            && rsa_import < rsa_verify,
+        "verification should handle alg=none, algorithm support, missing keys, Web Crypto availability, then import/verify"
+    );
+    assert_eq!(
+        verify_core.matches("subtle.verify(").count(),
+        2,
+        "signature comparison must be delegated to Web Crypto subtle.verify for HMAC and RSA"
+    );
+    assert_eq!(
+        verify_core.matches("subtle.importKey(").count(),
+        2,
+        "keys must be imported through Web Crypto subtle.importKey"
+    );
+    for forbidden in [
+        "timingSafeEqual",
+        "token.signature ===",
+        "=== token.signature",
+        "signatureBytes",
+    ] {
+        assert!(
+            !verify_core.contains(forbidden),
+            "signature verification must not hand-roll comparisons ({forbidden})"
+        );
+    }
+
+    // Verification results stay isolated from decode output, copy/download and persistence.
+    for forbidden in [
+        "state.textToolResult",
+        "state.textToolError",
+        "setTextToolSuccess",
+        "showTextToolError",
+        "localStorage",
+        "sessionStorage",
+        "saveConfig",
+        "navigator.clipboard",
+        "downloadText",
+    ] {
+        assert!(
+            !verify_core.contains(forbidden),
+            "JWT verification must not touch decode output or persistence ({forbidden})"
+        );
+    }
+    let run_verify = slice_between(
+        &verify_core,
+        "async function runJwtVerify(input) {",
+        "function clearJwtVerifyState() {",
+    );
+    assert!(
+        run_verify.contains("state.jwtVerify = result;")
+            && !run_verify.contains("secret:")
+            && !run_verify.contains("publicKey:"),
+        "runJwtVerify should store only the verification result, never the secret or public key"
+    );
+
+    let run_fn = slice_between(
+        APP_JS,
+        "async function runTextTool() {",
+        "function swapTextTool() {",
+    );
+    let set_success = run_fn
+        .find("setTextToolSuccess(result);")
+        .expect("runTextTool should publish decode output");
+    let verify_call = run_fn
+        .find("if (tool === \"jwt\") runJwtVerify(input).catch(() => {});")
+        .expect("runTextTool should trigger JWT verification without replacing decode output");
+    assert!(
+        set_success < verify_call,
+        "decode output must be published before verification runs, so verification cannot block or replace it"
+    );
+    assert!(
+        run_fn.contains("else if (tool === \"jwt\") result = decodeJwt(input);"),
+        "JWT decode path must stay unchanged"
+    );
+    let error_fn = slice_between(
+        APP_JS,
+        "function showTextToolError(error) {",
+        "async function runTextTool() {",
+    );
+    assert!(
+        error_fn.contains("if (state.textTool === \"jwt\") clearJwtVerifyState();"),
+        "decode errors should clear stale JWT verification state"
+    );
+    let button_fn = slice_between(
+        APP_JS,
+        "async function verifyJwtFromButton() {",
+        "async function runJwtVerify(input) {",
+    );
+    assert!(
+        button_fn.contains("await runJwtVerify(input);")
+            && !button_fn.contains("decodeJwt")
+            && !button_fn.contains("state.textToolResult"),
+        "the verify button must only run verification and never rewrite decode output"
+    );
+}
+
+#[test]
+fn jwt_text_tool_signature_verify_i18n_and_responsive_css_contract() {
+    let zh = dictionary_keys(i18n_section(APP_JS, "zh"));
+    let en = dictionary_keys(i18n_section(APP_JS, "en"));
+    for key in [
+        "text_tool_jwt_verify_title",
+        "text_tool_jwt_verify_alg_idle",
+        "text_tool_jwt_verify_alg",
+        "text_tool_jwt_verify_alg_unknown",
+        "text_tool_jwt_verify_secret_label",
+        "text_tool_jwt_verify_secret_ph",
+        "text_tool_jwt_verify_pubkey_label",
+        "text_tool_jwt_verify_pubkey_ph",
+        "text_tool_jwt_verify_button",
+        "text_tool_jwt_verify_hint",
+        "text_tool_jwt_verify_ok",
+        "text_tool_jwt_verify_mismatch",
+        "text_tool_jwt_verify_unsigned",
+        "text_tool_jwt_verify_missing_key",
+        "text_tool_jwt_verify_unsupported",
+        "text_tool_jwt_verify_pem_reason_missing",
+        "text_tool_jwt_verify_pem_reason_type",
+        "text_tool_jwt_verify_pem_reason_empty",
+        "text_tool_jwt_verify_pem_reason_base64",
+        "text_tool_jwt_verify_bad_pubkey_pem",
+        "text_tool_jwt_verify_bad_pubkey_import",
+        "text_tool_jwt_verify_unavailable",
+        "text_tool_jwt_verify_token_error",
+        "text_tool_jwt_verify_failed",
+    ] {
+        assert!(zh.contains(key), "missing zh key {key}");
+        assert!(en.contains(key), "missing en key {key}");
+    }
+    let zh_section = i18n_section(APP_JS, "zh");
+    let en_section = i18n_section(APP_JS, "en");
+    for (zh_line, en_line) in [
+        (
+            "text_tool_jwt_verify_ok: \"签名校验通过（算法：{alg}）\"",
+            "text_tool_jwt_verify_ok: \"Signature verified (algorithm: {alg})\"",
+        ),
+        (
+            "text_tool_jwt_verify_mismatch: \"签名不匹配：签名与令牌内容或密钥不一致（算法：{alg}）\"",
+            "text_tool_jwt_verify_mismatch: \"Signature mismatch: the signature does not match the token or key (algorithm: {alg})\"",
+        ),
+        (
+            "text_tool_jwt_verify_unsigned: \"alg=none 未签名令牌：不校验签名，也不视为通过\"",
+            "text_tool_jwt_verify_unsigned: \"alg=none unsigned token: no signature to verify, not treated as verified\"",
+        ),
+        (
+            "text_tool_jwt_verify_missing_key: \"缺少密钥：请填写 HMAC 密钥或 RSA 公钥（算法：{alg}）\"",
+            "text_tool_jwt_verify_missing_key: \"Missing key: enter an HMAC secret or RSA public key (algorithm: {alg})\"",
+        ),
+        (
+            "text_tool_jwt_verify_unsupported: \"不支持的签名算法：{alg}（仅支持 HS256/HS384/HS512 与 RS256/RS384/RS512）\"",
+            "text_tool_jwt_verify_unsupported: \"Unsupported signature algorithm: {alg} (only HS256/HS384/HS512 and RS256/RS384/RS512 are supported)\"",
+        ),
+        (
+            "text_tool_jwt_verify_unavailable: \"当前环境不支持 Web Crypto，无法校验签名（需在 HTTPS 或 localhost 下使用）\"",
+            "text_tool_jwt_verify_unavailable: \"Web Crypto is unavailable, so signature verification cannot run (requires HTTPS or localhost)\"",
+        ),
+        (
+            "text_tool_jwt_verify_bad_pubkey_pem: \"公钥解析失败：{reason}（请提供以 -----BEGIN PUBLIC KEY----- 或 -----BEGIN RSA PUBLIC KEY----- 开头的 PEM 公钥）\"",
+            "text_tool_jwt_verify_bad_pubkey_pem: \"Public key parse failed: {reason} (provide a PEM public key starting with -----BEGIN PUBLIC KEY----- or -----BEGIN RSA PUBLIC KEY-----)\"",
+        ),
+        (
+            "text_tool_jwt_verify_bad_pubkey_import: \"公钥解析失败：{error}（请确认是有效的 RSA SPKI 或 PKCS#1 PEM 公钥）\"",
+            "text_tool_jwt_verify_bad_pubkey_import: \"Public key parse failed: {error} (make sure it is a valid RSA SPKI or PKCS#1 PEM public key)\"",
+        ),
+        (
+            "text_tool_jwt_verify_token_error: \"无法校验：{error}\"",
+            "text_tool_jwt_verify_token_error: \"Cannot verify: {error}\"",
+        ),
+        (
+            "text_tool_jwt_verify_failed: \"签名校验失败：{error}\"",
+            "text_tool_jwt_verify_failed: \"Signature verification failed: {error}\"",
+        ),
+    ] {
+        assert!(
+            zh_section.contains(zh_line),
+            "zh dictionary is missing JWT verify text {zh_line}"
+        );
+        assert!(
+            en_section.contains(en_line),
+            "en dictionary is missing JWT verify text {en_line}"
+        );
+    }
+    assert!(
+        zh_section.contains("text_tool_jwt_verify_button: \"校验签名\"")
+            && en_section.contains("text_tool_jwt_verify_button: \"Verify signature\""),
+        "verify button label must be localized in both languages"
+    );
+    assert!(
+        zh_section.contains("text_tool_jwt_verify_secret_label: \"HMAC 密钥（HS256/HS384/HS512，按 UTF-8 字节）\"")
+            && en_section.contains("text_tool_jwt_verify_secret_label: \"HMAC secret (HS256/HS384/HS512, UTF-8 bytes)\""),
+        "HMAC secret label must explain UTF-8 bytes in both languages"
+    );
+    assert!(
+        zh_section.contains("text_tool_jwt_verify_pubkey_label: \"RSA 公钥 PEM（RS256/RS384/RS512，SPKI / PKCS#1）\"")
+            && en_section.contains("text_tool_jwt_verify_pubkey_label: \"RSA public key PEM (RS256/RS384/RS512, SPKI / PKCS#1)\""),
+        "RSA public key label must document SPKI/PKCS#1 PEM in both languages"
+    );
+
+    for marker in [
+        ".jwt-verify {",
+        ".jwt-verify[hidden] { display: none !important; }",
+        ".jwt-verify-head {",
+        ".jwt-verify-field {",
+        ".jwt-verify-input {",
+        "width: 100%;",
+        "min-width: 0;",
+        ".jwt-verify-pubkey { min-height: 76px; resize: vertical; }",
+        ".jwt-verify-actions { display: flex; flex-wrap: wrap; gap: 6px; }",
+        ".jwt-verify-hint { margin: 0; line-height: 1.6; overflow-wrap: anywhere; }",
+        ".jwt-verify-status {",
+        ".jwt-verify-status:not(:empty) { display: block; }",
+        ".jwt-verify-status[data-state=\"ok\"] {",
+        ".jwt-verify-status[data-state=\"warn\"] {",
+        ".jwt-verify-status[data-state=\"error\"] {",
+        "var(--accent2)",
+        "var(--ok-soft)",
+        "var(--warn)",
+        "var(--warn-soft)",
+        "var(--danger)",
+        "var(--danger-soft)",
+        "color-mix(",
+    ] {
+        assert!(
+            STYLE_CSS.contains(marker),
+            "style.css is missing JWT verify marker {marker}"
+        );
+    }
+    let verify_css = slice_between(
+        STYLE_CSS,
+        ".jwt-verify {",
+        "#text-tool-load[aria-busy=\"true\"],",
+    );
+    assert!(
+        !verify_css.contains('#'),
+        "JWT verify CSS should rely on theme tokens instead of hard-coded hex colors"
+    );
+    assert!(
+        STYLE_CSS.contains("input:focus-visible, textarea:focus-visible"),
+        "new verify inputs must inherit the global focus-visible outline"
+    );
+
+    let mobile = slice_between(
+        STYLE_CSS,
+        "@media (max-width: 560px)",
+        "@media (prefers-reduced-motion: reduce)",
+    );
+    for marker in [
+        ".jwt-verify { padding: 8px; }",
+        ".jwt-verify-actions button { flex: 1 1 auto; }",
+        ".jwt-verify-pubkey { min-height: 64px; }",
+    ] {
+        assert!(
+            mobile.contains(marker),
+            "mobile breakpoint is missing JWT verify responsive marker {marker}"
+        );
+    }
+}
