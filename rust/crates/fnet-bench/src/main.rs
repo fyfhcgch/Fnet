@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use fnet_core::config::{Config, DEFAULT_REGMATCH};
 use fnet_core::context::{CancelToken, FeatureContext};
 use fnet_core::logger::NullLog;
+use fnet_core::output::{stderr_line, stdout_line};
 use fnet_core::logfile;
 use fnet_features::logs;
 use fnet_core::pcap::{count_frames_fast, decode_packet, read_packets, PcapReader};
@@ -64,7 +65,7 @@ fn bench_read(path: &PathBuf, capture: &str, iterations: usize, json_mode: bool)
         let packets = match read_packets(path) {
             Ok(packets) => packets,
             Err(err) => {
-                eprintln!("读取失败: {err}");
+                stderr_line(&format!("读取失败: {err}"));
                 std::process::exit(1);
             }
         };
@@ -120,29 +121,26 @@ fn bench_read(path: &PathBuf, capture: &str, iterations: usize, json_mode: bool)
         "http_messages": http_messages,
     });
     if json_mode {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into())
-        );
+        stdout_line(&serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into()));
     } else {
-        println!(
+        stdout_line(&format!(
             "{}: {} packets / {} bytes over {} iterations",
             capture, packet_count, total_bytes, iterations
-        );
-        println!(
+        ));
+        stdout_line(&format!(
             "  read:   median {:.3} ms (min {:.3} ms)",
             payload["read_ms"]["median"].as_f64().unwrap_or(0.0),
             payload["read_ms"]["min"].as_f64().unwrap_or(0.0)
-        );
-        println!(
+        ));
+        stdout_line(&format!(
             "  decode: median {:.3} ms (min {:.3} ms)",
             payload["decode_ms"]["median"].as_f64().unwrap_or(0.0),
             payload["decode_ms"]["min"].as_f64().unwrap_or(0.0)
-        );
-        println!(
+        ));
+        stdout_line(&format!(
             "  decoded_packets={} dns_packets={} http_messages={}",
             decoded_packets / iterations, dns_messages, http_messages
-        );
+        ));
     }
 }
 
@@ -168,7 +166,7 @@ fn bench_scan(
         let mut reader = match PcapReader::open(path) {
             Ok(reader) => reader,
             Err(err) => {
-                eprintln!("读取失败: {err}");
+                stderr_line(&format!("读取失败: {err}"));
                 std::process::exit(1);
             }
         };
@@ -181,7 +179,7 @@ fn bench_scan(
             let packet = match item {
                 Ok(packet) => packet,
                 Err(err) => {
-                    eprintln!("读取失败: {err}");
+                    stderr_line(&format!("读取失败: {err}"));
                     std::process::exit(1);
                 }
             };
@@ -237,26 +235,23 @@ fn bench_scan(
         },
     });
     if json_mode {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into())
-        );
+        stdout_line(&serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into()));
     } else {
-        println!(
+        stdout_line(&format!(
             "{}: {} packets, {} patterns over {} iterations",
             capture, packet_count, compiled.len(), iterations
-        );
-        println!(
+        ));
+        stdout_line(&format!(
             "  total:  median {:.3} ms (min {:.3} ms)",
             payload["total_ms"]["median"].as_f64().unwrap_or(0.0),
             payload["total_ms"]["min"].as_f64().unwrap_or(0.0)
-        );
-        println!(
+        ));
+        stdout_line(&format!(
             "  decode: median {:.3} ms, scan: median {:.3} ms",
             payload["decode_ms"]["median"].as_f64().unwrap_or(0.0),
             payload["scan_ms"]["median"].as_f64().unwrap_or(0.0)
-        );
-        println!("  hit_events={} flag_events={}", hit_events, flag_events);
+        ));
+        stdout_line(&format!("  hit_events={} flag_events={}", hit_events, flag_events));
     }
 }
 
@@ -315,12 +310,12 @@ fn bench_views(path: &PathBuf, capture: &str, iterations: usize, json_mode: bool
         "flags_ms": {"median": median(&mut flags_sorted), "min": flags_ms.iter().cloned().fold(f64::INFINITY, f64::min)},
     });
     if json_mode {
-        println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into()));
+        stdout_line(&serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into()));
     } else {
-        println!("{}: {} packets, {} views, {} flags", capture, packets, views_total, flags_total);
-        println!("  views: median {:.3} ms, flags: median {:.3} ms",
+        stdout_line(&format!("{}: {} packets, {} views, {} flags", capture, packets, views_total, flags_total));
+        stdout_line(&format!("  views: median {:.3} ms, flags: median {:.3} ms",
             payload["views_ms"]["median"].as_f64().unwrap_or(0.0),
-            payload["flags_ms"]["median"].as_f64().unwrap_or(0.0));
+            payload["flags_ms"]["median"].as_f64().unwrap_or(0.0)));
     }
 }
 
@@ -339,8 +334,8 @@ fn bench_count(path: &PathBuf, capture: &str, iterations: usize, json_mode: bool
         "frames": frames,
         "count_ms": {"median": median(&mut sorted), "min": ms.iter().cloned().fold(f64::INFINITY, f64::min)},
     });
-    if json_mode { println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into())); }
-    else { println!("{}: {} frames, count median {:.3} ms", capture, frames, payload["count_ms"]["median"].as_f64().unwrap_or(0.0)); }
+    if json_mode { stdout_line(&serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into())); }
+    else { stdout_line(&format!("{}: {} frames, count median {:.3} ms", capture, frames, payload["count_ms"]["median"].as_f64().unwrap_or(0.0))); }
 }
 
 fn bench_log(
@@ -419,12 +414,9 @@ fn bench_log(
         },
     });
     if json_mode {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into())
-        );
+        stdout_line(&serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into()));
     } else {
-        println!(
+        stdout_line(&format!(
             "{}: format={} records={} first_parse={:.3} ms cached={:.3} ms features={:.3} ms",
             name,
             format,
@@ -432,7 +424,7 @@ fn bench_log(
             first_ms,
             payload["cached_ms"]["median"].as_f64().unwrap_or(0.0),
             payload["features_ms"]["median"].as_f64().unwrap_or(0.0),
-        );
+        ));
     }
 }
 
@@ -470,8 +462,8 @@ fn main() {
                 }
             }
             "--help" | "-h" => {
-                println!(
-                    "用法: fnet-bench <capture|log> [--iterations N] [--json] [--mode read|scan|log] [--keywords K]"
+                stdout_line(
+                    "用法: fnet-bench <capture|log> [--iterations N] [--json] [--mode read|scan|log] [--keywords K]",
                 );
                 return;
             }
@@ -483,14 +475,14 @@ fn main() {
         }
     }
     let Some(target) = target else {
-        eprintln!(
-            "用法: fnet-bench <capture|log> [--iterations N] [--json] [--mode read|scan|log] [--keywords K]"
+        stderr_line(
+            "用法: fnet-bench <capture|log> [--iterations N] [--json] [--mode read|scan|log] [--keywords K]",
         );
         std::process::exit(2);
     };
     let path = PathBuf::from(&target);
     if !path.is_file() {
-        eprintln!("输入文件不存在: {}", path.display());
+        stderr_line(&format!("输入文件不存在: {}", path.display()));
         std::process::exit(2);
     }
     match mode.as_str() {
@@ -500,7 +492,7 @@ fn main() {
         "views" => bench_views(&path, &target, iterations, json_mode),
         "count" => bench_count(&path, &target, iterations, json_mode),
         other => {
-            eprintln!("未知模式: {other}（可选 read|scan|log|views）");
+            stderr_line(&format!("未知模式: {other}（可选 read|scan|log|views）"));
             std::process::exit(2);
         }
     }
