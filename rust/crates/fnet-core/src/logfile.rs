@@ -188,7 +188,6 @@ pub fn is_log_input<P: AsRef<Path>>(path: P) -> bool {
 struct FieldSpan {
     key_start: u32,
     key_len: u32,
-    value_start: u32,
     value_len: u32,
 }
 
@@ -222,8 +221,7 @@ impl FieldMap {
             let start = span.key_start as usize;
             let end = start + span.key_len as usize;
             if &self.data[start..end] == key {
-                let value_start = span.value_start as usize;
-                return Some(&self.data[value_start..value_start + span.value_len as usize]);
+                return Some(&self.data[end..end + span.value_len as usize]);
             }
         }
         None
@@ -234,10 +232,10 @@ impl FieldMap {
     }
 
     fn push_entry(&mut self, key: &str, value: &str) {
+        self.data.reserve_exact(key.len() + value.len());
         let key_start = self.data.len() as u32;
         self.data.push_str(key);
         let key_len = key.len() as u32;
-        let value_start = self.data.len() as u32;
         self.data.push_str(value);
         let value_len = value.len() as u32;
         push_compact(
@@ -245,7 +243,6 @@ impl FieldMap {
             FieldSpan {
                 key_start,
                 key_len,
-                value_start,
                 value_len,
             },
         );
@@ -258,12 +255,14 @@ impl FieldMap {
             if &self.data[start..end] == key {
                 let old_len = span.value_len as usize;
                 if value.len() == old_len {
-                    let value_start = span.value_start as usize;
-                    self.data.replace_range(value_start..value_start + old_len, value);
+                    self.data.replace_range(end..end + old_len, value);
                 } else {
-                    let value_start = self.data.len() as u32;
+                    self.data.reserve_exact(key.len() + value.len());
+                    let new_start = self.data.len() as u32;
+                    self.data.push_str(key);
                     self.data.push_str(value);
-                    span.value_start = value_start;
+                    span.key_start = new_start;
+                    span.key_len = key.len() as u32;
                     span.value_len = value.len() as u32;
                 }
                 return;
@@ -281,9 +280,9 @@ impl FieldMap {
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
         self.spans.iter().map(move |span| {
             let key_start = span.key_start as usize;
-            let value_start = span.value_start as usize;
+            let value_start = key_start + span.key_len as usize;
             (
-                &self.data[key_start..key_start + span.key_len as usize],
+                &self.data[key_start..value_start],
                 &self.data[value_start..value_start + span.value_len as usize],
             )
         })
@@ -776,6 +775,15 @@ pub fn norm_key(label: &str) -> String {
             }
         }
         text.trim_matches('_').to_lowercase()
+    }
+}
+
+fn norm_key_cow(label: &str) -> std::borrow::Cow<'_, str> {
+    let trimmed = label.trim();
+    if is_normalized_key(trimmed) {
+        std::borrow::Cow::Borrowed(trimmed)
+    } else {
+        std::borrow::Cow::Owned(norm_key(trimmed))
     }
 }
 
@@ -1482,10 +1490,10 @@ fn eq_fields_ascii(text: &str, fields: &mut FieldMap, spans: &mut Vec<(usize, us
                     .trim()
                     .trim_matches(|ch| ch == '"' || ch == '\'');
                 if !value.is_empty() && !is_url_label(label) {
-                    let key = norm_key(label);
+                    let key = norm_key_cow(label);
                     if !key.is_empty() && !key.bytes().all(|b| b.is_ascii_digit()) {
-                        if !fields.contains_key(&key) {
-                            fields.push_entry(&key, value);
+                        if !fields.contains_key(key.as_ref()) {
+                            fields.push_entry(key.as_ref(), value);
                         }
                         push_compact(spans, (start, match_end));
                     }
@@ -1523,10 +1531,10 @@ pub fn kv_fields(text: &str) -> (FieldMap, String) {
             }
             if let Some((value_end, label, value)) = match_kv_at(text, start) {
                 if !value.is_empty() && !is_url_label(label) {
-                    let key = norm_key(label);
+                    let key = norm_key_cow(label);
                     if !key.is_empty() && !key.bytes().all(|b| b.is_ascii_digit()) {
-                        if !fields.contains_key(&key) {
-                            fields.push_entry(&key, value);
+                        if !fields.contains_key(key.as_ref()) {
+                            fields.push_entry(key.as_ref(), value);
                         }
                         push_compact(&mut spans, (start, value_end));
                     }
@@ -1556,10 +1564,10 @@ pub fn kv_fields(text: &str) -> (FieldMap, String) {
             if value.is_empty() || is_url_label(label) {
                 continue;
             }
-            let key = norm_key(label);
+            let key = norm_key_cow(label);
             if !key.is_empty() && !key.bytes().all(|b| b.is_ascii_digit()) {
-                if !fields.contains_key(&key) {
-                    fields.push_entry(&key, value);
+                if !fields.contains_key(key.as_ref()) {
+                    fields.push_entry(key.as_ref(), value);
                 }
                 push_compact(&mut spans, (start, whole.end()));
             }
@@ -3452,6 +3460,48 @@ mod tests {
         other.insert("event", "logout");
         assert_ne!(map, other);
         assert_eq!(format!("{:?}", map).contains("user"), true);
+    }
+
+    #[test]
+    fn field_map_reserves_exact_capacity_and_keeps_offsets() {
+        let mut map = FieldMap::new();
+        map.insert("user", "alice");
+        assert_eq!(map.data.capacity(), map.data.len());
+        map.setdefault("event", "login ok");
+        assert_eq!(map.data.capacity(), map.data.len());
+        map.insert("user", "al");
+        assert_eq!(map.get("user"), Some("al"));
+        assert_eq!(map.get("event"), Some("login ok"));
+        assert_eq!(
+            map.iter().collect::<Vec<_>>(),
+            vec![("user", "al"), ("event", "login ok")]
+        );
+        assert_eq!(map.data.capacity(), map.data.len());
+        map.insert("newkey", "value");
+        assert_eq!(map.get("newkey"), Some("value"));
+        assert_eq!(map.len(), 3);
+        assert_eq!(map.data.capacity(), map.data.len());
+    }
+
+    #[test]
+    fn norm_key_cow_matches_norm_key() {
+        let labels = [
+            "event",
+            "user_id",
+            "Client IP",
+            " client.id ",
+            "USER__ID",
+            "_x_",
+            "a/b-c",
+            "1",
+            "  ",
+            "用户ID",
+            "MixedCase-Key",
+        ];
+        for label in labels {
+            let cow = norm_key_cow(label);
+            assert_eq!(cow.as_ref(), norm_key(label), "label={label:?}");
+        }
     }
 
     #[test]

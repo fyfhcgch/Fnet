@@ -1132,6 +1132,26 @@ struct SummaryData<'a> {
     field_rows: Vec<Vec<String>>,
 }
 
+struct FieldAcc<'a> {
+    counts: FxHashMap<&'a str, (u32, u32)>,
+    total: usize,
+    sequence: u32,
+}
+
+fn summarize_acc(acc: FieldAcc<'_>) -> (usize, usize, &str, u32) {
+    let mut best_value = "";
+    let mut best_count = 0u32;
+    let mut best_seq = u32::MAX;
+    for (value, (count, seq)) in &acc.counts {
+        if *count > best_count || (*count == best_count && *seq < best_seq) {
+            best_value = *value;
+            best_count = *count;
+            best_seq = *seq;
+        }
+    }
+    (acc.total, acc.counts.len(), best_value, best_count)
+}
+
 fn collect_summary_data<'a>(log: &'a LogFile) -> SummaryData<'a> {
     let mut first: Option<(&'a str, f64)> = None;
     let mut last: Option<(&'a str, f64)> = None;
@@ -1139,10 +1159,12 @@ fn collect_summary_data<'a>(log: &'a LogFile) -> SummaryData<'a> {
     let mut level_index: FxHashMap<&'a str, usize> = FxHashMap::default();
     let mut sources: Vec<(String, usize)> = Vec::new();
     let mut source_index: FxHashMap<&'a str, usize> = FxHashMap::default();
-    let mut first_source_time: FxHashMap<&'a str, &'a str> = FxHashMap::default();
+    let mut source_keys: Vec<&'a str> = Vec::new();
+    let mut source_first_times: Vec<&'a str> = Vec::new();
     let mut fields: Vec<String> = Vec::new();
-    let mut known_fields: FxHashSet<&'a str> = FxHashSet::default();
-    let mut values_by_field: FxHashMap<&'a str, Vec<&'a str>> = FxHashMap::default();
+    let mut field_index: FxHashMap<&'a str, usize> = FxHashMap::default();
+    let mut field_can_match: Vec<bool> = Vec::new();
+    let mut field_accs: Vec<Option<FieldAcc<'a>>> = Vec::new();
     let mut single_pass_fields = true;
     for record in &log.records {
         if let Some(epoch) = record.epoch {
@@ -1180,31 +1202,66 @@ fn collect_summary_data<'a>(log: &'a LogFile) -> SummaryData<'a> {
         if let Some(position) = source_index.get(source_name) {
             sources[*position].1 += 1;
         } else {
-            source_index.insert(source_name, sources.len());
+            let position = sources.len();
+            source_index.insert(source_name, position);
             sources.push((source_name.to_string(), 1));
+            source_keys.push(source_name);
+            source_first_times.push(record.time.as_str());
         }
-        first_source_time
-            .entry(source_name)
-            .or_insert(record.time.as_str());
         for (field_name, raw_value) in record.fields.iter() {
-            if known_fields.insert(field_name) {
-                if fields.len() >= 40 {
-                    single_pass_fields = false;
-                    values_by_field.clear();
+            let position = match field_index.get(field_name) {
+                Some(&position) => position,
+                None => {
+                    let position = fields.len();
+                    if position >= 40 {
+                        single_pass_fields = false;
+                        field_accs.clear();
+                    }
+                    fields.push(field_name.to_string());
+                    field_index.insert(field_name, position);
+                    if single_pass_fields {
+                        let can_match = can_match_normalized_key(field_name);
+                        field_can_match.push(can_match);
+                        field_accs.push(if can_match {
+                            Some(FieldAcc {
+                                counts: FxHashMap::default(),
+                                total: 0,
+                                sequence: 0,
+                            })
+                        } else {
+                            None
+                        });
+                    }
+                    position
                 }
-                fields.push(field_name.to_string());
-            }
-            if single_pass_fields && can_match_normalized_key(field_name) {
-                let trimmed = raw_value.trim();
-                if !trimmed.is_empty() {
-                    values_by_field
-                        .entry(field_name)
-                        .or_default()
-                        .push(trimmed);
+            };
+            if single_pass_fields {
+                if let Some(Some(acc)) = field_accs.get_mut(position) {
+                    let trimmed = raw_value.trim();
+                    if !trimmed.is_empty() {
+                        let FieldAcc {
+                            counts,
+                            total,
+                            sequence,
+                        } = acc;
+                        *total += 1;
+                        match counts.entry(trimmed) {
+                            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                                entry.get_mut().0 += 1;
+                            }
+                            std::collections::hash_map::Entry::Vacant(entry) => {
+                                let seq = *sequence;
+                                *sequence += 1;
+                                entry.insert((1, seq));
+                            }
+                        }
+                    }
                 }
             }
         }
     }
+    let first_source_time: FxHashMap<&'a str, &'a str> =
+        source_keys.into_iter().zip(source_first_times).collect();
     let top_fields: Vec<&str> = fields.iter().take(40).map(String::as_str).collect();
     let mut field_rows: Vec<Vec<String>> = Vec::new();
     if !top_fields.is_empty() {
@@ -1212,17 +1269,23 @@ fn collect_summary_data<'a>(log: &'a LogFile) -> SummaryData<'a> {
             .iter()
             .map(|name| logfile::norm_key(name))
             .collect();
-        let mut values_per_field: Vec<Vec<&'a str>> =
-            (0..top_fields.len()).map(|_| Vec::new()).collect();
+        let mut summaries: Vec<Option<(usize, usize, &'a str, u32)>> =
+            vec![None; top_fields.len()];
         if single_pass_fields {
             for index in 0..top_fields.len() {
                 if let Some(previous) = keys[..index].iter().position(|key| *key == keys[index]) {
-                    values_per_field[index] = values_per_field[previous].clone();
-                } else if let Some(values) = values_by_field.remove(keys[index].as_str()) {
-                    values_per_field[index] = values;
+                    summaries[index] = summaries[previous];
+                } else if let Some(&position) = field_index.get(keys[index].as_str()) {
+                    if field_can_match.get(position).copied().unwrap_or(false) {
+                        if let Some(acc) = field_accs.get_mut(position).and_then(Option::take) {
+                            summaries[index] = Some(summarize_acc(acc));
+                        }
+                    }
                 }
             }
         } else {
+            let mut values_per_field: Vec<Vec<&'a str>> =
+                (0..top_fields.len()).map(|_| Vec::new()).collect();
             let mut key_indices: FxHashMap<String, Vec<usize>> = FxHashMap::default();
             for (index, key) in keys.iter().enumerate() {
                 key_indices.entry(key.clone()).or_default().push(index);
@@ -1240,72 +1303,70 @@ fn collect_summary_data<'a>(log: &'a LogFile) -> SummaryData<'a> {
                     }
                 }
             }
-        }
-        let summarize = |values: Vec<&'a str>| -> (usize, usize, &'a str, u32) {
-            let nonempty = values.len();
-            let mut unique: FxHashMap<&'a str, (u32, u32)> = FxHashMap::default();
-            let mut sequence = 0u32;
-            for value in values {
-                match unique.entry(value) {
-                    std::collections::hash_map::Entry::Occupied(mut entry) => {
-                        entry.get_mut().0 += 1;
-                    }
-                    std::collections::hash_map::Entry::Vacant(entry) => {
-                        entry.insert((1, sequence));
-                        sequence += 1;
+            let summarize = |values: Vec<&'a str>| -> (usize, usize, &'a str, u32) {
+                let nonempty = values.len();
+                let mut unique: FxHashMap<&'a str, (u32, u32)> = FxHashMap::default();
+                let mut sequence = 0u32;
+                for value in values {
+                    match unique.entry(value) {
+                        std::collections::hash_map::Entry::Occupied(mut entry) => {
+                            entry.get_mut().0 += 1;
+                        }
+                        std::collections::hash_map::Entry::Vacant(entry) => {
+                            entry.insert((1, sequence));
+                            sequence += 1;
+                        }
                     }
                 }
-            }
-            let mut best_value = "";
-            let mut best_count = 0u32;
-            let mut best_seq = u32::MAX;
-            for (value, (count, seq)) in &unique {
-                if *count > best_count || (*count == best_count && *seq < best_seq) {
-                    best_value = *value;
-                    best_count = *count;
-                    best_seq = *seq;
+                let mut best_value = "";
+                let mut best_count = 0u32;
+                let mut best_seq = u32::MAX;
+                for (value, (count, seq)) in &unique {
+                    if *count > best_count || (*count == best_count && *seq < best_seq) {
+                        best_value = *value;
+                        best_count = *count;
+                        best_seq = *seq;
+                    }
                 }
-            }
-            (nonempty, unique.len(), best_value, best_count)
-        };
-        let mut summaries: Vec<Option<(usize, usize, &'a str, u32)>> =
-            vec![None; top_fields.len()];
-        let threads = worker_count().min(top_fields.len());
-        if threads <= 1 || log.records.len() < 4_000 {
-            for (index, values) in values_per_field.into_iter().enumerate() {
-                summaries[index] = Some(summarize(values));
-            }
-        } else {
-            let mut buckets: Vec<Vec<(usize, Vec<&'a str>)>> =
-                (0..threads).map(|_| Vec::new()).collect();
-            for (index, values) in values_per_field.into_iter().enumerate() {
-                buckets[index % threads].push((index, values));
-            }
-            let summarize_ref = &summarize;
-            let parts: Vec<Vec<(usize, (usize, usize, &'a str, u32))>> =
-                std::thread::scope(|scope| {
-                    let handles: Vec<_> = buckets
-                        .into_iter()
-                        .map(|bucket| {
-                            scope.spawn(move || {
-                                bucket
-                                    .into_iter()
-                                    .map(|(index, values)| (index, summarize_ref(values)))
-                                    .collect::<Vec<_>>()
+                (nonempty, unique.len(), best_value, best_count)
+            };
+            let threads = worker_count().min(top_fields.len());
+            if threads <= 1 || log.records.len() < 4_000 {
+                for (index, values) in values_per_field.into_iter().enumerate() {
+                    summaries[index] = Some(summarize(values));
+                }
+            } else {
+                let mut buckets: Vec<Vec<(usize, Vec<&'a str>)>> =
+                    (0..threads).map(|_| Vec::new()).collect();
+                for (index, values) in values_per_field.into_iter().enumerate() {
+                    buckets[index % threads].push((index, values));
+                }
+                let summarize_ref = &summarize;
+                let parts: Vec<Vec<(usize, (usize, usize, &'a str, u32))>> =
+                    std::thread::scope(|scope| {
+                        let handles: Vec<_> = buckets
+                            .into_iter()
+                            .map(|bucket| {
+                                scope.spawn(move || {
+                                    bucket
+                                        .into_iter()
+                                        .map(|(index, values)| (index, summarize_ref(values)))
+                                        .collect::<Vec<_>>()
+                                })
                             })
-                        })
-                        .collect();
-                    handles
-                        .into_iter()
-                        .map(|handle| match handle.join() {
-                            Ok(result) => result,
-                            Err(payload) => std::panic::resume_unwind(payload),
-                        })
-                        .collect()
-                });
-            for part in parts {
-                for (index, summary) in part {
-                    summaries[index] = Some(summary);
+                            .collect();
+                        handles
+                            .into_iter()
+                            .map(|handle| match handle.join() {
+                                Ok(result) => result,
+                                Err(payload) => std::panic::resume_unwind(payload),
+                            })
+                            .collect()
+                    });
+                for part in parts {
+                    for (index, summary) in part {
+                        summaries[index] = Some(summary);
+                    }
                 }
             }
         }
