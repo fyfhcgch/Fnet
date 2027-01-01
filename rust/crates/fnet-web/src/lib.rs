@@ -5025,6 +5025,37 @@ async fn annotations_set(
     .await
 }
 
+async fn annotations_batch_set(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    body: Body,
+) -> Response {
+    if let Some(resp) = require_token(&state, &headers, &query) {
+        return resp;
+    }
+    let data = match read_json_body(&headers, body).await {
+        Ok(data) => data,
+        Err(resp) => return resp,
+    };
+    let job_id = value_text(data.get("job"));
+    let status = value_text(data.get("status"));
+    let note = data
+        .get("note")
+        .or_else(|| data.get("annotation"))
+        .map(|value| value_text(Some(value)))
+        .unwrap_or_default();
+    let seqs = data.get("seqs").cloned();
+    run_blocking(move || {
+        match webapi::set_annotations_batch(&state.jobs, &job_id, seqs.as_ref(), &status, &note) {
+            Ok(Some(result)) => json_reply(result),
+            Ok(None) => error_response(StatusCode::NOT_FOUND, "任务不存在"),
+            Err(message) => error_response(StatusCode::BAD_REQUEST, &message),
+        }
+    })
+    .await
+}
+
 async fn crack_start(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -5921,6 +5952,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/compare", get(compare_endpoint))
         .route("/api/topology", get(topology_endpoint))
         .route("/api/annotations", get(annotations_info).post(annotations_set))
+        .route("/api/annotations/batch", post(annotations_batch_set))
         .route("/api/smb/hints", get(smb_hints))
         .route("/api/smb/decrypt", post(smb_decrypt))
         .route("/api/crack", get(crack_status).post(crack_start))

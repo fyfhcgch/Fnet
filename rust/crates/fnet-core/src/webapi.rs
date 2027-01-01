@@ -493,6 +493,12 @@ pub fn merged_report(
 // ---------------------------------------------------------------------------
 
 pub const ANNOTATION_STATUSES: &[&str] = &["confirmed", "false_positive", "starred"];
+pub const MAX_BATCH_ANNOTATIONS: usize = 1000;
+
+fn annotation_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
 
 pub fn annotations_file(manager: &JobManager, job_id: &str) -> Option<PathBuf> {
     manager
@@ -527,6 +533,14 @@ fn annotation_stamp(path: &Path) -> Option<AnnotationStamp> {
 /// Cached annotations shared between `/api/findings`, reports and
 /// `/api/annotations` (invalidated by file stamp or on write).
 pub fn load_annotations_shared(
+    manager: &JobManager,
+    job_id: &str,
+) -> Option<Arc<Map<String, Value>>> {
+    let _guard = annotation_lock().lock();
+    load_annotations_unlocked(manager, job_id)
+}
+
+fn load_annotations_unlocked(
     manager: &JobManager,
     job_id: &str,
 ) -> Option<Arc<Map<String, Value>>> {
@@ -586,6 +600,44 @@ fn seq_number(value: Option<&Value>) -> Result<i64, String> {
     Ok(number)
 }
 
+fn normalise_annotation_status(status: &str) -> Result<String, String> {
+    let status = status.trim().to_lowercase();
+    if !status.is_empty() && !ANNOTATION_STATUSES.contains(&status.as_str()) {
+        return Err("status 仅支持 confirmed / false_positive / starred".to_string());
+    }
+    Ok(status)
+}
+
+fn normalise_annotation_note(note: &str) -> String {
+    let mut note = note.trim().to_string();
+    if note.chars().count() > 2000 {
+        note = note.chars().take(2000).collect::<String>() + "…";
+    }
+    note
+}
+
+fn apply_annotation(notes: &mut Map<String, Value>, number: i64, status: &str, note: &str) -> bool {
+    let key = number.to_string();
+    if status.is_empty() && note.is_empty() {
+        notes.remove(&key);
+        false
+    } else {
+        notes.insert(
+            key,
+            json!({"status": status, "note": note, "updated": now_iso()}),
+        );
+        true
+    }
+}
+
+fn persist_annotations(path: &Path, notes: &Map<String, Value>) -> Result<(), String> {
+    let body = serde_json::to_string_pretty(&Value::Object(notes.clone()))
+        .map_err(|err| format!("标注写入失败: {err}"))?;
+    report::atomic_write(path, &body).map_err(|err| format!("标注写入失败: {err}"))?;
+    annotation_cache().lock().remove(path);
+    Ok(())
+}
+
 /// Set or clear one finding's annotation, persisted per job.
 ///
 /// ``Ok(None)`` when the job does not exist, ``Err`` for validation errors.
@@ -600,33 +652,102 @@ pub fn set_annotation(
         return Ok(None);
     };
     let number = seq_number(seq)?;
-    let status = status.trim().to_lowercase();
-    let mut note = note.trim().to_string();
-    if note.chars().count() > 2000 {
-        note = note.chars().take(2000).collect::<String>() + "…";
-    }
-    if !status.is_empty() && !ANNOTATION_STATUSES.contains(&status.as_str()) {
-        return Err("status 仅支持 confirmed / false_positive / starred".to_string());
-    }
-    let mut notes = load_annotations(manager, job_id).unwrap_or_default();
-    let key = number.to_string();
-    let text = if status.is_empty() && note.is_empty() {
-        notes.remove(&key);
-        format!("已清除结果 #{number} 的标注")
-    } else {
-        notes.insert(
-            key,
-            json!({"status": status, "note": note, "updated": now_iso()}),
-        );
-        format!("已保存结果 #{number} 的标注")
+    let status = normalise_annotation_status(status)?;
+    let note = normalise_annotation_note(note);
+    let (text, notes) = {
+        let _guard = annotation_lock().lock();
+        let mut notes = load_annotations_unlocked(manager, job_id)
+            .map(|notes| (*notes).clone())
+            .unwrap_or_default();
+        let saved = apply_annotation(&mut notes, number, &status, &note);
+        persist_annotations(&path, &notes)?;
+        let text = if saved {
+            format!("已保存结果 #{number} 的标注")
+        } else {
+            format!("已清除结果 #{number} 的标注")
+        };
+        (text, notes)
     };
-    let body = serde_json::to_string_pretty(&Value::Object(notes.clone()))
-        .map_err(|err| format!("标注写入失败: {err}"))?;
-    report::atomic_write(&path, &body).map_err(|err| format!("标注写入失败: {err}"))?;
-    annotation_cache().lock().remove(&path);
     invalidate_report_cache(job_id);
     refresh_reports(manager, job_id);
     Ok(Some(json!({"ok": true, "text": text, "annotations": notes})))
+}
+
+fn batch_seq_numbers(seqs: Option<&Value>) -> Result<Vec<i64>, String> {
+    let Some(value) = seqs else {
+        return Err("seqs 必须是非空数组".to_string());
+    };
+    let Value::Array(items) = value else {
+        return Err("seqs 必须是正整数数组".to_string());
+    };
+    if items.is_empty() {
+        return Err("seqs 不能为空".to_string());
+    }
+    if items.len() > MAX_BATCH_ANNOTATIONS {
+        return Err(format!("seqs 数量不能超过 {MAX_BATCH_ANNOTATIONS}"));
+    }
+    let mut seen = HashSet::new();
+    let mut numbers = Vec::with_capacity(items.len());
+    for item in items {
+        let number = seq_number(Some(item))?;
+        if seen.insert(number) {
+            numbers.push(number);
+        }
+    }
+    Ok(numbers)
+}
+
+/// Set or clear the same annotation on several findings of one job.
+///
+/// Validation happens before anything is written so invalid requests never
+/// leave partial annotations behind. ``Ok(None)`` when the job is missing.
+pub fn set_annotations_batch(
+    manager: &JobManager,
+    job_id: &str,
+    seqs: Option<&Value>,
+    status: &str,
+    note: &str,
+) -> Result<Option<Value>, String> {
+    let Some(path) = annotations_file(manager, job_id) else {
+        return Ok(None);
+    };
+    let numbers = batch_seq_numbers(seqs)?;
+    let status = normalise_annotation_status(status)?;
+    let note = normalise_annotation_note(note);
+    let Some(findings) = manager.findings_snapshot(job_id) else {
+        return Ok(None);
+    };
+    let existing: HashSet<i64> = findings.iter().filter_map(|item| item.seq).collect();
+    if let Some(missing) = numbers.iter().find(|number| !existing.contains(number)) {
+        return Err(format!("结果 #{missing} 不存在"));
+    }
+    let clearing = status.is_empty() && note.is_empty();
+    let (text, notes) = {
+        let _guard = annotation_lock().lock();
+        let mut notes = load_annotations_unlocked(manager, job_id)
+            .map(|notes| (*notes).clone())
+            .unwrap_or_default();
+        for number in &numbers {
+            apply_annotation(&mut notes, *number, &status, &note);
+        }
+        persist_annotations(&path, &notes)?;
+        let text = if clearing {
+            format!("已清除 {} 条结果的标注", numbers.len())
+        } else {
+            format!("已保存 {} 条结果的标注", numbers.len())
+        };
+        (text, notes)
+    };
+    invalidate_report_cache(job_id);
+    refresh_reports(manager, job_id);
+    Ok(Some(json!({
+        "ok": true,
+        "job": job_id,
+        "count": numbers.len(),
+        "updated": numbers,
+        "text": text,
+        "annotations": notes,
+    })))
 }
 
 fn seq_key(item: &Value) -> String {

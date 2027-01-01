@@ -83,6 +83,13 @@ fnet access.log --features checkBox_61,checkBox_64
   `/api/compare` 展示新增/消失/共有分组与摘要，可复制摘要或下载 CSV/HTML
   对比报告（HTML 自包含、转义全部内容并带严格 CSP）；导出与 WebUI 弹窗均
   展示凭据、哈希、flag 等结构化结果。
+- **配置导出/导入**：“设置 → 导出配置…”先提示配置可能包含口令/密钥/路径等敏感
+  信息，确认后调用 `GET /api/config` 下载带格式标识与导出时间的 JSON 快照
+  （`config`/`paths`/`plugins`）；“设置 → 导入配置…”选择不超过 1 MiB 的 JSON
+  文件，校验仅接受 `config`/`paths`/`plugins` 节对象（拒绝未知节、非对象节、嵌套
+  值与空配置），预览节/键数量与覆盖警告后按 `config → paths → plugins` 逐节
+  `POST /api/config` 保存；部分失败会报告成功/失败节数与原因，成功后刷新界面
+  设置与主题/语言，敏感值不写入本地存储。
 - **自定义规则**：“设置 → 自定义规则…”导入 YARA 子集或逐行正则规则文件，
   支持前后向断言与反向引用（`fancy-regex` 兼容层），命中结果写入 findings 的
   “自定义规则”类别并进入报告；路径保存为 `paths.rules_file`，CLI 也可用
@@ -203,6 +210,7 @@ fnet access.log --features checkBox_61,checkBox_64
 | GET | `/api/topology?job=<id>` | 端点拓扑图数据（`nodes`/`links`，复用会话统计） |
 | GET | `/api/annotations?job=<id>` | 该任务 findings 的人工标注（按 `seq` 索引） |
 | POST | `/api/annotations` | 设置/清除一条结果的标注（`job`、`seq`、`status`、`note`），持久化到 `<job>/annotations.json` |
+| POST | `/api/annotations/batch` | 批量设置/清除多条结果的标注（`job`、`seqs` 上限 1000、`status`、`note`）；写入前校验全部 seq，返回更新后的 `annotations` |
 | GET | `/api/crack?id=<task>` | 查询一次 hashcat 破解的实时状态、日志与已破解密码 |
 | POST | `/api/crack` | 对一条哈希结果启动 hashcat（`job`、`seq`，可选 `wordlist`/`workload`/`optimized`/`force`/`timeout`/`extra`），设置写回配置 |
 | POST | `/api/crack/cancel` | 停止正在运行的破解任务（`id`） |
@@ -388,7 +396,7 @@ curl -H "X-Fnet-Token: $TOKEN" \
 `/api/compare` 的 diff 逻辑保持不变。分析结果筛选栏提供标注状态下拉框
 （全部 / 无标注 / 已确认 / 误报 / 星标，选项实时显示数量），与类别、级别、搜索
 组合筛选；每行摘要旁显示紧凑标注 badge（已确认/误报/星标/备注），保存或清除
-标注后 badge、计数与筛选结果实时更新；CSV/JSON 导出仍为全量任务口径。结果表默认按时间倒序
+标注后 badge、计数与筛选结果实时更新；选中多条后可用批量操作栏一次标为已确认/误报/星标或清除标注（调用 `POST /api/annotations/batch`，请求期间禁用并带 `aria-busy`，失败保留选择并显示中文错误）；CSV/JSON 导出仍为全量任务口径。结果表默认按时间倒序
 （`capture` 抓包侧时间优先，其次记录时间，相同时间按发现顺序倒序），
 点击帧号可直接打开数据包详情。
 
@@ -425,7 +433,9 @@ CyberChef 入口）。解码失败的原因只显示在面板内，不影响弹�
   SHA-1/SHA-256 输出小写十六进制摘要
 - **操作**：选择工具与操作模式后点击“编码/解码/格式化/压缩”或按
   `Ctrl/Cmd+Enter` 执行；“交换输入/输出”把结果回填为输入，“清空”重置状态，
-  “复制结果”复制输出并给出成功/失败提示
+  “复制结果”复制输出并给出成功/失败提示；“载入文件”读取不超过 2 MiB 的
+  UTF-8 文本文件（严格解码、去 BOM、非 UTF-8/超限给出中文错误），“下载结果”
+  把当前输出导出为 `fnet-text-<tool>-<UTC时间戳>.txt`（无结果或计算中禁用）
 - **输入处理**：按 UTF-8 处理 Unicode；Base64 解码忽略空白并容忍缺失的 `=`
   填充；Hex 解码忽略空白、逗号、冒号与 `0x` 前缀；URL 解码遇到非法百分号
   报错且 `+` 不转空格；JSON 非法时提示原因与行列位置；SHA 哈希通过 Web Crypto
