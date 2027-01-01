@@ -37,7 +37,7 @@ description: Rust 重写的 CTF 与流量取证工具箱：把 pcap 或文本日
   10 MB `--all` 暖态降到 231 ms / 302 MB（耗时 -38%、RSS -51%），M2 审计命令
   单遍扫描把日志关联 5 项从 498 ms 降到 271 ms；静态资源 gzip 有界缓存把
   `app.js` 压缩响应从 10 ms 降到 0.12 ms。
-- **可验证**：`cargo test --workspace --locked` 658 项测试通过；CI 在 Linux 运行
+- **可验证**：`cargo test --workspace --locked` 677 项测试通过；CI 在 Linux 运行
   全量测试、release 构建、CLI 冒烟与 Docker 镜像冒烟，macOS arm64 / Windows
   x86_64 做跨平台构建冒烟；标签或手动触发发布多平台归档与 GitHub Release。
 - **怎么用**：见 [Rust 加速版]({{ '/manual/rust/' | relative_url }}) 与
@@ -59,7 +59,8 @@ description: Rust 重写的 CTF 与流量取证工具箱：把 pcap 或文本日
 - **结果可交付**：findings 支持人工标注与误报标记，报告三格式同步渲染，任务可暂停/
   续跑与对比；`--json`、`--rules`、`--compare`、`--mcp`、`--pcap-over-ip` 便于自动化；
   WebUI 支持完整中英文界面、五套高对比配色、键盘操作与快捷键帮助、findings 虚拟滚动与
-  标注筛选、日志分页窗口与全量导出、gzip 压缩与安全响应头/ETag 缓存、实时抓包与批量队列。
+  标注筛选、配置导入导出、文本工具文件读写、日志分页窗口与全量导出、gzip 压缩与安全
+  响应头/ETag 缓存、实时抓包与批量队列；CLI `--compare` 支持 text/json/csv/html/markdown 输出与写文件。
 
 <p class="shot">
   <img src="{{ '/assets/images/webui.webp' | relative_url }}"
