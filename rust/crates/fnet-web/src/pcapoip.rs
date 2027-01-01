@@ -18,6 +18,8 @@ use parking_lot::Mutex;
 use rand::RngCore;
 use serde_json::{Map, Value};
 
+use crate::output::errln;
+
 pub const PCAP_HEADER_LEN: usize = 24;
 pub const PCAPNG_HEADER_LEN: usize = 28;
 pub const DEFAULT_MAX_BYTES: usize = 512 * 1024 * 1024;
@@ -303,10 +305,12 @@ fn handle_connection(
     shards: u32,
     created: Arc<Mutex<Vec<Arc<Mutex<Job>>>>>,
 ) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(600)));
+    if let Err(err) = stream.set_read_timeout(Some(Duration::from_secs(600))) {
+        errln!("PCAP-over-IP 设置读取超时失败 ({peer}): {err}");
+    }
     let directory = paths::cache_dir().join("pcap-over-ip");
     if let Err(err) = fs::create_dir_all(&directory) {
-        eprintln!("PCAP-over-IP 落盘失败 ({peer}): {err}");
+        errln!("PCAP-over-IP 落盘失败 ({peer}): {err}");
         return;
     }
     let mut sink = PcapFileSink::new(directory.clone(), DEFAULT_MAX_BYTES);
@@ -316,7 +320,7 @@ fn handle_connection(
             Ok(0) => break,
             Ok(count) => {
                 if let Err(err) = sink.feed(&buffer[..count]) {
-                    eprintln!("PCAP-over-IP 接收失败 ({peer}): {err}");
+                    errln!("PCAP-over-IP 接收失败 ({peer}): {err}");
                     return;
                 }
             }
@@ -326,14 +330,14 @@ fn handle_connection(
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                 ) =>
             {
-                eprintln!(
+                errln!(
                     "PCAP-over-IP 接收失败 ({peer}): 接收超时（已收 {} 字节）",
                     sink.size()
                 );
                 return;
             }
             Err(err) => {
-                eprintln!("PCAP-over-IP 接收失败 ({peer}): {err}");
+                errln!("PCAP-over-IP 接收失败 ({peer}): {err}");
                 return;
             }
         }
@@ -341,7 +345,7 @@ fn handle_connection(
     let temp = match sink.finish() {
         Ok(path) => path,
         Err(err) => {
-            eprintln!("PCAP-over-IP 数据无效 ({peer}): {err}");
+            errln!("PCAP-over-IP 数据无效 ({peer}): {err}");
             return;
         }
     };
@@ -357,10 +361,10 @@ fn handle_connection(
     ));
     if let Err(err) = fs::rename(&temp, &target) {
         let _ = fs::remove_file(&temp);
-        eprintln!("PCAP-over-IP 落盘失败 ({peer}): {err}");
+        errln!("PCAP-over-IP 落盘失败 ({peer}): {err}");
         return;
     }
-    eprintln!(
+    errln!(
         "[+] PCAP-over-IP 已保存: {}（{} 字节，{}）",
         target.display(),
         sink.size(),
@@ -377,11 +381,11 @@ fn handle_connection(
                 let guard = job.lock();
                 (guard.id.clone(), guard.pcap_name())
             };
-            eprintln!("[+] PCAP-over-IP 任务已创建: {id} | {name}");
+            errln!("[+] PCAP-over-IP 任务已创建: {id} | {name}");
             created.lock().push(job);
         }
         Err(err) => {
-            eprintln!("PCAP-over-IP 任务创建失败: {err}");
+            errln!("PCAP-over-IP 任务创建失败: {err}");
         }
     }
 }
@@ -410,13 +414,13 @@ pub fn run_server(
         })
         .unwrap_or_else(|| "127.0.0.1".to_string());
     if !(0..=65535).contains(&port) {
-        eprintln!("无法在 {host}:{port} 启动 PCAP-over-IP 监听: 端口超出范围");
+        errln!("无法在 {host}:{port} 启动 PCAP-over-IP 监听: 端口超出范围");
         return 1;
     }
     let listener = match TcpListener::bind((host.as_str(), port as u16)) {
         Ok(listener) => listener,
         Err(err) => {
-            eprintln!("无法在 {host}:{port} 启动 PCAP-over-IP 监听: {err}");
+            errln!("无法在 {host}:{port} 启动 PCAP-over-IP 监听: {err}");
             return 1;
         }
     };
@@ -425,13 +429,13 @@ pub fn run_server(
         .map(|addr| addr.port())
         .unwrap_or(port as u16);
     if let Err(err) = listener.set_nonblocking(true) {
-        eprintln!("无法在 {host}:{port} 启动 PCAP-over-IP 监听: {err}");
+        errln!("无法在 {host}:{port} 启动 PCAP-over-IP 监听: {err}");
         return 1;
     }
-    eprintln!(
+    errln!(
         "PCAP-over-IP 监听 {host}:{actual_port}（如需监听其他地址: fnet --host 0.0.0.0 --pcap-over-ip PORT）"
     );
-    eprintln!(
+    errln!(
         "收到 pcap 后自动分析 {} 个功能；Ctrl+C 退出",
         features.len()
     );
@@ -444,14 +448,29 @@ pub fn run_server(
                 let features = features.clone();
                 let params = params.clone();
                 let created = created.clone();
-                thread::spawn(move || {
-                    handle_connection(stream, peer, jobs, features, params, shards, created);
-                });
+                let spawned = thread::Builder::new()
+                    .name("fnet-pcapoip-conn".into())
+                    .spawn(move || {
+                        handle_connection(stream, peer, jobs, features, params, shards, created);
+                    });
+                if let Err(err) = spawned {
+                    errln!("PCAP-over-IP 接收线程创建失败: {err}");
+                }
             }
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(100));
             }
-            Err(_) => break,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::Interrupted
+                        | std::io::ErrorKind::ConnectionAborted
+                        | std::io::ErrorKind::ConnectionReset
+                ) => {}
+            Err(err) => {
+                errln!("PCAP-over-IP 接收失败: {err}");
+                thread::sleep(Duration::from_millis(100));
+            }
         }
     }
     let jobs_snapshot = created.lock().clone();
@@ -467,14 +486,14 @@ pub fn run_server(
         } else {
             guard.status.clone()
         };
-        eprintln!(
+        errln!(
             "任务 {}: {state} | 输出目录: {}",
             guard.id,
             guard.output_dir.display()
         );
     }
     if !jobs_snapshot.is_empty() {
-        eprintln!("未完成的任务可用 fnet --resume <job-id> 继续");
+        errln!("未完成的任务可用 fnet --resume <job-id> 继续");
     }
     0
 }

@@ -5,7 +5,6 @@
 //! ``get_report``, ``resume_job``, ``list_jobs``).  stdout only carries
 //! protocol messages; diagnostics go to stderr.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -39,7 +38,7 @@ const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 
 fn log(message: &str) {
-    eprintln!("[fnet-mcp] {message}");
+    crate::output::log_stderr(format_args!("[fnet-mcp] {message}"));
 }
 
 fn category_name(key: &str) -> String {
@@ -971,7 +970,7 @@ impl McpServer {
     }
 }
 
-/// Run the stdio MCP loop until EOF.
+/// Run the stdio MCP loop until EOF, writing only JSON-RPC frames to stdout.
 pub fn serve_stdio(
     config: Arc<Config>,
     toolbox: ToolBox,
@@ -985,19 +984,26 @@ pub fn serve_stdio(
     ));
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
-    let mut out = stdout.lock();
-    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-    for line in stdin.lock().lines() {
+    serve_stdio_io(&mut server, stdin.lock(), stdout.lock())
+}
+
+/// Drive a line-delimited JSON-RPC session over arbitrary streams. Stops
+/// quietly on EOF, stdin errors or stdout write failures (including
+/// `BrokenPipe` when the client closes the pipe) without panicking.
+pub fn serve_stdio_io<R: BufRead, W: Write>(
+    server: &mut McpServer,
+    input: R,
+    mut output: W,
+) -> i32 {
+    for line in input.lines() {
         let Ok(line) = line else {
             break;
         };
         if let Some(response) = server.handle_line(&line) {
-            if writeln!(out, "{response}").is_err() {
+            if !crate::output::write_line(&mut output, &response).is_ok() {
                 break;
             }
-            let _ = out.flush();
         }
-        *counts.entry("lines").or_insert(0) += 1;
     }
     0
 }
