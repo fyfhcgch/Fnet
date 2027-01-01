@@ -94,6 +94,11 @@
           <button type="button" data-action="save_config" data-i18n="menu_save_config">保存自定义配置</button>
           <button type="button" data-action="reload_config" data-i18n="menu_reload_config">重新加载配置</button>
           <button type="button" data-action="open_log" data-i18n="menu_open_log">打开日志目录</button>
+          <div class="sep" role="separator"></div>
+          <button type="button" data-action="export_config" data-i18n="menu_export_config"
+                  title="导出配置（可能包含敏感信息）" data-i18n-title="menu_export_config_title">导出配置…</button>
+          <button type="button" data-action="import_config" data-i18n="menu_import_config"
+                  title="导入配置并覆盖当前配置" data-i18n-title="menu_import_config_title">导入配置…</button>
         </div>
       </div>
       <div class="menu">
@@ -794,6 +799,8 @@
 
 <input type="file" id="tls-key-input" accept=".log,.txt,.key,.pem,.crt" hidden>
 <input type="file" id="rules-input" accept=".yar,.yara,.txt,.json" hidden>
+<input type="file" id="config-import-input" accept=".json,application/json" hidden
+       aria-label="选择要导入的配置文件" data-i18n-aria-label="config_import_choose_file">
 <div id="toast" class="toast hidden" role="status" aria-live="polite" aria-atomic="true"></div>
 
 <div id="modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
