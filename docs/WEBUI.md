@@ -56,7 +56,8 @@ fnet access.log --features checkBox_61,checkBox_64
   复制/导出；findings 过滤/排序缓存并按虚拟滚动只渲染可视行；切换标签页保留
   筛选、页码、选择与滚动位置；大 Flag 场景 Flag 汇总条内部滚动。
 - **安全头与缓存**：所有响应带 `X-Content-Type-Options`、`Referrer-Policy`、
-  `X-Frame-Options`、`Permissions-Policy`；`/api/*` 与首页 `Cache-Control:
+  `X-Frame-Options`、`Permissions-Policy`、`Cross-Origin-Resource-Policy: same-origin`、
+  `Cross-Origin-Opener-Policy: same-origin`、`X-Permitted-Cross-Domain-Policies: none`；`/api/*` 与首页 `Cache-Control:
   no-store`；`/static/*` 与 `/favicon.ico` 使用 `no-cache` + ETag（`If-None-Match`
   返回 304）；CSP 含 `frame-ancestors 'none'`。
 - **Host/Origin 防护**：回环绑定仅允许 `localhost`/`127.0.0.1`/`[::1]`（可带端口），
@@ -71,7 +72,9 @@ fnet access.log --features checkBox_61,checkBox_64
 - **暂停 / 继续**：运行中可点击“暂停”，任务在当前功能结束后停在功能边界并
   保留 `job.json` 中的完成状态；点击“继续”或 `--resume <job-id>` 从断点续跑。
 - **任务对比**：“任务历史”里的“对比两个任务”选择基准与目标任务，调用
-  `/api/compare` 展示新增与消失的凭据、哈希、flag 等结构化结果。
+  `/api/compare` 展示新增/消失/共有分组与摘要，可复制摘要或下载 CSV/HTML
+  对比报告（HTML 自包含、转义全部内容并带严格 CSP）；导出与 WebUI 弹窗均
+  展示凭据、哈希、flag 等结构化结果。
 - **自定义规则**：“设置 → 自定义规则…”导入 YARA 子集或逐行正则规则文件，
   支持前后向断言与反向引用（`fancy-regex` 兼容层），命中结果写入 findings 的
   “自定义规则”类别并进入报告；路径保存为 `paths.rules_file`，CLI 也可用
@@ -180,7 +183,7 @@ fnet access.log --features checkBox_61,checkBox_64
 | POST | `/api/analyze` | 创建分析任务 |
 | POST | `/api/jobs/<id>/pause` | 请求在当前功能结束后暂停 |
 | POST | `/api/jobs/<id>/resume` | 继续已暂停/中断的任务 |
-| GET | `/api/compare?base=<id>&target=<id>` | 对比两个任务的 findings（新增/消失/共有） |
+| GET | `/api/compare?base=<id>&target=<id>&format=json\|csv\|html` | 对比两个任务的 findings（新增/消失/共有）；默认 JSON，`format=csv` 返回 RFC 4180 CSV 附件，`format=html` 返回自包含 HTML 报告（严格 CSP），非法 format 返回 400 |
 | GET | `/api/topology?job=<id>` | 端点拓扑图数据（`nodes`/`links`，复用会话统计） |
 | GET | `/api/annotations?job=<id>` | 该任务 findings 的人工标注（按 `seq` 索引） |
 | POST | `/api/annotations` | 设置/清除一条结果的标注（`job`、`seq`、`status`、`note`），持久化到 `<job>/annotations.json` |
@@ -202,7 +205,7 @@ fnet access.log --features checkBox_61,checkBox_64
 | GET | `/api/report?job=<id>&format=<html\|markdown>&sections=...` | 渲染可下载/内联查看的报告 |
 | GET | `/api/download?job=<id>&path=<file>` | 下载单个产出 |
 | GET | `/api/download?job=<id>` | 打包下载全部产出（无 `path` 时） |
-| POST | `/api/decode` | 文本解码（Base64/Hex/URL/XOR/解压/解码链） |
+| POST | `/api/decode` | 文本解码（Base64/Hex/URL/XOR/解压/解码链）；输入上限 2 MiB UTF-8 字节，超限 400；JSON 请求体上限 4 MiB（超限 413） |
 | POST | `/api/payload/crack` | 结果详情「破解」按钮：对任务产物（如 `icmp_tunnel_*.bin`）按口令/算法/摘要/盐做定向 openssl 解密；命中返回明文预览、flag 与落盘文件名 |
 | POST | `/api/payload/crack` | 对任务产物做定向 openssl 解密（`job`、`path`、口令/候选口令/算法/摘要/盐/`base64`） |
 | POST | `/api/action` | 菜单动作（统计、分离、修复、插件等） |

@@ -179,7 +179,8 @@ TCP 流与密码。
 - 回看报告与日志，下载产出
 - 一键重跑（沿用原参数）
 - **对比两个任务**：选择基准与目标任务，查看新增 / 消失 / 共有的凭据、哈希、
-  flag 等结构化结果（调用 `/api/compare`，与 CLI `--compare` 同一实现）
+  flag 等结构化结果（调用 `/api/compare`，与 CLI `--compare` 同一实现）；
+  结果弹窗可复制摘要，或下载 CSV / 自包含 HTML 对比报告
 - 删除单条记录
 
 历史记录写入本机缓存目录；在共享机器上用 `FNET_HOME` 隔离，或分析完后删除。
@@ -210,7 +211,8 @@ TCP 流与密码。
 - 报告与 CSV 可能包含明文凭据，分享前先脱敏
 - 分析过程不会执行抓包或日志中的任何代码
 - WebUI 响应带 `X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options`、
-  `Permissions-Policy` 安全头；`/api/*` 与首页禁止缓存，静态资源用 ETag 校验
+  `Permissions-Policy`、`Cross-Origin-Resource-Policy`、`Cross-Origin-Opener-Policy`、
+  `X-Permitted-Cross-Domain-Policies` 安全头；`/api/*` 与首页禁止缓存，静态资源用 ETag 校验
   热更新（未变更返回 304）
 - 默认回环绑定只接受 `localhost`/`127.0.0.1`/`[::1]` 的 Host，并拒绝跨站 Origin
   写请求；本机反代自定义域名可在配置里添加 `allowed_hosts`，代理需保留 Host 头

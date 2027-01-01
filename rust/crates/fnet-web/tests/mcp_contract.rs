@@ -5,6 +5,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use axum::http::StatusCode;
 use common::*;
 use fnet_core::tshark::find_tool;
 use fnet_web::mcp::{McpServer, MCP_LIST_JOBS_DEFAULT, MCP_LIST_JOBS_MAX, PROTOCOL_VERSION};
@@ -77,6 +78,14 @@ fn mcp_tool_schemas_protocol_errors_and_notifications() {
         .as_str()
         .unwrap()
         .contains("decode"));
+    assert!(response["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("get_topology"));
+    assert!(response["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("set_annotation"));
     assert!(server
         .handle_message(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
         .is_none());
@@ -99,7 +108,7 @@ fn mcp_tool_schemas_protocol_errors_and_notifications() {
         .handle_message(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list"}))
         .unwrap();
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 10);
+    assert_eq!(tools.len(), 13);
     let by_name = |name: &str| -> &Value {
         tools
             .iter()
@@ -147,6 +156,29 @@ fn mcp_tool_schemas_protocol_errors_and_notifications() {
             "auto", "base64", "base32", "hex", "url", "rot13", "gbk", "gzip", "zlib"
         ])
     );
+    let get_topology = by_name("get_topology");
+    assert_eq!(get_topology["inputSchema"]["properties"]["job_id"]["type"], "string");
+    assert!(get_topology["inputSchema"].get("required").is_none());
+    let get_annotations = by_name("get_annotations");
+    assert_eq!(
+        get_annotations["inputSchema"]["properties"]["job_id"]["type"],
+        "string"
+    );
+    assert!(get_annotations["inputSchema"].get("required").is_none());
+    let set_annotation = by_name("set_annotation");
+    assert_eq!(set_annotation["inputSchema"]["required"], json!(["seq"]));
+    assert_eq!(
+        set_annotation["inputSchema"]["properties"]["seq"]["type"],
+        "integer"
+    );
+    assert_eq!(
+        set_annotation["inputSchema"]["properties"]["status"]["enum"],
+        json!(["confirmed", "false_positive", "starred", ""])
+    );
+    assert_eq!(
+        set_annotation["inputSchema"]["properties"]["note"]["type"],
+        "string"
+    );
 
     let response = server
         .handle_message(json!({
@@ -174,6 +206,16 @@ fn mcp_tool_schemas_protocol_errors_and_notifications() {
         .as_str()
         .unwrap()
         .contains("缺少 pcap_path"));
+
+    for (tool, arguments) in [
+        ("get_topology", json!({})),
+        ("get_annotations", json!({})),
+        ("set_annotation", json!({"seq": 1})),
+    ] {
+        let result = call_tool(&mut server, tool, arguments);
+        assert_eq!(result["ok"], false, "{tool}: {result}");
+        assert_eq!(result["error"], "没有可用任务（先调用 analyze）", "{tool}");
+    }
 
     let features = call_tool(&mut server, "list_features", json!({}));
     assert_eq!(features["ok"], true);
@@ -924,4 +966,330 @@ fn mcp_decode_contracts() {
             "{arguments}: {error}"
         );
     }
+}
+
+#[tokio::test]
+async fn mcp_topology_and_annotation_contracts() {
+    let (dir, state) = test_state();
+    let router = fnet_web::build_router(state.clone());
+    let log = write_log(
+        dir.path(),
+        "mcp_topo.log",
+        "2026-01-02T03:04:05Z info client_ip=10.0.0.7 server=web01 GET /a flag{mcp_topo_a}\n\
+         2026-01-02T03:04:06Z info client_ip=10.0.0.8 server=web01 GET /b flag{mcp_topo_b}\n",
+    );
+    let mut server = server_with(&state, String::new(), None);
+    let summary = call_tool(
+        &mut server,
+        "analyze",
+        json!({"pcap_path": log.to_string_lossy(), "features": ["checkBox_61", "checkBox_64"]}),
+    );
+    assert_eq!(summary["ok"], true, "{summary}");
+    let job_id = summary["job_id"].as_str().unwrap().to_string();
+
+    // get_topology defaults to the most recent job and mirrors GET /api/topology.
+    let (status, http_topology) = get_json(&router, &format!("/api/topology?job={job_id}")).await;
+    assert_eq!(status, StatusCode::OK, "{http_topology}");
+    assert_eq!(http_topology["ok"], true, "{http_topology}");
+    let response = call_tool_response(&mut server, "get_topology", json!({}));
+    assert_eq!(response["isError"], false, "{response}");
+    let topology: Value =
+        serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(topology, response["structuredContent"]);
+    assert_eq!(topology, http_topology);
+    assert_eq!(topology["job"], job_id);
+    assert_eq!(topology["nodes"].as_array().unwrap().len(), 3);
+    assert_eq!(topology["links"].as_array().unwrap().len(), 2);
+    assert!(topology["text"].as_str().unwrap().contains("3 个节点"));
+    let nodes = topology["nodes"].as_array().unwrap();
+    let web01 = nodes
+        .iter()
+        .find(|node| node["id"] == "web01")
+        .unwrap_or_else(|| panic!("missing web01 node: {topology}"));
+    assert_eq!(web01["label"], "web01");
+    assert_eq!(web01["count"], 2);
+    let client = nodes
+        .iter()
+        .find(|node| node["id"] == "10.0.0.7")
+        .unwrap_or_else(|| panic!("missing client node: {topology}"));
+    assert_eq!(client["label"], "10.0.0.7");
+    assert_eq!(client["count"], 1);
+    for link in topology["links"].as_array().unwrap() {
+        assert_eq!(link["protocol"], "日志");
+        assert_eq!(link["protocols"], json!(["日志"]));
+        assert_eq!(link["frames"], 1);
+        assert_eq!(link["bytes"], 0);
+    }
+    let explicit = call_tool(&mut server, "get_topology", json!({"job_id": job_id}));
+    assert_eq!(explicit, http_topology);
+
+    let unknown_topology = call_tool_response(
+        &mut server,
+        "get_topology",
+        json!({"job_id": "0123456789abcdef"}),
+    );
+    assert_eq!(unknown_topology["isError"], true, "{unknown_topology}");
+    let payload: Value = serde_json::from_str(
+        unknown_topology["content"][0]["text"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(payload, unknown_topology["structuredContent"]);
+    assert_eq!(payload["ok"], false);
+    assert_eq!(payload["error"], "任务不存在或流量包已被删除");
+
+    // get_annotations mirrors GET /api/annotations (initially empty).
+    let (status, http_empty) = get_json(&router, &format!("/api/annotations?job={job_id}")).await;
+    assert_eq!(status, StatusCode::OK, "{http_empty}");
+    let empty = call_tool(&mut server, "get_annotations", json!({}));
+    assert_eq!(empty, http_empty);
+    assert_eq!(empty["ok"], true);
+    assert_eq!(empty["job"], job_id);
+    assert_eq!(empty["annotations"], json!({}));
+
+    let findings_before = call_tool(&mut server, "get_findings", json!({"job_id": job_id}));
+    let first_seq = findings_before["findings"][0]["seq"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("missing finding seq: {findings_before}"));
+
+    // set_annotation persists through the same path as POST /api/annotations.
+    let saved_response = call_tool_response(
+        &mut server,
+        "set_annotation",
+        json!({"seq": first_seq, "status": "confirmed", "note": "reviewed"}),
+    );
+    assert_eq!(saved_response["isError"], false, "{saved_response}");
+    let saved: Value = serde_json::from_str(
+        saved_response["content"][0]["text"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(saved, saved_response["structuredContent"]);
+    assert_eq!(saved["ok"], true, "{saved}");
+    assert_eq!(saved["text"], format!("已保存结果 #{first_seq} 的标注"));
+    assert_eq!(saved["annotations"][first_seq.to_string()]["status"], "confirmed");
+    assert_eq!(saved["annotations"][first_seq.to_string()]["note"], "reviewed");
+    assert!(saved["annotations"][first_seq.to_string()]["updated"].is_string());
+
+    let (status, http_after) = get_json(&router, &format!("/api/annotations?job={job_id}")).await;
+    assert_eq!(status, StatusCode::OK, "{http_after}");
+    let read_back = call_tool(&mut server, "get_annotations", json!({}));
+    assert_eq!(read_back, http_after);
+    assert_eq!(
+        read_back["annotations"][first_seq.to_string()]["status"],
+        "confirmed"
+    );
+    assert_eq!(
+        read_back["annotations"][first_seq.to_string()]["note"],
+        "reviewed"
+    );
+
+    let annotation_file = state
+        .jobs
+        .output_dir_for(&job_id)
+        .expect("job output dir")
+        .join("annotations.json");
+    let on_disk: Value =
+        serde_json::from_str(&std::fs::read_to_string(&annotation_file).unwrap()).unwrap();
+    assert_eq!(on_disk[first_seq.to_string()]["status"], "confirmed");
+
+    let (status, findings_after) =
+        get_json(&router, &format!("/api/findings?job={job_id}")).await;
+    assert_eq!(status, StatusCode::OK, "{findings_after}");
+    let annotated = findings_after["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["seq"] == first_seq)
+        .unwrap_or_else(|| panic!("finding {first_seq} missing: {findings_after}"));
+    assert_eq!(annotated["annotation"]["status"], "confirmed");
+    assert_eq!(annotated["annotation"]["note"], "reviewed");
+
+    // Annotations written through HTTP are visible to MCP and vice versa.
+    let (status, http_set) = post_json(
+        &router,
+        "/api/annotations",
+        json!({"job": job_id, "seq": 2, "status": "false_positive", "note": "http"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{http_set}");
+    assert_eq!(http_set["ok"], true);
+    let after_http = call_tool(&mut server, "get_annotations", json!({"job_id": job_id}));
+    assert_eq!(after_http["annotations"]["2"]["status"], "false_positive");
+    assert_eq!(after_http["annotations"]["2"]["note"], "http");
+
+    // Clearing works with empty status/note or omitted fields.
+    let cleared = call_tool(
+        &mut server,
+        "set_annotation",
+        json!({"seq": 2, "status": "", "note": ""}),
+    );
+    assert_eq!(cleared["ok"], true, "{cleared}");
+    assert_eq!(cleared["text"], "已清除结果 #2 的标注");
+    assert!(cleared["annotations"].as_object().unwrap().get("2").is_none());
+    let cleared_default = call_tool(&mut server, "set_annotation", json!({"seq": 2}));
+    assert_eq!(cleared_default["text"], "已清除结果 #2 的标注");
+
+    let note_only = call_tool(
+        &mut server,
+        "set_annotation",
+        json!({"seq": 3, "note": "note only"}),
+    );
+    assert_eq!(note_only["annotations"]["3"]["status"], "");
+    assert_eq!(note_only["annotations"]["3"]["note"], "note only");
+    let starred = call_tool(
+        &mut server,
+        "set_annotation",
+        json!({"seq": 3, "status": "STARRED"}),
+    );
+    assert_eq!(starred["annotations"]["3"]["status"], "starred");
+
+    let cleared_first = call_tool(
+        &mut server,
+        "set_annotation",
+        json!({"seq": first_seq, "status": "", "note": ""}),
+    );
+    assert_eq!(cleared_first["ok"], true, "{cleared_first}");
+    assert_eq!(
+        cleared_first["text"],
+        format!("已清除结果 #{first_seq} 的标注")
+    );
+    assert!(cleared_first["annotations"]
+        .as_object()
+        .unwrap()
+        .get(&first_seq.to_string())
+        .is_none());
+
+    // Invalid parameters and unknown jobs return isError with Chinese messages.
+    let error_cases = [
+        (json!({}), "缺少 seq 参数"),
+        (json!({"seq": null}), "缺少 seq 参数"),
+        (json!({"seq": "abc"}), "seq 必须是正整数"),
+        (json!({"seq": 0}), "seq 必须是正整数"),
+        (json!({"seq": -2}), "seq 必须是正整数"),
+        (json!({"seq": 1.5}), "seq 必须是正整数"),
+        (json!({"seq": true}), "seq 必须是正整数"),
+        (
+            json!({"seq": first_seq, "status": "bogus"}),
+            "status 仅支持 confirmed / false_positive / starred",
+        ),
+        (
+            json!({"seq": first_seq, "status": 123}),
+            "status 仅支持 confirmed / false_positive / starred",
+        ),
+        (json!({"seq": first_seq, "note": 123}), "note 必须是字符串"),
+        (json!({"seq": first_seq, "note": ["x"]}), "note 必须是字符串"),
+    ];
+    for (arguments, expected) in error_cases {
+        let response = call_tool_response(&mut server, "set_annotation", arguments.clone());
+        assert_eq!(response["isError"], true, "{arguments}: {response}");
+        let payload: Value = serde_json::from_str(
+            response["content"][0]["text"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(payload, response["structuredContent"], "{arguments}");
+        assert_eq!(payload["ok"], false, "{arguments}: {payload}");
+        assert_eq!(payload["error"], expected, "{arguments}: {payload}");
+    }
+
+    for (tool, arguments, expected) in [
+        (
+            "set_annotation",
+            json!({"job_id": "0123456789abcdef", "seq": 1, "status": "confirmed"}),
+            "任务不存在",
+        ),
+        (
+            "get_annotations",
+            json!({"job_id": "0123456789abcdef"}),
+            "任务不存在",
+        ),
+    ] {
+        let response = call_tool_response(&mut server, tool, arguments);
+        assert_eq!(response["isError"], true, "{tool}: {response}");
+        let payload: Value = serde_json::from_str(
+            response["content"][0]["text"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(payload, response["structuredContent"], "{tool}");
+        assert_eq!(payload["ok"], false, "{tool}: {payload}");
+        assert_eq!(payload["error"], expected, "{tool}: {payload}");
+    }
+
+    // A log job without client/peer fields reports the topology error text.
+    let plain_log = write_log(
+        dir.path(),
+        "mcp_plain.log",
+        "2026-01-02T03:04:05Z info plain message\n",
+    );
+    let plain_summary = call_tool(
+        &mut server,
+        "analyze",
+        json!({"pcap_path": plain_log.to_string_lossy(), "features": ["checkBox_61"]}),
+    );
+    assert_eq!(plain_summary["ok"], true, "{plain_summary}");
+    let plain_job = plain_summary["job_id"].as_str().unwrap().to_string();
+    let no_data_response = call_tool_response(&mut server, "get_topology", json!({}));
+    assert_eq!(no_data_response["isError"], true, "{no_data_response}");
+    let no_data: Value = serde_json::from_str(
+        no_data_response["content"][0]["text"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(no_data, no_data_response["structuredContent"]);
+    assert_eq!(no_data["ok"], false);
+    assert!(
+        no_data["error"]
+            .as_str()
+            .unwrap()
+            .contains("无法同时得到客户端 IP 与对端标识"),
+        "{no_data}"
+    );
+    let plain_annotations = call_tool(&mut server, "get_annotations", json!({}));
+    assert_eq!(plain_annotations["ok"], true);
+    assert_eq!(plain_annotations["job"], plain_job);
+    assert_eq!(plain_annotations["annotations"], json!({}));
+}
+
+#[test]
+fn mcp_get_topology_pcap_contract() {
+    if !tshark_available() {
+        return;
+    }
+    let (dir, state) = test_state();
+    let capture = dir.path().join("http_ntlm.pcap");
+    std::fs::copy(fixture("http_ntlm.pcap"), &capture).unwrap();
+    let mut server = server_with(&state, String::new(), None);
+    let summary = call_tool(
+        &mut server,
+        "analyze",
+        json!({
+            "pcap_path": capture.to_string_lossy(),
+            "features": ["checkBox_10"],
+        }),
+    );
+    assert_eq!(summary["ok"], true, "{summary}");
+    let job_id = summary["job_id"].as_str().unwrap().to_string();
+
+    let response = call_tool_response(&mut server, "get_topology", json!({}));
+    assert_eq!(response["isError"], false, "{response}");
+    let payload: Value =
+        serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(payload, response["structuredContent"]);
+    assert_eq!(payload["ok"], true, "{payload}");
+    assert_eq!(payload["job"], job_id);
+    let nodes = payload["nodes"].as_array().unwrap();
+    let links = payload["links"].as_array().unwrap();
+    assert!(!nodes.is_empty(), "{payload}");
+    assert!(!links.is_empty(), "{payload}");
+    for node in nodes {
+        for key in ["id", "label", "protocols", "count", "bytes"] {
+            assert!(node.get(key).is_some(), "node missing {key}: {node}");
+        }
+    }
+    for link in links {
+        for key in ["source", "target", "protocol", "protocols", "frames", "bytes"] {
+            assert!(link.get(key).is_some(), "link missing {key}: {link}");
+        }
+    }
+    let text = payload["text"].as_str().unwrap();
+    assert!(text.contains("个节点") && text.contains("条会话"), "{text}");
+    let explicit = call_tool(&mut server, "get_topology", json!({"job_id": job_id}));
+    assert_eq!(explicit, payload);
 }

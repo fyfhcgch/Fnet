@@ -288,6 +288,67 @@ fn list_features_survives_reader_closing_pipe_early() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn stdout_write_error_reports_on_stderr_and_exits_nonzero() {
+    let home = tempfile::tempdir().unwrap();
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("/dev/full is available on Linux");
+    let output = Command::new(env!("CARGO_BIN_EXE_fnet"))
+        .current_dir(repo_root())
+        .env("FNET_HOME", home.path())
+        .env_remove("FNET_ASSETS")
+        .args(["--version"])
+        .stdout(Stdio::from(full))
+        .stderr(Stdio::piped())
+        .output()
+        .expect("fnet binary runs");
+    let stderr = stderr_text(&output);
+    assert!(!stderr.contains("panicked"), "unexpected panic: {stderr}");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout write failure should exit non-zero without panicking: {:?} (stderr: {stderr})",
+        output.status
+    );
+    assert!(
+        stderr.contains("写入 stdout 失败"),
+        "stderr should explain the write failure: {stderr}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn stderr_write_error_exits_nonzero_without_panicking() {
+    let home = tempfile::tempdir().unwrap();
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("/dev/full is available on Linux");
+    let output = Command::new(env!("CARGO_BIN_EXE_fnet"))
+        .current_dir(repo_root())
+        .env("FNET_HOME", home.path())
+        .env_remove("FNET_ASSETS")
+        .args(["-C", "/tmp/fnet-does-not-exist-l1.pcap"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(full))
+        .output()
+        .expect("fnet binary runs");
+    assert!(
+        stdout_text(&output).is_empty(),
+        "stdout should stay empty: {}",
+        stdout_text(&output)
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stderr write failure should exit non-zero without panicking: {:?}",
+        output.status
+    );
+}
+
 #[test]
 fn config_errors_are_reported_on_stderr() {
     let home = tempfile::tempdir().unwrap();
@@ -895,7 +956,8 @@ fn mcp_stdio_cli_handles_initialize_tools_and_analyze() {
     let log = home.path().join("mcp.log");
     std::fs::write(
         &log,
-        "2026-01-02T03:04:05Z info flag{mcp_stdio_ok}\n",
+        "2026-01-02T03:04:05Z info flag{mcp_stdio_ok}\n\
+         2026-01-02T03:04:06Z info client_ip=10.0.0.7 server=web01 GET / HTTP/1.1\n",
     )
     .unwrap();
     let log_arg = log.to_string_lossy().to_string();
@@ -928,6 +990,30 @@ fn mcp_stdio_cli_handles_initialize_tools_and_analyze() {
             "jsonrpc": "2.0", "id": 8, "method": "tools/call",
             "params": {"name": "decode", "arguments": {
                 "text": "ZmxhZ3ttY3Bfc3RkaW9fZGVjb2RlfQ=="
+            }}
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+            "params": {"name": "set_annotation", "arguments": {
+                "seq": 1, "status": "confirmed", "note": "mcp stdio note"
+            }}
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 10, "method": "tools/call",
+            "params": {"name": "get_annotations", "arguments": {}}
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 11, "method": "tools/call",
+            "params": {"name": "get_topology", "arguments": {}}
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 12, "method": "tools/call",
+            "params": {"name": "set_annotation", "arguments": {"seq": 0}}
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 13, "method": "tools/call",
+            "params": {"name": "get_annotations", "arguments": {
+                "job_id": "0123456789abcdef"
             }}
         }),
     ];
@@ -990,7 +1076,10 @@ fn mcp_stdio_cli_handles_initialize_tools_and_analyze() {
             "get_report",
             "resume_job",
             "list_jobs",
-            "decode"
+            "decode",
+            "get_topology",
+            "get_annotations",
+            "set_annotation"
         ]
     );
 
@@ -1049,4 +1138,52 @@ fn mcp_stdio_cli_handles_initialize_tools_and_analyze() {
         .unwrap()
         .iter()
         .any(|flag| flag == "flag{mcp_stdio_decode}"));
+
+    let saved: Value = serde_json::from_str(
+        by_id(9)["result"]["content"][0]["text"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(by_id(9)["result"]["isError"], false);
+    assert_eq!(saved["ok"], true, "{saved}");
+    assert_eq!(saved["text"], "已保存结果 #1 的标注");
+    assert_eq!(saved["annotations"]["1"]["status"], "confirmed");
+    assert_eq!(saved["annotations"]["1"]["note"], "mcp stdio note");
+
+    let annotations: Value = serde_json::from_str(
+        by_id(10)["result"]["content"][0]["text"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(by_id(10)["result"]["isError"], false);
+    assert_eq!(annotations["ok"], true, "{annotations}");
+    assert_eq!(annotations["job"], job_id);
+    assert_eq!(annotations["annotations"]["1"]["status"], "confirmed");
+
+    let topology: Value = serde_json::from_str(
+        by_id(11)["result"]["content"][0]["text"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(by_id(11)["result"]["isError"], false);
+    assert_eq!(topology["ok"], true, "{topology}");
+    assert_eq!(topology["job"], job_id);
+    let nodes = topology["nodes"].as_array().unwrap();
+    assert!(nodes.iter().any(|node| node["id"] == "10.0.0.7"), "{topology}");
+    assert!(nodes.iter().any(|node| node["id"] == "web01"), "{topology}");
+    assert!(!topology["links"].as_array().unwrap().is_empty(), "{topology}");
+    assert!(topology["text"].as_str().unwrap().contains("个节点"));
+
+    let invalid_seq: Value = serde_json::from_str(
+        by_id(12)["result"]["content"][0]["text"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(by_id(12)["result"]["isError"], true);
+    assert_eq!(invalid_seq["ok"], false);
+    assert_eq!(invalid_seq["error"], "seq 必须是正整数");
+
+    let missing_job: Value = serde_json::from_str(
+        by_id(13)["result"]["content"][0]["text"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(by_id(13)["result"]["isError"], true);
+    assert_eq!(missing_job["ok"], false);
+    assert_eq!(missing_job["error"], "任务不存在");
 }
