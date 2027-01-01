@@ -210,6 +210,7 @@ fnet access.log --features checkBox_61,checkBox_64
 | GET | `/api/topology?job=<id>` | 端点拓扑图数据（`nodes`/`links`，复用会话统计） |
 | GET | `/api/annotations?job=<id>` | 该任务 findings 的人工标注（按 `seq` 索引） |
 | POST | `/api/annotations` | 设置/清除一条结果的标注（`job`、`seq`、`status`、`note`），持久化到 `<job>/annotations.json` |
+| POST | `/api/annotations/batch` | 批量设置/清除多条结果的标注（`job`、`seqs` 上限 1000、`status`、`note`）；写入前校验全部 seq，返回更新后的 `annotations` |
 | GET | `/api/crack?id=<task>` | 查询一次 hashcat 破解的实时状态、日志与已破解密码 |
 | POST | `/api/crack` | 对一条哈希结果启动 hashcat（`job`、`seq`，可选 `wordlist`/`workload`/`optimized`/`force`/`timeout`/`extra`），设置写回配置 |
 | POST | `/api/crack/cancel` | 停止正在运行的破解任务（`id`） |
@@ -395,7 +396,7 @@ curl -H "X-Fnet-Token: $TOKEN" \
 `/api/compare` 的 diff 逻辑保持不变。分析结果筛选栏提供标注状态下拉框
 （全部 / 无标注 / 已确认 / 误报 / 星标，选项实时显示数量），与类别、级别、搜索
 组合筛选；每行摘要旁显示紧凑标注 badge（已确认/误报/星标/备注），保存或清除
-标注后 badge、计数与筛选结果实时更新；CSV/JSON 导出仍为全量任务口径。结果表默认按时间倒序
+标注后 badge、计数与筛选结果实时更新；选中多条后可用批量操作栏一次标为已确认/误报/星标或清除标注（调用 `POST /api/annotations/batch`，请求期间禁用并带 `aria-busy`，失败保留选择并显示中文错误）；CSV/JSON 导出仍为全量任务口径。结果表默认按时间倒序
 （`capture` 抓包侧时间优先，其次记录时间，相同时间按发现顺序倒序），
 点击帧号可直接打开数据包详情。
 
