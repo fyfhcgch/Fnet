@@ -210,9 +210,9 @@ x86_64，24 线程，tshark 5.0.1，独立 `FNET_HOME`、`tshark_cache=0`，3 �
 
 | 输入 | 功能 | 耗时 | 峰值 RSS | findings |
 | --- | --- | ---: | ---: | ---: |
-| 10 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 194 ms / 195 ms | 132 / 132 MB | 210 |
-| 100 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 214 ms / 214 ms | 131 / 131 MB | 210 |
-| 64 MB 日志 | `checkBox_61..64` | 616 ms | 229 MB | 32 |
+| 10 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 199 ms / 193 ms | 131 / 132 MB | 210 |
+| 100 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 220 ms / 213 ms | 131 / 132 MB | 210 |
+| 64 MB 日志 | `checkBox_61..64` | 611 ms | 223 MB | 32 |
 
 Rust 版对 `checkBox_10` 默认走原生流式 pcap 扫描（无法原生还原的协议自动回退
 tshark），日志解析带缓存；功能并行调度（`feature_parallelism` /

@@ -117,9 +117,9 @@ node --check rust/webui/static/app.js
 
 | 输入 | 功能 | 耗时 | 峰值 RSS | findings |
 | --- | --- | ---: | ---: | ---: |
-| 10 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 194 ms / 195 ms | 132 / 132 MB | 210 |
-| 100 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 214 ms / 214 ms | 131 / 131 MB | 210 |
-| 64 MB 日志 | `checkBox_61..64` | 616 ms | 229 MB | 32 |
+| 10 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 199 ms / 193 ms | 131 / 132 MB | 210 |
+| 100 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 220 ms / 213 ms | 131 / 132 MB | 210 |
+| 64 MB 日志 | `checkBox_61..64` | 611 ms | 223 MB | 32 |
 
 完整数据见仓库中的
 [`docs/RUST_PERFORMANCE.md`](https://github.com/fyfhcgch/Fnet/blob/master/docs/RUST_PERFORMANCE.md)

@@ -28,11 +28,11 @@
 
 | 输入 | 大小 | 功能 | 中位耗时 | 峰值 RSS | findings |
 | --- | ---: | --- | ---: | ---: | ---: |
-| `bench-10mb.pcap` | 10 MB | `checkBox_10` | 194 ms | 132 MB | 210 |
-| `bench-10mb.pcap` | 10 MB | `checkBox_10,checkBox_30` | 195 ms | 132 MB | 210 |
-| `bench-100mb.pcap` | 100 MB | `checkBox_10` | 214 ms | 131 MB | 210 |
-| `bench-100mb.pcap` | 100 MB | `checkBox_10,checkBox_30` | 214 ms | 131 MB | 210 |
-| `bench-64mb.log` | 64 MB | `checkBox_61,checkBox_62,checkBox_63,checkBox_64` | 616 ms | 229 MB | 32 |
+| `bench-10mb.pcap` | 10 MB | `checkBox_10` | 199 ms | 131 MB | 210 |
+| `bench-10mb.pcap` | 10 MB | `checkBox_10,checkBox_30` | 193 ms | 132 MB | 210 |
+| `bench-100mb.pcap` | 100 MB | `checkBox_10` | 220 ms | 131 MB | 210 |
+| `bench-100mb.pcap` | 100 MB | `checkBox_10,checkBox_30` | 213 ms | 132 MB | 210 |
+| `bench-64mb.log` | 64 MB | `checkBox_61,checkBox_62,checkBox_63,checkBox_64` | 611 ms | 223 MB | 32 |
 
 说明：
 
@@ -44,7 +44,7 @@
   接近。纯日志功能使用内置解析器，不依赖 tshark。
 - 旧版迁移基线（同一台机器）：10 MB 组合 462 ms / 161.2 MB、100 MB 组合
   1.56 s / 317.6 MB、64 MB 日志 1.70 s / 308.1 MB；日志热点优化（#22）后
-  64 MB 日志降到 616 ms / 229 MB。
+  64 MB 日志降到 611 ms / 223 MB（最终 master 复测）。
 
 ## C 波优化前后对比
 
