@@ -7,7 +7,7 @@ use base64::Engine;
 use common::*;
 use flate2::write::{GzEncoder, ZlibEncoder};
 use flate2::Compression;
-use fnet_web::{build_router, compare_csv, compare_html};
+use fnet_web::{build_router, compare_csv, compare_html, compare_markdown};
 use serde_json::json;
 use std::io::Write;
 
@@ -986,7 +986,7 @@ async fn compare_export_csv_html_headers_and_errors_contract() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["ok"], false);
-    assert_eq!(body["error"], "format 仅支持 json、csv 或 html");
+    assert_eq!(body["error"], "format 仅支持 json、csv、html 或 markdown");
     for format in ["csv", "html"] {
         let (status, body) =
             get_json(&router, &format!("/api/compare?base={base_id}&format={format}")).await;
@@ -1036,6 +1036,204 @@ async fn compare_export_csv_html_headers_and_errors_contract() {
         .await;
         assert_eq!(status, StatusCode::OK);
     }
+}
+
+#[tokio::test]
+async fn compare_export_markdown_headers_shared_renderer_and_errors_contract() {
+    let (dir, state) = test_state();
+    let router = build_router(state);
+    let base_log = write_log(
+        dir.path(),
+        "compare_base.log",
+        concat!(
+            "2026-01-02T03:04:05Z info user=alice flag{common_flag} msg=\"<script>alert('base')</script>, keep\"\n",
+            "2026-01-02T03:04:06Z warn user=alice flag{removed_flag} msg=gone\n",
+        ),
+    );
+    let target_log = write_log(
+        dir.path(),
+        "compare_target.log",
+        concat!(
+            "2026-01-02T03:04:05Z info user=alice flag{common_flag} msg=\"<script>alert('base')</script>, keep\"\n",
+            "2026-01-02T03:04:07Z error user=bob flag{added_flag} msg=\"<img src=x onerror=alert(1)>|pipe, new\"\n",
+        ),
+    );
+    let features = ["checkBox_61", "checkBox_64"];
+    let base_id = analyze(&router, &base_log, &features).await;
+    let target_id = analyze(&router, &target_log, &features).await;
+
+    let (status, default_body) =
+        get_json(&router, &format!("/api/compare?base={base_id}&target={target_id}")).await;
+    assert_eq!(status, StatusCode::OK, "{default_body}");
+
+    // Markdown export: attachment headers, shared renderer and escaping.
+    let (status, headers, bytes) = get(
+        &router,
+        &format!("/api/compare?base={base_id}&target={target_id}&format=markdown"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        header(&headers, "content-type"),
+        "text/markdown; charset=utf-8"
+    );
+    let disposition = header(&headers, "content-disposition");
+    assert!(disposition.starts_with("attachment;"), "{disposition}");
+    assert!(
+        disposition.contains(&format!("fnet-compare-{base_id}-{target_id}.md")),
+        "{disposition}"
+    );
+    assert_security_headers(&headers);
+    assert_no_store(&headers);
+    assert!(
+        headers.get("content-security-policy").is_none(),
+        "markdown attachment should not carry the HTML report CSP"
+    );
+    let markdown = String::from_utf8(bytes).unwrap();
+    assert!(markdown.starts_with("# Fnet 任务对比报告\n\n"), "{markdown}");
+    assert!(
+        markdown.contains(&format!("- 基准任务：compare_base.log `{base_id}`\n")),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains(&format!("- 对比任务：compare_target.log `{target_id}`\n")),
+        "{markdown}"
+    );
+    assert!(markdown.contains("- 生成时间："), "{markdown}");
+    assert!(markdown.contains("- 是否截断：否\n"), "{markdown}");
+    assert!(markdown.contains("## 统计摘要\n\n"), "{markdown}");
+    assert!(
+        markdown.contains("| 项目 | 数值 |\n| --- | ---: |\n"),
+        "{markdown}"
+    );
+    assert!(markdown.contains("## 新增（Added）"), "{markdown}");
+    assert!(markdown.contains("## 消失（Removed）"), "{markdown}");
+    assert!(markdown.contains("## 共有（Common）"), "{markdown}");
+    assert!(
+        markdown.contains("| 变化 | 类别 | 级别 | 帧 | 功能 | 摘要 | 详情 |\n| --- | --- | --- | --- | --- | --- | --- |\n"),
+        "{markdown}"
+    );
+    assert!(markdown.contains("flag{added_flag}"), "{markdown}");
+    assert!(markdown.contains("flag{removed_flag}"), "{markdown}");
+    assert!(markdown.contains("flag{common_flag}"), "{markdown}");
+    assert!(
+        markdown.contains("&lt;script&gt;alert('base')&lt;/script&gt;"),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("&lt;img src=x onerror=alert(1)&gt;\\|pipe, new"),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("error 1（50.0%）<br>warn 1（50.0%）"),
+        "{markdown}"
+    );
+    assert!(!markdown.contains("<script"), "{markdown}");
+    assert!(!markdown.contains("<img"), "{markdown}");
+    // Same renderer as the CLI, ignoring only the generated timestamp line.
+    let normalize_generated = |text: &str| -> String {
+        text.lines()
+            .map(|line| {
+                if line.starts_with("- 生成时间：") {
+                    "- 生成时间：<TIME>".to_string()
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(
+        normalize_generated(&markdown),
+        normalize_generated(&compare_markdown(&default_body)),
+        "HTTP Markdown export diverged from shared compare_markdown"
+    );
+
+    // Empty sections, case-insensitive format names and self-comparison.
+    let (status, headers, bytes) = get(
+        &router,
+        &format!("/api/compare?base={base_id}&target={base_id}&format=Markdown"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        header(&headers, "content-type"),
+        "text/markdown; charset=utf-8"
+    );
+    let disposition = header(&headers, "content-disposition");
+    assert!(
+        disposition.contains(&format!("fnet-compare-{base_id}-{base_id}.md")),
+        "{disposition}"
+    );
+    let same = String::from_utf8(bytes).unwrap();
+    assert!(same.contains("- 是否截断：否\n"), "{same}");
+    assert_eq!(same.matches("（无）").count(), 2, "{same}");
+    assert_eq!(
+        same.matches("| 变化 | 类别 | 级别 | 帧 | 功能 | 摘要 | 详情 |")
+            .count(),
+        1,
+        "{same}"
+    );
+    assert!(same.contains("flag{common_flag}"), "{same}");
+
+    // Missing ids, unknown jobs and token enforcement for markdown.
+    let (status, body) =
+        get_json(&router, &format!("/api/compare?base={base_id}&format=markdown")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "需要 base 和 target 任务 ID");
+    let (status, body) = get_json(
+        &router,
+        "/api/compare?base=0123456789abcdef&target=fedcba9876543210&format=markdown",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"], "任务不存在");
+    let (status, headers, bytes) = get_no_token(
+        &router,
+        &format!("/api/compare?base={base_id}&target={target_id}&format=markdown"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_security_headers(&headers);
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["ok"], false);
+    assert_eq!(body["error"], "无效的访问令牌，请刷新页面");
+    let (status, headers, _bytes) = send(
+        &router,
+        "GET",
+        &format!(
+            "/api/compare?base={base_id}&target={target_id}&format=markdown&token={TOKEN}"
+        ),
+        None,
+        &[],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        header(&headers, "content-type"),
+        "text/markdown; charset=utf-8"
+    );
+
+    // Existing CSV/HTML formats keep their headers and payloads.
+    let (status, headers, _bytes) = get(
+        &router,
+        &format!("/api/compare?base={base_id}&target={target_id}&format=csv"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(header(&headers, "content-type"), "text/csv; charset=utf-8");
+    let (status, headers, _bytes) = get(
+        &router,
+        &format!("/api/compare?base={base_id}&target={target_id}&format=html"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(header(&headers, "content-type"), "text/html; charset=utf-8");
+    assert_eq!(
+        header(&headers, "content-security-policy"),
+        "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
+    );
 }
 
 #[tokio::test]
