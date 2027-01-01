@@ -52,7 +52,8 @@ fnet access.log --features checkBox_61,checkBox_64
   `listbox`/`option` + `aria-activedescendant` + live region：左右键选桶、Enter/
   空格下钻数据包，缩放后方向键平移、Shift+方向键选桶，`+`/`-`/`0`/`Home`/Esc
   缩放/重置，并保留拖拽框选与双击重置；拓扑节点可键盘下钻；全局快捷键
-  `Ctrl+K` 搜索、`Ctrl+Enter` 开始分析、`Esc` 关闭弹窗/取消拖拽。
+  `Ctrl+K` 搜索、`Ctrl+Enter` 开始分析、`?` 打开快捷键帮助（帮助菜单也有“快捷键”入口，
+  弹窗复用焦点陷阱与焦点归还）、`Esc` 关闭弹窗/取消拖拽或取消时间线框选。
 - **前端性能与状态保持**：日志过滤正则/高亮器单次编译，日志区分页窗口（每页
   最多 1000 行）+ 分批渲染 + 新日志/阅读位置保护，支持加载更早/回到最新与全量
   复制/导出；findings 过滤/排序缓存并按虚拟滚动只渲染可视行；切换标签页保留
@@ -61,7 +62,9 @@ fnet access.log --features checkBox_61,checkBox_64
   `X-Frame-Options`、`Permissions-Policy`、`Cross-Origin-Resource-Policy: same-origin`、
   `Cross-Origin-Opener-Policy: same-origin`、`X-Permitted-Cross-Domain-Policies: none`；`/api/*` 与首页 `Cache-Control:
   no-store`；`/static/*` 与 `/favicon.ico` 使用 `no-cache` + ETag（`If-None-Match`
-  返回 304）；CSP 含 `frame-ancestors 'none'`。
+  返回 304）；客户端 `Accept-Encoding` 允许时，静态资源与 ≥1 KiB 的 JSON API
+  响应使用 gzip 压缩（`Content-Encoding: gzip`、`Vary: Accept-Encoding`，gzip
+  使用独立的 `-gzip` ETag 避免跨编码 304；流式响应、小响应、错误与二进制下载不压缩）；CSP 含 `frame-ancestors 'none'`。
 - **Host/Origin 防护**：回环绑定仅允许 `localhost`/`127.0.0.1`/`[::1]`（可带端口），
   拒绝 `evil.com` 等 Host 以阻断 DNS rebinding；非 GET 写请求的 Origin 必须与
   Host 一致并拒绝 `Sec-Fetch-Site: cross-site`。非回环绑定默认兼容任意 Host，
