@@ -43,6 +43,7 @@
     historySort: "newest",
     historyOptionCache: { feature: "", status: "" },
     features: [],
+    presets: [],
     recentFeatures: [],
     reportSections: [],
     pollTimer: null,
@@ -251,6 +252,8 @@
       close_sidebar: "关闭侧栏", main_menu: "主菜单", tabs_label: "功能面板",
       search_features: "搜索分析功能", settings_title: "参数设置",
       recent_label: "最近使用", select_none: "全不选",
+      presets_label: "场景预设",
+      presets_applied: "已应用场景预设：{name}（{count} 项）",
       feature_empty: "没有匹配的功能",
       path_placeholder: "服务器本地路径，例如 /tmp/capture.pcapng 或 /var/log/auth.log",
       path_label: "服务器本地路径",
@@ -900,6 +903,8 @@
       close_sidebar: "Close sidebar", main_menu: "Main menu", tabs_label: "Panels",
       search_features: "Search analysis features", settings_title: "Parameters",
       recent_label: "Recent", select_none: "Clear all",
+      presets_label: "Scene presets",
+      presets_applied: "Applied scene preset: {name} ({count} items)",
       feature_empty: "No matching features",
       path_placeholder: "Server-local path, e.g. /tmp/capture.pcapng or /var/log/auth.log",
       path_label: "Server-local path",
@@ -1432,6 +1437,7 @@
   function refreshLanguageDependentUI() {
     updateTsharkBadge();
     renderFindingsKindOptions();
+    renderPresets();
     renderRecentFeatures();
     refreshSelected();
     refreshJobStateBadge();
@@ -1684,7 +1690,9 @@
 
     // Feature list grouped by category.
     state.features = meta.features || [];
+    state.presets = meta.presets || [];
     renderFeatures();
+    renderPresets();
 
     // Config derived defaults.
     const cfg = (meta.config && meta.config.config) || {};
@@ -2567,6 +2575,111 @@
     };
   }
 
+  function presetTitle(preset) {
+    const english = (state.language || "zh") === "en";
+    return english ? (preset.title_en || preset.title) : preset.title;
+  }
+
+  function presetDescription(preset) {
+    const english = (state.language || "zh") === "en";
+    return (english ? (preset.description_en || preset.description)
+      : preset.description) || preset.title;
+  }
+
+  function presetFeatures(preset) {
+    return Array.isArray(preset && preset.features) ? preset.features : [];
+  }
+
+  function matchingPreset() {
+    const selected = selectedFeatures();
+    if (!selected.length) return null;
+    const selectedSet = new Set(selected);
+    const presets = Array.isArray(state.presets) ? state.presets
+      : ((state.meta && state.meta.presets) || []);
+    return presets.find((preset) => {
+      const wanted = new Set(presetFeatures(preset));
+      return wanted.size === selectedSet.size
+        && Array.from(wanted).every((id) => selectedSet.has(id));
+    }) || null;
+  }
+
+  function refreshPresetState() {
+    const active = matchingPreset();
+    $$("#feature-presets .preset-chip").forEach((chip) => {
+      const pressed = Boolean(active && chip.dataset.presetId === active.id);
+      chip.classList.toggle("active", pressed);
+      chip.setAttribute("aria-pressed", String(pressed));
+    });
+  }
+
+  function renderPresets() {
+    const box = $("#feature-presets");
+    if (!box) return;
+    const presets = Array.isArray(state.presets) ? state.presets
+      : ((state.meta && state.meta.presets) || []);
+    const active = matchingPreset();
+    box.innerHTML = "";
+    box.classList.toggle("hidden", !presets.length);
+    if (!presets.length) return;
+    const label = document.createElement("span");
+    label.className = "preset-label";
+    label.textContent = t("presets_label");
+    box.appendChild(label);
+    presets.forEach((preset) => {
+      const title = presetTitle(preset);
+      const description = presetDescription(preset);
+      const count = presetFeatures(preset).length;
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = `preset-chip${active && active.id === preset.id ? " active" : ""}`;
+      chip.setAttribute("data-preset-id", preset.id);
+      chip.title = description;
+      chip.setAttribute("aria-pressed",
+        String(Boolean(active && active.id === preset.id)));
+      chip.setAttribute("aria-label", `${title}: ${description}`);
+      const name = document.createElement("span");
+      name.className = "preset-name";
+      name.textContent = title;
+      const badge = document.createElement("span");
+      badge.className = "preset-count";
+      badge.textContent = String(count);
+      chip.appendChild(name);
+      chip.appendChild(badge);
+      chip.addEventListener("click", () => applyPreset(preset.id));
+      box.appendChild(chip);
+    });
+  }
+
+  function expandPresetCategories(features) {
+    const wanted = new Set(features || []);
+    if (!wanted.size) return;
+    $$("#features .feature-group").forEach((group) => {
+      const hasPresetFeature = $$("input[type=checkbox]", group)
+        .some((box) => wanted.has(box.value));
+      if (hasPresetFeature) group.open = true;
+    });
+  }
+
+  function applyPreset(id) {
+    const presets = Array.isArray(state.presets) ? state.presets
+      : ((state.meta && state.meta.presets) || []);
+    const preset = presets.find((item) => item.id === id);
+    if (!preset) return;
+    const features = presetFeatures(preset);
+    const wanted = new Set(features);
+    $$("#features input[type=checkbox]").forEach((box) => {
+      box.checked = wanted.has(box.value);
+    });
+    expandPresetCategories(features);
+    refreshSelected();
+    rememberFeatures(features);
+    refreshPresetState();
+    const title = presetTitle(preset);
+    toast(t("presets_applied")
+      .replace("{name}", title)
+      .replace("{count}", String(features.length)), "good");
+  }
+
   function selectedFeatures() {
     return $$("#features input[type=checkbox]:checked").map((el) => el.value);
   }
@@ -2587,6 +2700,7 @@
       const box = item.querySelector("input[type=checkbox]");
       item.classList.toggle("checked", !!(box && box.checked));
     });
+    refreshPresetState();
     const status = $("#status-selected");
     if (status) {
       status.textContent = t("status_selected").replace("{count}", String(count));
