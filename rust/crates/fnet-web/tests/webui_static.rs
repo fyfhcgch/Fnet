@@ -1541,3 +1541,330 @@ fn text_tools_css_layout_focus_and_mobile_contract() {
     assert!(STYLE_CSS.contains("button:focus-visible"));
     assert!(STYLE_CSS.contains("textarea:focus-visible"));
 }
+
+#[test]
+fn shortcuts_help_menu_modal_i18n_and_css_contract() {
+    let help_start = INDEX_HTML
+        .find("id=\"menu-help\"")
+        .expect("index.html is missing #menu-help");
+    let help_end = INDEX_HTML[help_start..]
+        .find("</div>")
+        .expect("unterminated #menu-help")
+        + help_start;
+    let help_menu = &INDEX_HTML[help_start..help_end];
+    let shortcut_button = html_tags(help_menu)
+        .into_iter()
+        .find(|tag| attr_value(tag, "data-action") == Some("shortcuts"))
+        .expect("#menu-help is missing the shortcuts menu entry");
+    assert_eq!(attr_value(shortcut_button, "type"), Some("button"));
+    assert_eq!(
+        attr_value(shortcut_button, "data-i18n"),
+        Some("menu_help_shortcuts")
+    );
+    assert_eq!(
+        attr_value(shortcut_button, "aria-label"),
+        Some("快捷键"),
+        "shortcuts menu entry should expose an aria-label"
+    );
+    assert_eq!(
+        attr_value(shortcut_button, "data-i18n-aria-label"),
+        Some("menu_help_shortcuts")
+    );
+    assert_eq!(
+        attr_value(shortcut_button, "title"),
+        Some("快捷键（?）"),
+        "shortcuts menu entry should expose the ? shortcut in its title"
+    );
+    assert_eq!(
+        attr_value(shortcut_button, "data-i18n-title"),
+        Some("menu_help_shortcuts_title")
+    );
+    assert_eq!(
+        attr_value(tag_with_id(INDEX_HTML, "modal-close"), "data-i18n-aria-label"),
+        Some("close"),
+        "shortcuts modal close button should translate its aria-label"
+    );
+
+    for marker in [
+        "function isEditableTarget(",
+        "target.closest(\"input, textarea, select\")",
+        "target.closest(\"[contenteditable]\")",
+        "target.isContentEditable",
+        "event.key === \"?\"",
+        "!event.isComposing && !isEditableTarget(event.target)",
+        "if (action === \"shortcuts\") { openShortcutsHelp(); return; }",
+        "function shortcutsHelpHtml()",
+        "const SHORTCUT_GROUPS = [",
+        "function shortcutKeyHtml(keys)",
+        "<dl class=\"shortcuts-list\">",
+        "<section class=\"shortcuts-group\" aria-labelledby=\"${group.id}\">",
+        "id: \"shortcuts-group-global\"",
+        "id: \"shortcuts-group-findings\"",
+        "id: \"shortcuts-group-timeline\"",
+        "id: \"shortcuts-group-text\"",
+        "id: \"shortcuts-group-nav\"",
+        "role=\"group\"",
+        "aria-label=\"${esc(t(\"shortcuts_title\"))}\"",
+        "<kbd>${esc(part)}</kbd>",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "app.js is missing shortcuts help marker {marker}"
+        );
+    }
+    assert!(
+        APP_JS.matches("!isEditableTarget(event.target)").count() >= 2,
+        "both / and ? shortcuts must ignore editable targets"
+    );
+
+    let open_start = APP_JS
+        .find("function openShortcutsHelp()")
+        .expect("missing openShortcutsHelp");
+    let open_end = APP_JS[open_start..]
+        .find("\n  function ")
+        .map(|offset| open_start + offset)
+        .unwrap_or(APP_JS.len());
+    let open_body = &APP_JS[open_start..open_end];
+    for marker in [
+        "openModal({",
+        "title: t(\"shortcuts_title\")",
+        "html: shortcutsHelpHtml()",
+        "hideCancel: true",
+        "okText: t(\"close\")",
+    ] {
+        assert!(
+            open_body.contains(marker),
+            "openShortcutsHelp should reuse openModal with {marker}"
+        );
+    }
+    assert!(
+        !open_body.contains("document.createElement(\"dialog\")"),
+        "shortcuts help must reuse the shared modal"
+    );
+
+    let keydown_start = APP_JS
+        .find("event.key === \"?\"")
+        .expect("missing ? keydown handler");
+    let keydown_end = APP_JS[keydown_start..]
+        .find("\n    });")
+        .map(|offset| keydown_start + offset)
+        .unwrap_or(APP_JS.len());
+    let keydown_block = &APP_JS[..keydown_end];
+    let active_modal_guard = keydown_block
+        .rfind("if (activeModal) return;")
+        .expect("? handler should not stack on an open modal");
+    let question_branch = keydown_block
+        .rfind("if (event.key === \"?\"")
+        .expect("missing ? branch");
+    assert!(
+        active_modal_guard < question_branch,
+        "the ? shortcut must be ignored while a modal is already open"
+    );
+    assert!(
+        keydown_block[question_branch..].contains("openShortcutsHelp();"),
+        "the ? shortcut must open the shared shortcuts help modal"
+    );
+
+    for marker in [
+        "keys: \"Ctrl / Cmd + K\"",
+        "descKey: \"shortcuts_global_search\"",
+        "keys: \"Ctrl / Cmd + Enter\"",
+        "descKey: \"shortcuts_global_run\"",
+        "keys: \"?\"",
+        "descKey: \"shortcuts_global_help\"",
+        "keys: \"Esc\"",
+        "descKey: \"shortcuts_global_escape\"",
+        "keys: \"Enter / Space\"",
+        "descKey: \"shortcuts_findings_sort\"",
+        "descKey: \"shortcuts_findings_open\"",
+        "descKey: \"shortcuts_findings_frame\"",
+        "keys: \"← / →\"",
+        "descKey: \"shortcuts_timeline_select\"",
+        "keys: \"Shift + ← / →\"",
+        "descKey: \"shortcuts_timeline_shift\"",
+        "descKey: \"shortcuts_timeline_drill\"",
+        "keys: \"+ / -\"",
+        "descKey: \"shortcuts_timeline_zoom\"",
+        "keys: \"0 / Home\"",
+        "descKey: \"shortcuts_timeline_reset\"",
+        "descKey: \"shortcuts_timeline_cancel\"",
+        "keysKey: \"shortcuts_key_mouse\"",
+        "descKey: \"shortcuts_timeline_mouse\"",
+        "descKey: \"shortcuts_text_run\"",
+        "keysKey: \"shortcuts_key_text_buttons\"",
+        "descKey: \"shortcuts_text_buttons\"",
+        "descKey: \"shortcuts_nav_menu\"",
+        "descKey: \"shortcuts_nav_tabs\"",
+        "descKey: \"shortcuts_nav_batch\"",
+        "descKey: \"shortcuts_nav_clear_search\"",
+        "descKey: \"shortcuts_nav_drop\"",
+        "descKey: \"shortcuts_nav_path\"",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "shortcut help entries are missing {marker}"
+        );
+    }
+
+    for marker in [
+        "state.viz.cancelDrag = () => finishDrag(false);",
+        "state.viz.cancelDrag = null;",
+        "if (state.viz.cancelDrag) { state.viz.cancelDrag(); return; }",
+        "if (drag) {",
+        "finishDrag(false);",
+        "event.key === \"+\" || event.key === \"=\"",
+        "event.key === \"-\" || event.key === \"_\"",
+        "event.key === \"0\" || event.key === \"Home\"",
+        "event.key === \"ArrowLeft\" || event.key === \"ArrowRight\"",
+        "event.key === \"Enter\" || event.key === \" \" || event.key === \"Spacebar\"",
+        "header.click();",
+        "showFinding(row.dataset.seq);",
+        "(event.ctrlKey || event.metaKey) && event.key === \"Enter\"",
+        "runTextTool();",
+        "copyTextTool",
+        "swapTextTool",
+        "clearTextTool",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "shortcuts help describes behavior that is missing from app.js: {marker}"
+        );
+    }
+
+    let zh = dictionary_keys(i18n_section(APP_JS, "zh"));
+    let en = dictionary_keys(i18n_section(APP_JS, "en"));
+    for key in [
+        "menu_help_shortcuts",
+        "menu_help_shortcuts_title",
+        "shortcuts_title",
+        "shortcuts_group_global",
+        "shortcuts_group_findings",
+        "shortcuts_group_timeline",
+        "shortcuts_group_text",
+        "shortcuts_group_nav",
+        "shortcuts_global_search",
+        "shortcuts_global_search_slash",
+        "shortcuts_global_run",
+        "shortcuts_global_help",
+        "shortcuts_global_escape",
+        "shortcuts_findings_sort",
+        "shortcuts_findings_open",
+        "shortcuts_findings_frame",
+        "shortcuts_timeline_select",
+        "shortcuts_timeline_shift",
+        "shortcuts_timeline_drill",
+        "shortcuts_timeline_zoom",
+        "shortcuts_timeline_reset",
+        "shortcuts_timeline_cancel",
+        "shortcuts_timeline_mouse",
+        "shortcuts_key_mouse",
+        "shortcuts_text_run",
+        "shortcuts_text_buttons",
+        "shortcuts_key_text_buttons",
+        "shortcuts_nav_menu",
+        "shortcuts_nav_tabs",
+        "shortcuts_nav_batch",
+        "shortcuts_nav_clear_search",
+        "shortcuts_nav_drop",
+        "shortcuts_nav_path",
+    ] {
+        assert!(zh.contains(key), "missing zh key {key}");
+        assert!(en.contains(key), "missing en key {key}");
+    }
+    let zh_section = i18n_section(APP_JS, "zh");
+    let en_section = i18n_section(APP_JS, "en");
+    for (zh_text, en_text) in [
+        ("shortcuts_group_global: \"全局\"", "shortcuts_group_global: \"Global\""),
+        ("shortcuts_group_findings: \"分析结果\"", "shortcuts_group_findings: \"Findings\""),
+        ("shortcuts_group_timeline: \"时间线\"", "shortcuts_group_timeline: \"Timeline\""),
+        ("shortcuts_group_text: \"文本工具\"", "shortcuts_group_text: \"Text tools\""),
+        ("shortcuts_group_nav: \"菜单与列表\"", "shortcuts_group_nav: \"Menus & lists\""),
+        ("menu_help_shortcuts: \"快捷键\"", "menu_help_shortcuts: \"Keyboard shortcuts\""),
+        ("menu_help_shortcuts_title: \"快捷键（?）\"", "menu_help_shortcuts_title: \"Keyboard shortcuts (?)\""),
+        ("shortcuts_global_search: \"聚焦功能搜索\"", "shortcuts_global_search: \"Focus feature search\""),
+        ("shortcuts_global_run: \"开始分析\"", "shortcuts_global_run: \"Start analysis\""),
+        ("shortcuts_global_help: \"打开快捷键帮助\"", "shortcuts_global_help: \"Open keyboard shortcuts help\""),
+        ("shortcuts_findings_sort: \"在可排序表头上切换升序 / 降序 / 默认排序\"", "shortcuts_findings_sort: \"Toggle ascending / descending / default sort on a sortable header\""),
+        ("shortcuts_timeline_cancel: \"取消缩放或正在进行的框选拖拽\"", "shortcuts_timeline_cancel: \"Clear zoom or cancel an in-progress drag selection\""),
+        ("shortcuts_text_run: \"在文本工具输入框中执行当前工具（不触发全局开始分析）\"", "shortcuts_text_run: \"Run the current text tool from its input (does not trigger global Start)\""),
+        ("shortcuts_text_buttons: \"复制结果、交换输入/输出、清空输入与输出\"", "shortcuts_text_buttons: \"Copy the result, swap input/output, clear input and output\""),
+    ] {
+        assert!(
+            zh_section.contains(zh_text),
+            "zh dictionary is missing expected shortcut text: {zh_text}"
+        );
+        assert!(
+            en_section.contains(en_text),
+            "en dictionary is missing expected shortcut text: {en_text}"
+        );
+    }
+
+    for marker in [
+        ".shortcuts-help {",
+        ".shortcuts-group {",
+        ".shortcuts-group > h4 {",
+        ".shortcuts-list {",
+        ".shortcuts-row {",
+        "grid-template-columns: minmax(0, 156px) minmax(0, 1fr);",
+        ".shortcuts-keys {",
+        ".shortcuts-keys kbd {",
+        "border: 1px solid var(--control-border);",
+        "background: var(--panel);",
+        "color: var(--text);",
+        ".shortcuts-desc {",
+        "overflow-wrap: anywhere;",
+        "min-width: 0;",
+    ] {
+        assert!(
+            STYLE_CSS.contains(marker),
+            "style.css is missing shortcuts help marker {marker}"
+        );
+    }
+    let css_start = STYLE_CSS
+        .find(".shortcuts-help {")
+        .expect("missing shortcuts CSS");
+    let css_end = STYLE_CSS[css_start..]
+        .find(".smb-detail {")
+        .map(|offset| css_start + offset)
+        .unwrap_or(STYLE_CSS.len());
+    let shortcuts_css = &STYLE_CSS[css_start..css_end];
+    for token in [
+        "var(--accent)",
+        "var(--text)",
+        "var(--muted)",
+        "var(--panel)",
+        "var(--surface-2)",
+        "var(--line-soft)",
+        "var(--control-border)",
+    ] {
+        assert!(
+            shortcuts_css.contains(token),
+            "shortcuts help CSS should use theme token {token} for light/dark readability"
+        );
+    }
+    assert!(
+        !shortcuts_css.contains('#'),
+        "shortcuts help CSS should not hard-code hex colors"
+    );
+
+    let mobile_start = STYLE_CSS
+        .find("@media (max-width: 560px)")
+        .expect("missing mobile breakpoint");
+    let mobile_end = STYLE_CSS[mobile_start..]
+        .find("@media (prefers-reduced-motion: reduce)")
+        .expect("missing reduced motion breakpoint")
+        + mobile_start;
+    let mobile = &STYLE_CSS[mobile_start..mobile_end];
+    for marker in [
+        ".shortcuts-row {",
+        "grid-template-columns: minmax(0, 1fr);",
+        ".shortcuts-keys { font-size: 10.5px; line-height: 1.7; }",
+        ".shortcuts-desc { font-size: 11.5px; }",
+    ] {
+        assert!(
+            mobile.contains(marker),
+            "style.css mobile breakpoint is missing shortcuts marker {marker}"
+        );
+    }
+    assert!(STYLE_CSS.contains("button:focus-visible"));
+}
