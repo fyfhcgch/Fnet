@@ -7,7 +7,7 @@ use base64::Engine;
 use common::*;
 use flate2::write::{GzEncoder, ZlibEncoder};
 use flate2::Compression;
-use fnet_web::build_router;
+use fnet_web::{build_router, compare_csv, compare_html};
 use serde_json::json;
 use std::io::Write;
 
@@ -547,6 +547,8 @@ async fn compare_export_csv_html_headers_and_errors_contract() {
         .map(|key| default_body[key].as_array().unwrap().len())
         .sum::<usize>();
     assert_eq!(csv.matches("\r\n").count(), expected_rows, "{csv}");
+    // The HTTP export is produced by the shared renderer the CLI also uses.
+    assert_eq!(csv, compare_csv(&default_body), "{csv}");
 
     // HTML export: self-contained report, escaping, CSP and headers.
     let (status, headers, bytes) = get(
@@ -589,6 +591,22 @@ async fn compare_export_csv_html_headers_and_errors_contract() {
     assert!(!html.contains("<script"), "{html}");
     assert!(!html.contains("<img"), "{html}");
     assert!(!html.contains("http://") && !html.contains("https://"), "{html}");
+    // Same renderer as the CLI, ignoring only the generated timestamp.
+    let normalize_generated = |text: &str| -> String {
+        let Some(start) = text.find("生成时间：") else {
+            return text.to_string();
+        };
+        let after = start + "生成时间：".len();
+        let Some(end) = text[after..].find("</div>") else {
+            return text.to_string();
+        };
+        format!("{}<TIME>{}", &text[..after], &text[after + end..])
+    };
+    assert_eq!(
+        normalize_generated(&html),
+        normalize_generated(&compare_html(&default_body)),
+        "HTTP HTML export diverged from shared compare_html"
+    );
 
     // Empty sections, case-insensitive format names and self-comparison.
     let (status, headers, bytes) = get(
