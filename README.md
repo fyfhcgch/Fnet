@@ -109,7 +109,7 @@ fnet -C capture.pcapng --features checkBox_30 --rules rules.yar
 fnet --resume <job-id>
 fnet --compare <base-job-id> <target-job-id> --json
 
-# MCP stdio 服务器：把功能列表/分析/findings/帧上下文/跟随流/报告/对比/续跑/历史暴露为 MCP 工具（JSON-RPC 2.0）
+# MCP stdio 服务器：把功能列表/分析/findings/帧上下文/跟随流/报告/对比/续跑/历史/文本解码暴露为 10 个 MCP 工具（JSON-RPC 2.0）
 fnet --mcp
 # 预载默认抓包或日志，analyze 工具可省略 pcap_path
 fnet --mcp capture.pcapng
@@ -201,8 +201,9 @@ YARA 子集、逐行正则与 JSON 规则格式。
 ### 任务对比与断点续跑
 
 `GET /api/compare?base=<id>&target=<id>` 会对比两个任务的 findings，返回
-`added`/`removed`/`common` 与按类别统计；WebUI 的“对比两个任务”与
-`--compare` 使用同一实现。任务在功能边界保存 `completed` 与
+`added`/`removed`/`common` 与按类别统计；`format=csv|html` 可导出 RFC 4180 CSV
+或带严格 CSP 的自包含 HTML 报告（默认 `json` 不变）。WebUI 的“对比两个任务”
+与 `--compare` 使用同一实现，弹窗中可复制摘要并下载 CSV/HTML。任务在功能边界保存 `completed` 与
 `feature_status`，因此暂停后可以“继续”或 `--resume` 从断点恢复；`--shards N`
 会按帧区间真正并行切分可分片功能（当前为 `text_scan.keyword_scan`，跨帧关联、
 流重组与解密类处理器保持整包执行），合并结果保持全局帧号与 findings 一致，全局
@@ -290,17 +291,17 @@ Fnet/
 
 ```bash
 cd rust
-cargo test --workspace --locked   # 588 项单元/集成/契约/快照测试
+cargo test --workspace --locked   # 596 项单元/集成/契约/快照测试
 cargo build --release --workspace --locked  # 产物：rust/target/release/fnet
 cd ..
 node --check rust/webui/static/app.js
 ```
 
-Rust 测试共 588 项：核心基础设施 164 项（含解析器健壮性 9 项与管道安全 4 项）、
+Rust 测试共 596 项：核心基础设施 164 项（含解析器健壮性 9 项与管道安全 4 项）、
 功能处理器与协议/加解密单元测试 309 项 + 日志健壮性 2 项、快照/样例断言 13 项
-（oracle 3、shards 6、w1f 4）、WebUI 79 项（单元 51 + API 契约 9 + MCP 契约 4 +
-跟随流契约 2 + Host/Origin 3 + 管道安全 3 + 静态契约 7）、CLI 18 项（单元 3 +
-契约 12 + smoke 2 + shards 1）、fnet-bench 3 项。CI 在 ubuntu-24.04 上安装 `tshark` 后
+（oracle 3、shards 6、w1f 4）、WebUI 87 项（单元 53 + API 契约 10 + MCP 契约 5 +
+跟随流契约 2 + Host/Origin 3 + 管道安全 3 + 响应加固 3 + 静态契约 8）、CLI 18 项
+（单元 3 + 契约 12 + smoke 2 + shards 1）、fnet-bench 3 项。CI 在 ubuntu-24.04 上安装 `tshark` 后
 运行 `cargo test --workspace --locked`、release 构建与 CLI 冒烟；macOS arm64 与
 Windows x86_64 runner 做 release 构建与 CLI 冒烟；Docker job 构建并冒烟镜像。
 标签 `v*` 或手动触发 `Release` workflow 会为 Linux x86_64、macOS x86_64/aarch64、

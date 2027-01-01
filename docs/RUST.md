@@ -4,7 +4,7 @@ Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet`），覆盖
 **57 个复选框功能**、9 个 `protocols.*` 协议处理器与 7 个额外处理器（共 73 个
 已注册 handler），以及 WebUI HTTP API、MCP stdio、PCAP-over-IP 与实时抓包。
 
-> 功能覆盖与输出契约由 `cargo test --workspace --locked` 的 588 项单元/集成/
+> 功能覆盖与输出契约由 `cargo test --workspace --locked` 的 596 项单元/集成/
 > 契约/快照测试与 `tests/data` 样例夹具校验；仓库只包含 Rust 实现、WebUI 前端
 > 静态资源与抓包夹具。
 
@@ -14,7 +14,7 @@ Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet`），覆盖
 
 ```bash
 cd rust
-cargo test --workspace --locked        # 588 项单元/集成/契约/快照测试
+cargo test --workspace --locked        # 596 项单元/集成/契约/快照测试
 cargo build --release --workspace --locked  # 产物：rust/target/release/fnet
 cd ..
 
@@ -61,7 +61,7 @@ FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet --pcap-over-ip 18000
   热点路径含 `query_cache.rs`（进程级有界 tshark 查询缓存）与
   `streams.rs`/`stream.rs`（流重组缓存）。
 - `fnet-web`：axum WebUI HTTP API（`X-Fnet-Token` / `?token=` 鉴权、
-  `/api/health` 与静态资源公开、CSP nonce 注入）、MCP stdio（9 个工具）、
+  `/api/health` 与静态资源公开、CSP nonce 注入）、MCP stdio（10 个工具）、
   PCAP-over-IP 流式接收、实时抓包、任务控制、findings/report/ZIP 流式响应与
   后端缓存、gzip/zlib 解码。
 - `fnet-cli`：`fnet` 二进制，参数解析、无界面运行、WebUI 启动与退出码。
@@ -117,10 +117,10 @@ x86_64，24 线程，tshark 5.0.1，独立 `FNET_HOME`，`tshark_cache=0`，3 �
   分页与截断）、`GET /api/report`（md/html/txt，章节筛选）、`GET /api/packet`
   （帧上下文与 pcapng 片段）、`GET /api/stream`（按帧跟随 TCP/UDP 流，ascii/raw，
   4 MiB 截断上限）、`GET /api/log`；
-- 分析辅助：`GET /api/compare`、`GET /api/topology`、`GET/POST /api/annotations`、
+- 分析辅助：`GET /api/compare`（JSON/CSV/HTML 导出）、`GET /api/topology`、`GET/POST /api/annotations`、
   `GET /api/smb/hints`、`POST /api/smb/decrypt`、`GET/POST /api/crack`、
   `GET/POST /api/ntlmcrack` 及 cancel、`POST /api/replay`、`POST /api/decode`
-  （Base64/Hex/URL/Gzip/Zlib）、`POST /api/payload/crack`；
+  （Base64/Hex/URL/Gzip/Zlib，输入上限 2 MiB UTF-8 字节）、`POST /api/payload/crack`；
 - 菜单动作：`POST /api/action`（统计 `ports`/`http_uri`/`ip`/`hierarchy`/
   `timeline`/`topology`/`protocol`/`timeline_packets` 与日志统计 `timeline`/
   `hierarchy`/`ip`/`entities`/`topology`/`protocol`/`timeline_packets`、
@@ -131,12 +131,15 @@ x86_64，24 线程，tshark 5.0.1，独立 `FNET_HOME`，`tshark_cache=0`，3 �
   自动收尾）；
 - MCP stdio：`fnet --mcp` 暴露 `list_features`、`analyze`、`get_findings`、
   `get_packet`、`follow_stream`、`compare_jobs`、`get_report`、`resume_job`、
-  `list_jobs` 9 个工具；
+  `list_jobs`、`decode` 10 个工具；
 - PCAP-over-IP：`fnet --pcap-over-ip PORT` 校验 pcap/pcapng 流、流式落盘
   `<FNET_HOME>/cache/pcap-over-ip/`（512 MiB 上限，失败/截断清理）并自动创建
   分析任务。
 - 安全与缓存：所有 HTTP 响应带 `X-Content-Type-Options: nosniff`、
-  `Referrer-Policy: no-referrer`、`X-Frame-Options: DENY`、`Permissions-Policy`；
+  `Referrer-Policy: no-referrer`、`X-Frame-Options: DENY`、`Permissions-Policy`、
+  `Cross-Origin-Resource-Policy: same-origin`、`Cross-Origin-Opener-Policy: same-origin`、
+  `X-Permitted-Cross-Domain-Policies: none`；JSON 请求体上限 4 MiB（超限 413），
+  文本解码输入上限 2 MiB（UTF-8 字节，超限 400）；
   `/api/*`、`/`、`/index.html` 为 `Cache-Control: no-store`，`/static/*` 与
   `/favicon.ico` 使用 `no-cache` + ETag（`If-None-Match` 返回 304）；CSP 增加
   `frame-ancestors 'none'`。Host/Origin 中间件在回环绑定下仅允许
@@ -180,7 +183,7 @@ x86_64，24 线程，tshark 5.0.1，独立 `FNET_HOME`，`tshark_cache=0`，3 �
 - 需要 Rust stable 与 `tshark`；依赖已提交 `rust/Cargo.lock`，可锁定构建。
 - CI（`.github/workflows/ci.yml`）：
   - `Rust workspace`：ubuntu-24.04 安装 tshark 后执行
-    `cargo test --workspace --locked`（588 项）、`cargo build --release --workspace
+    `cargo test --workspace --locked`（596 项）、`cargo build --release --workspace
     --locked` 与 `fnet` CLI 冒烟（`--list-features`、`tests/data/http_ntlm.pcap`）；
   - `cross-platform`：macOS arm64 与 Windows x86_64 原生 runner 执行 release 构建
     与 `--version`/`--list-features`/`--doctor` 冒烟；
