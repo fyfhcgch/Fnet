@@ -5113,6 +5113,8 @@ mod tests {
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 
+    static UPLOAD_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     fn isolate_home() {
         static HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
         let home = HOME.get_or_init(|| {
@@ -5508,6 +5510,7 @@ mod tests {
 
     #[tokio::test]
     async fn upload_raw_and_multipart_and_suffix_validation() {
+        let _upload_guard = UPLOAD_TEST_LOCK.lock().await;
         let (dir, state) = test_state();
         let router = build_router(state.clone());
         let raw = b"hello\n";
@@ -5778,6 +5781,7 @@ mod tests {
 
     #[tokio::test]
     async fn config_hot_reload_and_uploaded_fancy_rules_apply_to_new_jobs() {
+        let _upload_guard = UPLOAD_TEST_LOCK.lock().await;
         let (dir, state) = test_state();
         let router = build_router(state.clone());
         let rules_text = "look = password=(?=secret)secret\nback = (\\w+)=\\1\n";
