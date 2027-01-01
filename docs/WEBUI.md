@@ -64,7 +64,10 @@ fnet access.log --features checkBox_61,checkBox_64
   no-store`；`/static/*` 与 `/favicon.ico` 使用 `no-cache` + ETag（`If-None-Match`
   返回 304）；客户端 `Accept-Encoding` 允许时，静态资源与 ≥1 KiB 的 JSON API
   响应使用 gzip 压缩（`Content-Encoding: gzip`、`Vary: Accept-Encoding`，gzip
-  使用独立的 `-gzip` ETag 避免跨编码 304；流式响应、小响应、错误与二进制下载不压缩）；CSP 含 `frame-ancestors 'none'`。
+  使用独立的 `-gzip` ETag 避免跨编码 304；流式响应、小响应、错误与二进制下载不压缩）；
+  静态资源按路径缓存 identity/gzip 字节与元数据（最多 32 条 / 8 MiB LRU，文件
+  mtime/len 变化自动失效），命中缓存后无需重复读文件/压缩，`If-None-Match` 可直接
+  返回 304；CSP 含 `frame-ancestors 'none'`。
 - **Host/Origin 防护**：回环绑定仅允许 `localhost`/`127.0.0.1`/`[::1]`（可带端口），
   拒绝 `evil.com` 等 Host 以阻断 DNS rebinding；非 GET 写请求的 Origin 必须与
   Host 一致并拒绝 `Sec-Fetch-Site: cross-site`。非回环绑定默认兼容任意 Host，
@@ -382,7 +385,10 @@ curl -H "X-Fnet-Token: $TOKEN" \
 `status` 取 `confirmed`（已确认）/ `false_positive`（误报）/ `starred`（星标），
 并附带一段自由备注。标注持久化到任务目录的 `annotations.json`，
 `GET /api/findings` 会把 `annotation` 字段合并回对应条目；
-`/api/compare` 的 diff 逻辑保持不变。结果表默认按时间倒序
+`/api/compare` 的 diff 逻辑保持不变。分析结果筛选栏提供标注状态下拉框
+（全部 / 无标注 / 已确认 / 误报 / 星标，选项实时显示数量），与类别、级别、搜索
+组合筛选；每行摘要旁显示紧凑标注 badge（已确认/误报/星标/备注），保存或清除
+标注后 badge、计数与筛选结果实时更新；CSV/JSON 导出仍为全量任务口径。结果表默认按时间倒序
 （`capture` 抓包侧时间优先，其次记录时间，相同时间按发现顺序倒序），
 点击帧号可直接打开数据包详情。
 
