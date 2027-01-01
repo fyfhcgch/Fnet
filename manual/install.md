@@ -131,7 +131,8 @@ FNET_HOME=/tmp/fnet-scratch fnet --no-browser
 
 ## 常用配置项
 
-配置文件是普通 INI，改完重启生效：
+配置文件是普通 INI；WebUI 的 `POST /api/config` 会热更新到后续任务与 tshark
+设置，直接编辑文件后重启进程生效：
 
 | 键 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -141,6 +142,8 @@ FNET_HOME=/tmp/fnet-scratch fnet --no-browser
 | `tshark_cache` | `1` | 按抓包与字段集缓存解析结果 |
 | `tshark_max_rows` | `2000000` | 单次提取的最大行数 |
 | `tshark_max_field_kb` | `256` | 单个字段的最大字节数 |
+| `tshark_max_concurrency` | `0` | tshark 并发上限（0=自动 `min(CPU, 8)`） |
+| `feature_parallelism` | `0` | 功能并行度（0=自动 `min(CPU, 8)`） |
 
 ## 可选工具
 

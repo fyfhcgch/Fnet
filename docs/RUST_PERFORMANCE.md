@@ -1,7 +1,6 @@
 # Rust 性能基准
 
-本页记录 `fnet` 在合成输入上的实测耗时与峰值 RSS（迁移阶段基准数据；合成
-输入生成脚本已随重构清理）。
+本页记录 `fnet` 在合成输入上的实测耗时与峰值 RSS，以及 C 波性能优化的前后对比。
 
 ## 运行环境
 
@@ -11,26 +10,69 @@
 | platform | Linux-7.3.9-zen1-1-zen-x86_64-with-glibc2.44 |
 | cpu_count | 24 |
 | tshark | TShark (Wireshark) 5.0.1 |
-| 构建 | `cargo build --release --workspace`（LTO thin，codegen-units=1） |
-| 测量时间 | 2026-12-31 |
+| 构建 | `cargo build --release --workspace --locked`（LTO thin，codegen-units=1） |
+| 测量时间 | 2027-01-01 |
 
 ## 方法
 
 - 合成抓包为 1200 字节 UDP 包（含 DNS、明文与二进制载荷）；合成日志为确定性
-  auth/ceph 风格文本日志。
-- 每次测量在独立子进程与独立 `FNET_HOME` 中运行 `fnet`，`config.ini` 写入
-  `tshark_cache = 0`。
+  auth/ceph 风格文本日志。测试夹具：10 MB / 100 MB 抓包与 64 MB 日志。
+- 每次测量在独立子进程与独立 `FNET_HOME` 中运行 release 版 `fnet`，
+  `config.ini` 写入 `tshark_cache = 0`（关闭磁盘缓存，仍启用进程内缓存）。
 - 计时为整个 CLI 调用的墙钟时间（含 tshark 解析、报告与结果落盘）；峰值 RSS 取
-  `resource.getrusage` 的 `RUSAGE_CHILDREN`/`RUSAGE_SELF` 最大值。
+  `getrusage(RUSAGE_CHILDREN)` 的 `ru_maxrss`；每个场景取 3 次运行的中位数。
+- 同一台机器重复运行会有波动；不同批次的基线（迁移阶段 vs C 波各 PR）不完全相同，
+  下表分别标注。
 
-## 结果
+## 最终基准（合并全部 B/A/C/D 波后，master 实测）
 
-| 输入 | 大小 | 功能 | Rust 耗时 | Rust 峰值 RSS | findings |
+| 输入 | 大小 | 功能 | 中位耗时 | 峰值 RSS | findings |
 | --- | ---: | --- | ---: | ---: | ---: |
-| `pcap-10mb` | 10 MB | `checkBox_10,checkBox_30` | 462 ms | 161.2 MB | 210 |
-| `pcap-100mb` | 100 MB | `checkBox_10,checkBox_30` | 1.56 s | 317.6 MB | 210 |
-| `log-64mb` | 64 MB | `checkBox_61,checkBox_62,checkBox_63,checkBox_64` | 1.70 s | 308.1 MB | 32 |
+| `bench-10mb.pcap` | 10 MB | `checkBox_10` | 194 ms | 132 MB | 210 |
+| `bench-10mb.pcap` | 10 MB | `checkBox_10,checkBox_30` | 315 ms | 160 MB | 210 |
+| `bench-100mb.pcap` | 100 MB | `checkBox_10` | 214 ms | 131 MB | 210 |
+| `bench-100mb.pcap` | 100 MB | `checkBox_10,checkBox_30` | 1.30 s | 320 MB | 210 |
+| `bench-64mb.log` | 64 MB | `checkBox_61,checkBox_62,checkBox_63,checkBox_64` | 0.97 s | 244 MB | 32 |
 
-说明：`checkBox_10` 在 Rust 版中默认使用原生流式 pcap 扫描（无法原生还原的协议
-自动回退 tshark）；日志功能使用内置解析器与缓存，不依赖 tshark。同一台机器重复
-运行会有波动。
+说明：
+
+- `checkBox_10` 默认使用原生流式 pcap 扫描（无法原生还原的协议自动回退 tshark），
+  命中达到 `max_hits` 上限会提前停止，因此 100 MB 抓包与 10 MB 抓包耗时接近。
+- `checkBox_30`（HTTP 数据提取）会先做协议前置探测；夹具包含未知 UDP 端口，出于
+  不遗漏 UDP 隧道内层 HTTP 的保守策略会启动一次 tshark 协议探测，因此 100 MB
+  组合耗时明显高于单独 `checkBox_10`。纯日志功能使用内置解析器，不依赖 tshark。
+- 旧版迁移基线（同一台机器）：10 MB 组合 462 ms / 161.2 MB、100 MB 组合
+  1.56 s / 317.6 MB、64 MB 日志 1.70 s / 308.1 MB。
+
+## C 波优化前后对比
+
+各 PR 的基线随合并顺序不同，以下数字来自对应 PR 的独立基准；最终综合效果以上表
+master 实测为准。
+
+| 优化（PR） | 场景 | 优化前 | 优化后 | 提升 |
+| --- | --- | ---: | ---: | ---: |
+| 原生 pcap/日志扫描（#12） | 10 MB 抓包 `checkBox_10,checkBox_30` | 325 ms | 204 ms | 1.59x |
+| 原生 pcap/日志扫描（#12） | 100 MB 抓包 `checkBox_10,checkBox_30` | 1410 ms | 222 ms | 6.34x |
+| 原生 pcap/日志扫描（#12） | 64 MB 日志 `checkBox_61..64` | 1456 ms | 856 ms | 1.70x |
+| 原生 pcap/日志扫描（#12） | 100 MB 抓包 `checkBox_10` 无命中 | 2263 ms | 1063 ms | 2.13x |
+| 功能并行调度 / tshark 缓存（#11） | 合成 10 MB `--all`（冷缓存） | 25.2 s | 6.82 s | 3.70x |
+| 功能并行调度 / tshark 缓存（#11） | `http_ntlm.pcap --all` | 2.37 s | 1.03 s | 2.29x |
+| 功能并行调度 / tshark 缓存（#11） | `dns_arp_icmp.pcap --all` | 1.52 s | 0.91 s | 1.68x |
+| 功能并行调度 / tshark 缓存（#11） | `ftp_smtp_telnet.pcap --all` | 1.99 s | 0.91 s | 2.18x |
+| WebUI 后端（#14） | `findings-live`（3.46 MB 响应） | 28.8 ms | 1.78 ms | 16.2x |
+| WebUI 后端（#14） | `report-live-md`（1.12 MB 响应） | 30.3 ms | 0.05 ms | 606x |
+| WebUI 后端（#14） | `download-zip-32mb`（32 MB ZIP） | 75.8 ms | 4.21 ms | 18.0x |
+| 功能热点（#13） | 合成 10 MB 混合协议 `--all`（冷） | 48.9 s | 24.5 s | ~2.0x |
+| 功能热点（#13） | 合成 10 MB 混合协议 `--all`（暖） | 16.5 s | 4.73 s | ~3.5x |
+| 功能热点（#13） | 140 个夹具合并 10 MB pcapng `--all`（冷） | 27.9 s | 15.6 s | ~1.8x |
+| 功能热点（#13） | 140 个夹具合并 10 MB pcapng `--all`（暖） | 2.79 s | 2.26 s | ~1.2x |
+
+补充说明：
+
+- C1 的 100 MB 组合 222 ms 数据采集于 UDP 隧道保守回退修复之前；最终 master 为
+  不遗漏隧道内层 HTTP，保留未知 UDP 端口触发 tshark 协议探测的行为，实测
+  `checkBox_10,checkBox_30` 为 1.30 s、单独 `checkBox_10` 为 214 ms。
+- C4 的 `smb_password` 热点在缓存预热后从约 11.77 s 降到约 0.01 s。
+- 并行调度与缓存由 `feature_parallelism`、`tshark_max_concurrency`（默认 `0` =
+  自动 `min(CPU, 8)`）、任务级 tshark 内存缓存（32 MB / 256 条）、进程级查询缓存
+  （64 项 / 160 MiB）与流重组缓存（8 项 / 192 MiB）控制，均为有界缓存。

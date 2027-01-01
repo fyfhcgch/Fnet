@@ -34,16 +34,26 @@ fnet access.log --features checkBox_61,checkBox_64
 
 - **视觉风格**：暖中性色 + 陶土红强调色，参考 EBCTFCodeBox 的 Material 3
   取向（胶囊按钮、圆角卡片、内联 SVG 线性图标），不加载外部字体或图标资源。
-- **响应式**：`>1100px` 双栏；`≤1100px` 顶栏收紧；`≤900px` 侧栏与主区
-  上下堆叠；`≤560px` 单列、按钮全宽。
-- **主题**：暖夜、暖昼、浅樱、暮玫、莓紫五套配色，选择保存在
-  `localStorage`。浅色主题自动切换 `--on-accent`，保证主按钮文字对比度。
+- **响应式**：`>1100px` 双栏；`≤1100px` 顶栏收紧；`≤960px` 侧栏改为可
+  键盘操作的抽屉、顶部菜单相对顶栏定位不溢出（390px 视口无横向滚动）；
+  `≤560px` 单列、按钮全宽。
+- **主题**：暖夜、暖昼、浅樱、暮玫、莓紫五套高对比配色（关键文本 ≥4.5:1、
+  控件边框 ≥3:1），选择保存在配置与 `localStorage`；浅色主题自动切换
+  `--on-accent`，修复 flag-chip、focus ring 与浅色拓扑色板对比度。
 - **全局搜索**：顶栏搜索框匹配功能名称、说明、分类
-  与 handler；命中时自动展开分组并显示匹配数量，按 `/` 可快速聚焦。
+  与 handler；命中时自动展开分组并显示匹配数量，按 `Ctrl+K` 或 `/` 聚焦。
   常用功能会出现在“最近使用”快捷标签中。
-- **语言切换**：顶栏下拉框切换中文 / English。界面外壳、功能标题、功能说明
-  与分类名使用 `title_en` / `description_en` / `name_en`，语言选择写入配置并
-  持久化；日志与报告保持中文，保证证据文本在不同语言下一致。
+- **语言切换**：顶栏下拉框切换中文 / English，覆盖菜单、设置、toast、结果表、
+  历史、批量、图表、主题名与 aria/title/placeholder；日志、finding 证据与报告
+  正文保持中文，语言选择写入配置并持久化。
+- **键盘与可访问性**：顶栏菜单支持 Enter/Space 打开与方向键/Home/End/Esc 导航；
+  弹窗与移动抽屉有焦点陷阱、`inert` 与关闭焦点归还；findings 表头支持
+  Enter/Space 排序并维护 `aria-sort`，全选支持 `indeterminate`；时间线支持
+  `+`/`-`/`0`/方向键/Esc 与拖拽框选，拓扑节点可键盘下钻；全局快捷键
+  `Ctrl+K` 搜索、`Ctrl+Enter` 开始分析、`Esc` 关闭弹窗/取消拖拽。
+- **前端性能与状态保持**：日志过滤正则/高亮器单次编译 + DocumentFragment
+  批量渲染；findings 过滤/排序缓存并按虚拟滚动只渲染可视行；切换标签页保留
+  筛选、页码、选择与滚动位置；大 Flag 场景 Flag 汇总条内部滚动。
 - **上传进度与取消**：大文件上传使用 `XMLHttpRequest.upload.onprogress`
   显示百分比，按 `Esc` 或再次选择文件可中止，服务端会清理未完成的临时文件。
 - **暂停 / 继续**：运行中可点击“暂停”，任务在当前功能结束后停在功能边界并
@@ -51,8 +61,9 @@ fnet access.log --features checkBox_61,checkBox_64
 - **任务对比**：“任务历史”里的“对比两个任务”选择基准与目标任务，调用
   `/api/compare` 展示新增与消失的凭据、哈希、flag 等结构化结果。
 - **自定义规则**：“设置 → 自定义规则…”导入 YARA 子集或逐行正则规则文件，
-  命中结果写入 findings 的“自定义规则”类别并进入报告；路径保存为
-  `paths.rules_file`，CLI 也可用 `--rules` 临时覆盖。
+  支持前后向断言与反向引用（`fancy-regex` 兼容层），命中结果写入 findings 的
+  “自定义规则”类别并进入报告；路径保存为 `paths.rules_file`，CLI 也可用
+  `--rules` 临时覆盖。
 - **实时抓包**：工具栏“实时抓包”选择网卡与 BPF 过滤器，通过 tshark 写入
   `<cache>/live/`；停止后可直接把结果提交给当前勾选的功能进行分析。
 - **任务历史**：完成的任务写入 `~/.cache/fnet/jobs/<id>/job.json`，可在
@@ -137,7 +148,7 @@ fnet access.log --features checkBox_61,checkBox_64
 | GET | `/api/health` | `{"ok":true,"version":"..."}`，无需 token |
 | GET | `/api/meta` | 功能、分类、主题、工具、配置、路径、`initial` |
 | GET | `/api/config` | 当前配置快照 |
-| POST | `/api/config` | 保存某个 section 的键值 |
+| POST | `/api/config` | 保存某个 section 的键值；热更新到后续任务与 tshark 设置（无需重启） |
 | GET | `/api/jobs` | 任务列表 |
 | GET | `/api/jobs/<id>?cursor=N` | 任务状态、增量日志、产出列表 |
 | POST | `/api/jobs/<id>/cancel` | 取消任务 |

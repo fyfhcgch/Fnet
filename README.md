@@ -51,9 +51,12 @@ fnet --doctor                        # 检查 tshark / java / hashcat 等
 fnet --list-features                 # 列出 57 个功能与复选框编号
 ```
 
-WebUI 顶栏可切换中文 / English；大文件上传显示进度并可按 `Esc` 取消，
-分析过程中可在功能边界暂停/继续，也可在“任务历史”里对比两个任务的结果。
-工具栏的“实时抓包”会枚举 `tshark -D` 的网卡，停止后可直接送入分析。
+WebUI 顶栏可切换中文 / English（菜单、设置、结果表、历史、批量、图表、提示与
+可访问性标签均已翻译，抓包证据与报告正文保持中文）；大文件上传显示进度并可按
+`Esc` 取消，分析过程中可在功能边界暂停/继续，也可在“任务历史”里对比两个任务
+的结果。工具栏的“实时抓包”会枚举 `tshark -D` 的网卡，停止后可直接送入分析。
+常用快捷键：`Ctrl+K` 聚焦功能搜索，`Ctrl+Enter` 开始分析，`Esc` 关闭弹窗/取消
+拖拽；顶栏菜单、结果表头排序、时间线缩放/平移/框选与拓扑节点均支持键盘操作。
 
 ### 3. 无界面分析
 
@@ -88,7 +91,7 @@ fnet -C capture.pcapng --features checkBox_37 \
 # 机器可读输出（任务、findings、统计、产出）
 fnet -C capture.pcapng --features checkBox_10 --json
 
-# 无状态功能按帧区间分片；已知 WPA PSK / Kerberos 密钥时直接解密
+# 可分片功能（关键字扫描）按帧区间并行分片；已知 WPA PSK / Kerberos 密钥时直接解密
 fnet -C capture.pcapng --features checkBox_10 --shards 4
 fnet -C wifi.pcap --features checkBox_18 --wpa-psk 'password'
 fnet -C krb5.pcap --features checkBox_45 --keytab /etc/krb5.keytab
@@ -120,10 +123,13 @@ fnet --pcap-over-ip 18000 --features checkBox_10
 `report.txt`、`report.md`、`report.html` 与结构化结果
 `findings.json` / `findings.csv` 的路径。
 
-tshark 字段提取默认启用磁盘缓存与超时重试，可通过 `config.ini` 的
-`tshark_cache`、`tshark_retry`、`tshark_timeout`、`tshark_max_field_kb`、
-`tshark_max_rows` 调整缓存与内存上限。磁盘缓存默认上限 **512 MB / 14 天**，
-超出后按最近最少使用自动淘汰，也可随时手动清理：
+tshark 字段提取默认启用磁盘缓存、内存查询缓存与超时重试，可通过 `config.ini`
+的 `tshark_cache`、`tshark_retry`、`tshark_timeout`、`tshark_max_field_kb`、
+`tshark_max_rows`、`tshark_max_concurrency`、`feature_parallelism` 调整缓存、
+并发与内存上限（并发设为 0 时自动取 `min(CPU, 8)`；进程内查询缓存上限 64 项 /
+160 MiB，流重组缓存 8 项 / 192 MiB）。磁盘缓存默认上限 **512 MB / 14 天**，
+超出后按最近最少使用自动淘汰，也可随时手动清理。WebUI 的 `POST /api/config`
+更新会热生效到后续任务与 tshark 设置，无需重启：
 
 ```bash
 fnet --clean-cache
@@ -136,9 +142,9 @@ fnet --clean-cache
 | 区域       | 说明                                                                                                             |
 | ---------- | ---------------------------------------------------------------------------------------------------------------- |
 | 左侧功能栏 | 57 个功能按 14 个分类折叠展示，可全选/全不选                                                                 |
-| 顶部       | 全局功能搜索、文件/统计/设置/工具菜单、tshark 状态、语言切换、主题切换                                           |
+| 顶部       | 全局功能搜索、文件/统计/设置/工具/专项功能/帮助菜单、tshark 状态、中英文切换、五套主题切换                         |
 | 主区域     | 分析日志、分析结果、产出文件、批量队列、统计图表、任务历史、文本工具、关于                                        |
-| 分析结果   | 凭据、哈希、flag、导出文件等汇总为表格：新增“时间”列、默认按时间倒序，支持筛选、搜索、分页、列显示/隐藏、批量复制、按帧号跳转与 CSV 导出 |
+| 分析结果   | 凭据、哈希、flag、导出文件等汇总为表格：新增“时间”列、默认按时间倒序，支持筛选、搜索、分页、虚拟滚动、列显示/隐藏、批量复制、按帧号跳转与 CSV 导出 |
 | 任务历史   | 保存历次分析记录，可回看报告、一键重跑、对比两个任务的 findings diff 或删除                                      |
 | 批量队列   | 一次拖入多个抓包或日志，按并发数排队执行，可暂停/继续、拖拽排序、逐包查看日志、取消并合并报告                        |
 | 统计图表   | 流量时间线、协议分层、Top 会话与会话拓扑；日志任务同样可用（级别分层、Top 实体与「实体统计」维度卡片），时间线支持缩放/框选与点击下钻，图表可导出 SVG/PNG |
@@ -154,9 +160,12 @@ fnet --clean-cache
 任务详情、功能清单、关键发现、完整日志、产出文件与分析参数都可以单独勾选，
 HTML 报告自带样式、无需联网，适合直接交付或打印成 PDF。
 
-界面为响应式布局：窄屏自动堆叠，宽屏保持双栏工作区；视觉上采用暖中性色加
-陶土红强调色（参考 EBCTFCodeBox 的 Material 3 取向），提供暖夜、暖昼、浅樱、
-暮玫、莓紫五套配色，选择会保存在浏览器本地。
+界面为响应式布局：窄屏自动堆叠（≤960px 抽屉侧栏、菜单不溢出），宽屏保持
+双栏工作区；视觉上采用暖中性色加陶土红强调色（参考 EBCTFCodeBox 的 Material 3
+取向），提供暖夜、暖昼、浅樱、暮玫、莓紫五套高对比配色（关键文本 ≥4.5:1、控件
+边框 ≥3:1），选择保存在配置与浏览器本地。弹窗/移动抽屉带焦点陷阱与焦点归还，
+中英文界面覆盖完整，findings 大表使用虚拟滚动（1500 条仅渲染约 15 行 DOM）并
+在切换标签页时保留筛选、页码、选择与滚动位置。
 
 “分析结果”页把日志里值得汇总的内容（凭据、哈希、flag、Webshell/SQL 还原
 结果、导出的文件等）整理成表格：可以按类别与级别筛选、搜索、点击表头排序
@@ -176,8 +185,9 @@ Wireshark 时直接打开对应帧。
 YARA 子集（`strings`/`condition`、`any/all/N of them`、`$a and $b`）。命中
 结果会写入 findings 的“自定义规则”类别（包含规则名、帧号、协议与片段），
 并参与报告、CSV 导出与任务对比。规则文件路径保存在 `paths.rules_file`，
-也可用 `--rules` 为单次任务临时覆盖。依赖前后向断言或反向引用的正则会因 Rust
-`regex` 引擎限制被跳过。
+也可用 `--rules` 为单次任务临时覆盖。规则引擎支持前后向断言与反向引用
+（通过 `fancy-regex` 兼容层，无法编译的规则会给出明确错误/跳过提示），同时保留
+YARA 子集、逐行正则与 JSON 规则格式。
 
 ### 任务对比与断点续跑
 
@@ -185,21 +195,27 @@ YARA 子集（`strings`/`condition`、`any/all/N of them`、`$a and $b`）。命
 `added`/`removed`/`common` 与按类别统计；WebUI 的“对比两个任务”与
 `--compare` 使用同一实现。任务在功能边界保存 `completed` 与
 `feature_status`，因此暂停后可以“继续”或 `--resume` 从断点恢复；`--shards N`
-目前记录分片日志但尚未真正按帧切分，findings 与单分片一致。
+会按帧区间真正并行切分可分片功能（当前为 `text_scan.keyword_scan`，跨帧关联、
+流重组与解密类处理器保持整包执行），合并结果保持全局帧号与 findings 一致，全局
+`max_hits` 按原始命中计数合并，溢出结果流式回放。小夹具下多 tshark 进程启动
+开销可能高于单分片。
 
 ### 性能基准
 
 Rust 版基准见 [`docs/RUST_PERFORMANCE.md`](docs/RUST_PERFORMANCE.md)（Linux
-x86_64，24 线程，tshark 5.0.1）：
+x86_64，24 线程，tshark 5.0.1，独立 `FNET_HOME`、`tshark_cache=0`，3 次中位数）：
 
-| 输入 | 功能 | Rust 耗时 | Rust 峰值 RSS | findings |
+| 输入 | 功能 | 耗时 | 峰值 RSS | findings |
 | --- | --- | ---: | ---: | ---: |
-| 10 MB 抓包 | `checkBox_10,checkBox_30` | 462 ms | 161.2 MB | 210 |
-| 100 MB 抓包 | `checkBox_10,checkBox_30` | 1.56 s | 317.6 MB | 210 |
-| 64 MB 日志 | `checkBox_61..64` | 1.70 s | 308.1 MB | 32 |
+| 10 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 194 ms / 315 ms | 132 / 160 MB | 210 |
+| 100 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 214 ms / 1.30 s | 131 / 320 MB | 210 |
+| 64 MB 日志 | `checkBox_61..64` | 0.97 s | 244 MB | 32 |
 
 Rust 版对 `checkBox_10` 默认走原生流式 pcap 扫描（无法原生还原的协议自动回退
-tshark），日志解析带缓存，协议解析与加解密为原生实现。完整说明见
+tshark），日志解析带缓存；功能并行调度（`feature_parallelism` /
+`tshark_max_concurrency`）、tshark 磁盘/内存/进程查询缓存、TCP 流重组缓存、
+WebUI findings/report/ZIP 流式与指纹缓存进一步降低多特征与大响应耗时。完整数据
+与 C 波前后对比见 [`docs/RUST_PERFORMANCE.md`](docs/RUST_PERFORMANCE.md)，说明见
 [`docs/RUST.md`](docs/RUST.md)。
 
 ## 外部工具
@@ -234,7 +250,8 @@ tshark），日志解析带缓存，协议解析与加解密为原生实现。�
   额外支持 Redis、MongoDB、PostgreSQL、LDAP、SMB2/3、WebSocket 与 HTTP/2。
   Redis/MongoDB/PostgreSQL 会先做 TCP 流重组，再解析 RESP3、OP_MSG/SCRAM/GridFS、
   扩展查询/COPY 等深层协议内容；HTTP/2 内置 HPACK 与 DATA 正文还原，SMB2/3
-  可还原共享、DFS、命名管道与文件内容。
+  可还原共享、DFS、命名管道与文件内容，并支持用密码、NT 哈希或会话密钥解密
+  SMB3 加密流量（WebUI 对话框自动填入线索，或 `POST /api/smb/decrypt`）。
 - **Web 安全**：SQL 注入（含盲注时间/布尔）、Webshell 明文与哥斯拉/冰蝎 3.x/4.x/蚁剑/菜刀/天蝎解密（规则表驱动、请求响应配对、内存马与命令输出还原）、Shiro `rememberMe`（CBC/ECB/GCM）。
 - **认证 / C2**：NTLM 哈希、Kerberos 票据、WinRM、Cobalt Strike Beacon。
 - **工控 / 无线**：Modbus（含写操作统计与**寄存器隐蔽通道检测**——连续寄存器值按大端/小端/低字节拼接出 ASCII 即自动解码并提取 flag）、S7comm、IEC 60870-5-104、MQTT、MMS、OMRON FINS、GOOSE，以及 Wi-Fi EAPOL/PMKID/WPA3/SAE 与 hashcat 22000 命令。
@@ -249,7 +266,7 @@ Fnet/
 │   ├── crates/fnet-features/  57 个复选框功能 + protocols.* + 额外处理器
 │   ├── crates/fnet-web/       axum WebUI API、MCP stdio、PCAP-over-IP、实时抓包
 │   ├── crates/fnet-cli/       fnet 二进制
-│   ├── crates/fnet-bench/     原生 pcap 读取/解码微基准
+│   ├── crates/fnet-bench/     原生 pcap 读取/扫描/日志/解码微基准
 │   ├── assets/                字典、Shiro 密钥、图标、默认配置
 │   └── webui/static/          WebUI 单页前端（app.js / style.css / index.html）
 ├── docs/                  架构、功能、WebUI、安全、Rust 与发布说明
@@ -262,17 +279,21 @@ Fnet/
 
 ```bash
 cd rust
-cargo test --workspace        # 365 项单元/契约/快照测试
-cargo build --release         # 产物：rust/target/release/fnet
+cargo test --workspace --locked   # 491 项单元/集成/契约/快照测试
+cargo build --release --workspace --locked  # 产物：rust/target/release/fnet
 cd ..
 node --check rust/webui/static/app.js
 ```
 
-Rust 测试覆盖核心基础设施（82 项）、功能处理器与协议/加解密单元测试（254 项）、
-快照/样例断言（7 项）、WebUI API/MCP（19 项）与 CLI（3 项），共 365 项。CI 在
-ubuntu-24.04 上安装 `tshark` 后运行 `cargo test --workspace --locked`、release
-构建与 CLI 冒烟，并构建/冒烟测试 Docker 镜像（镜像内同样运行 `fnet` + tshark）。
-GitHub Pages 站点由 `master` 根目录的 `index.md`、`manual/` 与 `_config.yml` 构建。
+Rust 测试共 491 项：核心基础设施 126 项（含解析器健壮性 9 项）、功能处理器与
+协议/加解密单元测试 288 项 + 日志健壮性 2 项、快照/样例断言 13 项（oracle 3、
+shards 6、w1f 4）、WebUI 47 项（单元 36 + API 契约 8 + MCP 契约 3）、CLI 15 项
+（单元 3 + 契约 9 + smoke 2 + shards 1）。CI 在 ubuntu-24.04 上安装 `tshark` 后
+运行 `cargo test --workspace --locked`、release 构建与 CLI 冒烟；macOS arm64 与
+Windows x86_64 runner 做 release 构建与 CLI 冒烟；Docker job 构建并冒烟镜像。
+标签 `v*` 或手动触发 `Release` workflow 会为 Linux x86_64、macOS x86_64/aarch64、
+Windows x86_64 打包二进制 + 资源并上传 GitHub Release（含 SHA256）。GitHub Pages
+站点由 `master` 根目录的 `index.md`、`manual/` 与 `_config.yml` 构建。
 
 ## 许可证
 

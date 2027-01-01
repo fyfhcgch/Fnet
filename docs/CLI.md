@@ -21,7 +21,9 @@ fnet -C capture.pcapng --json                   # 机器可读输出
 “日志分析”分类的 5 项功能，不依赖 `tshark`。
 
 完整参数见 `fnet --help` 与 README 的「无界面分析」一节；
-`--shards` 分片与 `--resume` 断点续跑见 [docs/ARCHITECTURE.md](ARCHITECTURE.md)。
+`--shards N` 对标记 `shardable` 的功能（当前为 `text_scan.keyword_scan`）按帧区间
+真正并行执行，其他跨帧关联/流重组/解密处理器保持整包；`--resume` 断点续跑与分片
+实现见 [docs/ARCHITECTURE.md](ARCHITECTURE.md)。
 
 ## tshark 结果缓存
 
@@ -50,6 +52,12 @@ tshark。缓存按字节和条目数做 LRU 限制（默认 **32 MB / 256 条**�
 同一任务内相同查询的去重，不跨任务、不落盘，不会引入陈旧结果。内存缓存可用
 `config.ini` 的 `[config]` 项 `tshark_mem_cache = 0` 关闭（默认 `1`），
 `tshark_mem_cache_max_mb` 可调整内存上限（默认 `32` MB）。
+
+跨任务还有进程级有界缓存：tshark 查询/字段投影缓存（默认 **64 项 / 160 MiB**）
+与 TCP 流重组缓存（默认 **8 项 / 192 MiB**），按抓包身份、tshark 路径与过滤器
+区分，抓包变化时不会串用。并发由 `feature_parallelism` 与
+`tshark_max_concurrency` 控制（默认 `0` = 自动 `min(CPU, 8)`）；单个任务内
+多个功能可并行调度，暂停时不再认领新功能，`tshark` 调用经全局 limiter 限流。
 
 多协议抓包分析前会先用一次 `tshark -r <pcap> -q -z io,phs` 探测抓包中实际
 出现的协议集合（同一任务内只探测一次）。当某个 display filter 正向要求的
