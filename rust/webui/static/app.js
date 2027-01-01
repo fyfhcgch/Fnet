@@ -105,6 +105,18 @@
       compare_html_downloaded: "对比 HTML 已下载",
       compare_markdown_downloaded: "对比 Markdown 已下载",
       compare_download_failed: "下载失败：{error}",
+      compare_title: "对比两个任务", compare_result_title: "任务对比",
+      compare_swap: "互换基准/目标",
+      compare_swap_hint: "请选择两个不同任务",
+      compare_filter_label: "结果筛选",
+      compare_filter_all: "全部", compare_filter_added: "仅新增",
+      compare_filter_removed: "仅消失", compare_filter_common: "共有",
+      compare_match_count: "匹配 {shown} 条 / 共 {total} 条",
+      compare_empty_all: "没有可显示的对比条目",
+      compare_empty_added: "没有新增条目",
+      compare_empty_removed: "没有消失条目",
+      compare_empty_common: "没有共有条目",
+      compare_summary_label: "对比摘要",
       settings_webshell: "Webshell 解密设置", settings_shiro: "Shiro 解密设置",
       settings_winrm: "WinRM 解密设置", settings_sql: "SQL 盲注设置",
       settings_log: "日志关联设置",
@@ -711,6 +723,18 @@
       compare_html_downloaded: "Comparison HTML downloaded",
       compare_markdown_downloaded: "Comparison Markdown downloaded",
       compare_download_failed: "Download failed: {error}",
+      compare_title: "Compare jobs", compare_result_title: "Comparison",
+      compare_swap: "Swap baseline/target",
+      compare_swap_hint: "Pick two different jobs",
+      compare_filter_label: "Filter results",
+      compare_filter_all: "All", compare_filter_added: "Added only",
+      compare_filter_removed: "Removed only", compare_filter_common: "Common",
+      compare_match_count: "Matching {shown} of {total}",
+      compare_empty_all: "No comparison entries to display",
+      compare_empty_added: "No added entries",
+      compare_empty_removed: "No removed entries",
+      compare_empty_common: "No common entries",
+      compare_summary_label: "Comparison summary",
       settings_webshell: "Webshell decryption", settings_shiro: "Shiro decryption",
       settings_winrm: "WinRM decryption", settings_sql: "Blind SQL injection",
       settings_log: "Log correlation",
@@ -1348,6 +1372,7 @@
       renderFeatures();
       refreshLanguageDependentUI();
     }
+    refreshCompareLanguage();
     if (persist) {
       saveConfig("config", { language: state.language }).catch(() => {});
       localStorage.setItem("fnet.lang", state.language);
@@ -7304,7 +7329,20 @@
   }
 
   /* ------------------------------------------------------- compare / rules */
-  function buildCompareSummary(data) {
+  let activeCompare = null;
+  const COMPARE_FILTERS = [
+    { key: "all", i18n: "compare_filter_all", emptyKey: "compare_empty_all" },
+    { key: "added", i18n: "compare_filter_added", emptyKey: "compare_empty_added" },
+    { key: "removed", i18n: "compare_filter_removed", emptyKey: "compare_empty_removed" },
+    { key: "common", i18n: "compare_filter_common", emptyKey: "compare_empty_common" },
+  ];
+  const COMPARE_GROUPS = [
+    { key: "added", labelKey: "compare_added" },
+    { key: "removed", labelKey: "compare_removed" },
+    { key: "common", labelKey: "compare_common" },
+  ];
+
+  function buildCompareSummaryHeader(data) {
     const counts = data.counts || {};
     const baseId = String(data.base || "");
     const targetId = String(data.target || "");
@@ -7320,6 +7358,11 @@
       .replace("{removed}", String(counts.removed || 0))
       .replace("{common}", String(counts.common || 0)));
     if (data.truncated) lines.push(t("compare_truncated_note"));
+    return lines.join("\n");
+  }
+
+  function buildCompareSummary(data) {
+    const lines = buildCompareSummaryHeader(data).split("\n");
     const section = (labelKey, items) => {
       const list = Array.isArray(items) ? items : [];
       lines.push("", `== ${t(labelKey)} (${list.length}) ==`);
@@ -7335,6 +7378,277 @@
     section("compare_removed", data.removed);
     section("compare_common", data.common);
     return lines.join("\n");
+  }
+
+  function compareItemsOf(data, key) {
+    return data && Array.isArray(data[key]) ? data[key] : [];
+  }
+
+  function compareTotalItems(data) {
+    return COMPARE_GROUPS.reduce(
+      (total, group) => total + compareItemsOf(data, group.key).length, 0);
+  }
+
+  function compareFilterEntry(filter) {
+    return COMPARE_FILTERS.find((entry) => entry.key === filter) || COMPARE_FILTERS[0];
+  }
+
+  function compareVisibleItems(data, filter) {
+    if (filter === "all") return compareTotalItems(data);
+    return compareItemsOf(data, filter).length;
+  }
+
+  function compareGroupsHtml(data) {
+    return COMPARE_GROUPS.map((group) => {
+      const items = compareItemsOf(data, group.key);
+      const rows = items.length
+        ? `<ul class="compare-item-list">${items.map((item) => {
+            const kind = (item && item.kind) || "other";
+            const summary = (item && item.summary) || "";
+            return `<li class="compare-item"><span class="compare-kind">${esc(kind)}</span>`
+              + `<span class="compare-item-summary">${esc(summary)}</span></li>`;
+          }).join("")}</ul>`
+        : `<p class="compare-group-empty muted small" data-i18n="compare_none">`
+          + `${esc(t("compare_none"))}</p>`;
+      return `<section class="compare-group" data-compare-group="${group.key}"`
+        + ` aria-labelledby="compare-group-${group.key}">`
+        + `<h4 id="compare-group-${group.key}" class="compare-group-title">`
+        + `<span data-i18n="${group.labelKey}">${esc(t(group.labelKey))}</span>`
+        + ` <span class="compare-group-count">(${items.length})</span></h4>${rows}</section>`;
+    }).join("");
+  }
+
+  function syncCompareSwapState() {
+    const ctx = activeCompare;
+    const baseSel = $("#modal-field-base");
+    const targetSel = $("#modal-field-target");
+    const swap = $("#compare-swap");
+    const hint = $("#compare-swap-hint");
+    if (!baseSel || !targetSel || !swap) return;
+    const base = baseSel.value;
+    const target = targetSel.value;
+    const valid = Boolean(base && target && base !== target);
+    const busy = Boolean(ctx && ctx.busy);
+    swap.disabled = busy || !valid;
+    if (hint) {
+      hint.hidden = valid;
+      if (!valid) hint.textContent = t("compare_swap_hint");
+    }
+    if (valid) swap.removeAttribute("aria-describedby");
+    else swap.setAttribute("aria-describedby", "compare-swap-hint");
+  }
+
+  function applyCompareFilter(filter) {
+    const ctx = activeCompare;
+    if (!ctx || !ctx.data) return;
+    const root = $("#compare-results");
+    if (!root) return;
+    const next = COMPARE_FILTERS.some((entry) => entry.key === filter) ? filter : "all";
+    ctx.filter = next;
+    $$(".compare-filter-btn", root).forEach((button) => {
+      button.setAttribute("aria-pressed",
+        button.dataset.compareFilter === next ? "true" : "false");
+    });
+    $$(".compare-group", root).forEach((section) => {
+      section.hidden = next !== "all" && section.dataset.compareGroup !== next;
+    });
+    const shown = compareVisibleItems(ctx.data, next);
+    const total = compareTotalItems(ctx.data);
+    const count = $("#compare-match-count");
+    if (count) {
+      count.textContent = t("compare_match_count")
+        .replace("{shown}", () => String(shown))
+        .replace("{total}", () => String(total));
+    }
+    const empty = $("#compare-empty");
+    if (empty) {
+      const key = compareFilterEntry(next).emptyKey;
+      empty.dataset.i18n = key;
+      empty.textContent = t(key);
+      empty.hidden = shown > 0;
+    }
+  }
+
+  function setCompareBusy(busy) {
+    const active = document.activeElement;
+    if (busy && activeCompare) {
+      activeCompare.focusField = active
+        && (active.id === "modal-field-base" || active.id === "modal-field-target")
+        ? active.id : "";
+    }
+    if (activeCompare) activeCompare.busy = Boolean(busy);
+    const swap = $("#compare-swap");
+    if (swap) {
+      if (busy) {
+        swap.disabled = true;
+        swap.setAttribute("aria-busy", "true");
+      } else {
+        swap.removeAttribute("aria-busy");
+      }
+    }
+    const ok = $("#modal-ok");
+    if (ok) ok.disabled = Boolean(busy);
+    [$("#modal-field-base"), $("#modal-field-target")].forEach((field) => {
+      if (field) field.disabled = Boolean(busy);
+    });
+    const results = $("#compare-results");
+    if (results) {
+      if (busy) results.setAttribute("aria-busy", "true");
+      else results.removeAttribute("aria-busy");
+    }
+    if (!busy) {
+      const restoreId = activeCompare && activeCompare.focusField;
+      if (activeCompare) activeCompare.focusField = "";
+      if (restoreId) {
+        const field = $("#" + restoreId);
+        if (field && !field.disabled
+            && (document.activeElement === document.body || document.activeElement === null)) {
+          field.focus({ preventScroll: true });
+        }
+      }
+      syncCompareSwapState();
+    }
+  }
+
+  function renderCompareResult() {
+    const ctx = activeCompare;
+    if (!ctx || !ctx.data) return;
+    const results = $("#compare-results");
+    if (!results) return;
+    const summaryPre = $("#compare-summary-text");
+    if (summaryPre) summaryPre.textContent = buildCompareSummaryHeader(ctx.data);
+    const groups = $("#compare-groups");
+    if (groups) groups.innerHTML = compareGroupsHtml(ctx.data);
+    results.hidden = false;
+    $$(".compare-export-btn", $("#modal")).forEach((button) => { button.hidden = false; });
+    const title = $("#modal-title");
+    if (title) title.textContent = t("compare_result_title");
+    const ok = $("#modal-ok");
+    if (ok) {
+      ok.textContent = t("close");
+      ok.dataset.customLabel = "1";
+    }
+    const cancel = $("#modal-cancel");
+    if (cancel) cancel.style.display = "none";
+    applyCompareFilter("all");
+  }
+
+  function refreshCompareLanguage() {
+    const ctx = activeCompare;
+    const modal = $("#modal");
+    if (!ctx || !modal || modal.classList.contains("hidden")) return;
+    const title = $("#modal-title");
+    if (title) title.textContent = t(ctx.resultShown ? "compare_result_title" : "compare_title");
+    if (ctx.resultShown && ctx.data) {
+      const summaryPre = $("#compare-summary-text");
+      if (summaryPre) summaryPre.textContent = buildCompareSummaryHeader(ctx.data);
+      applyCompareFilter(ctx.filter);
+      const ok = $("#modal-ok");
+      if (ok && ok.dataset.customLabel) ok.textContent = t("close");
+    }
+    syncCompareSwapState();
+  }
+
+  function closeCompareDialogState() {
+    if (!activeCompare) return;
+    activeCompare.closed = true;
+    activeCompare.requestSeq += 1;
+    activeCompare.filter = "all";
+    activeCompare = null;
+    const ok = $("#modal-ok");
+    if (ok) ok.disabled = false;
+    const swap = $("#compare-swap");
+    if (swap) swap.removeAttribute("aria-busy");
+    const results = $("#compare-results");
+    if (results) results.removeAttribute("aria-busy");
+  }
+
+  async function runCompare(base, target, options = {}) {
+    const ctx = activeCompare;
+    const modal = $("#modal");
+    if (!ctx || !modal || modal.classList.contains("hidden")) return false;
+    const seq = ++ctx.requestSeq;
+    setCompareBusy(true);
+    try {
+      const data = await api(`/api/compare?base=${encodeURIComponent(base)}`
+        + `&target=${encodeURIComponent(target)}`);
+      if (ctx.closed || seq !== ctx.requestSeq) return false;
+      ctx.base = base;
+      ctx.target = target;
+      ctx.data = data;
+      ctx.summary = buildCompareSummary(data);
+      ctx.resultShown = true;
+      ctx.filter = "all";
+      if (typeof ctx.syncLocals === "function") ctx.syncLocals();
+      renderCompareResult();
+      setCompareBusy(false);
+      if (options.restoreFocus && !ctx.closed
+          && (document.activeElement === document.body || document.activeElement === null)) {
+        const swap = $("#compare-swap");
+        if (swap && !swap.disabled) swap.focus({ preventScroll: true });
+      }
+      return true;
+    } catch (error) {
+      if (ctx.closed || seq !== ctx.requestSeq) return false;
+      setCompareBusy(false);
+      const baseSel = $("#modal-field-base");
+      const targetSel = $("#modal-field-target");
+      if (options.revert) {
+        if (baseSel) baseSel.value = options.revert.base;
+        if (targetSel) targetSel.value = options.revert.target;
+      } else if (ctx.resultShown) {
+        if (baseSel) baseSel.value = ctx.base;
+        if (targetSel) targetSel.value = ctx.target;
+      }
+      syncCompareSwapState();
+      const detail = (error && error.message) || String(error);
+      toast(detail, "error", 8000);
+      if (options.restoreFocus && !ctx.closed
+          && (document.activeElement === document.body || document.activeElement === null)) {
+        const swap = $("#compare-swap");
+        if (swap && !swap.disabled) swap.focus({ preventScroll: true });
+      }
+      return false;
+    }
+  }
+
+  function handleCompareSwap() {
+    const ctx = activeCompare;
+    const swap = $("#compare-swap");
+    const baseSel = $("#modal-field-base");
+    const targetSel = $("#modal-field-target");
+    if (!ctx || !swap || !baseSel || !targetSel || swap.disabled || ctx.busy) return;
+    const base = baseSel.value;
+    const target = targetSel.value;
+    if (!base || !target || base === target) {
+      toast(msg("请选择两个不同任务", "Pick two different jobs"), "warn");
+      syncCompareSwapState();
+      return;
+    }
+    baseSel.value = target;
+    targetSel.value = base;
+    syncCompareSwapState();
+    runCompare(target, base, {
+      restoreFocus: swap,
+      revert: { base, target },
+    }).catch(() => {});
+  }
+
+  function handleCompareSelectChange() {
+    const ctx = activeCompare;
+    if (!ctx) return;
+    syncCompareSwapState();
+    if (!ctx.resultShown) return;
+    const baseSel = $("#modal-field-base");
+    const targetSel = $("#modal-field-target");
+    if (!baseSel || !targetSel) return;
+    const base = baseSel.value;
+    const target = targetSel.value;
+    if (!base || !target || base === target) return;
+    if (base === ctx.base && target === ctx.target) return;
+    runCompare(base, target, {
+      revert: { base: ctx.base, target: ctx.target },
+    }).catch(() => {});
   }
 
   function compareDownloadFilename(header, base, target, format) {
@@ -7424,9 +7738,7 @@
       }
     }
     if (jobs.length < 2) {
-      toast(state.language === "en"
-        ? "At least two history jobs are required"
-        : "至少需要两个历史任务才能对比", "warn");
+      toast(msg("至少需要两个历史任务才能对比", "At least two history jobs are required"), "warn");
       return;
     }
     const options = jobs.slice(0, 50).map((job) => ({
@@ -7435,61 +7747,130 @@
         job.finished || job.started || job.created || ""} · ${
         String(job.id).slice(0, 8)}`,
     }));
-    const values = await openModal({
-      title: state.language === "en" ? "Compare jobs" : "对比两个任务",
+    let base = options[1].value;
+    let target = options[0].value;
+    let summary = "";
+    let resultShown = false;
+    const pending = openModal({
+      title: t("compare_title"),
       fields: [
-        { name: "base", label: state.language === "en" ? "Baseline" : "基准任务",
-          type: "select", options, value: options[1].value },
-        { name: "target", label: state.language === "en" ? "Target" : "对比任务",
-          type: "select", options, value: options[0].value },
+        { name: "base", label: t("compare_base"),
+          type: "select", options, value: base },
+        { name: "target", label: t("compare_target"),
+          type: "select", options, value: target },
       ],
+      extraButtons: [
+        {
+          name: "compare-copy", id: "compare-copy", i18n: "compare_copy",
+          ariaLabelI18n: "compare_copy", titleI18n: "compare_copy",
+          className: "compare-export-btn",
+          onClick: () => copyCompareSummary(summary),
+        },
+        {
+          name: "compare-csv", id: "compare-csv", i18n: "compare_csv",
+          ariaLabelI18n: "compare_csv", titleI18n: "compare_csv",
+          className: "compare-export-btn",
+          onClick: (button) => downloadCompareExport(base, target, "csv", button),
+        },
+        {
+          name: "compare-html", id: "compare-html", i18n: "compare_html",
+          ariaLabelI18n: "compare_html", titleI18n: "compare_html",
+          className: "compare-export-btn",
+          onClick: (button) => downloadCompareExport(base, target, "html", button),
+        },
+        {
+          name: "compare-markdown", id: "compare-markdown", i18n: "compare_markdown",
+          ariaLabelI18n: "compare_markdown", titleI18n: "compare_markdown",
+          className: "compare-export-btn",
+          onClick: (button) => downloadCompareExport(base, target, "markdown", button),
+        },
+      ],
+      onConfirm: async () => {
+        if (resultShown) return true;
+        const baseSel = $("#modal-field-base");
+        const targetSel = $("#modal-field-target");
+        const nextBase = baseSel ? baseSel.value : "";
+        const nextTarget = targetSel ? targetSel.value : "";
+        if (!nextBase || !nextTarget) {
+          toast(msg("请选择两个任务", "Pick two jobs"), "warn");
+          return false;
+        }
+        if (nextBase === nextTarget) {
+          toast(msg("请选择两个不同任务", "Pick two different jobs"), "warn");
+          return false;
+        }
+        await runCompare(nextBase, nextTarget, {});
+        resultShown = Boolean(activeCompare && activeCompare.resultShown);
+        return false;
+      },
     });
-    if (!values) return;
-    if (values.base === values.target) {
-      toast(state.language === "en" ? "Pick two different jobs" : "请选择两个不同任务",
-        "warn");
+    const baseSelect = $("#modal-field-base");
+    const targetSelect = $("#modal-field-target");
+    if (!baseSelect || !targetSelect) {
+      await pending;
       return;
     }
-    const base = values.base;
-    const target = values.target;
-    try {
-      const data = await api(`/api/compare?base=${encodeURIComponent(base)}`
-        + `&target=${encodeURIComponent(target)}`);
-      const summary = buildCompareSummary(data);
-      await openModal({
-        title: state.language === "en" ? "Comparison" : "任务对比",
-        text: summary, hideCancel: true,
-        okText: t("close"),
-        extraButtons: [
-          {
-            name: "compare-copy", id: "compare-copy", i18n: "compare_copy",
-            ariaLabelI18n: "compare_copy", titleI18n: "compare_copy",
-            className: "compare-export-btn",
-            onClick: () => copyCompareSummary(summary),
-          },
-          {
-            name: "compare-csv", id: "compare-csv", i18n: "compare_csv",
-            ariaLabelI18n: "compare_csv", titleI18n: "compare_csv",
-            className: "compare-export-btn",
-            onClick: (button) => downloadCompareExport(base, target, "csv", button),
-          },
-          {
-            name: "compare-html", id: "compare-html", i18n: "compare_html",
-            ariaLabelI18n: "compare_html", titleI18n: "compare_html",
-            className: "compare-export-btn",
-            onClick: (button) => downloadCompareExport(base, target, "html", button),
-          },
-          {
-            name: "compare-markdown", id: "compare-markdown", i18n: "compare_markdown",
-            ariaLabelI18n: "compare_markdown", titleI18n: "compare_markdown",
-            className: "compare-export-btn",
-            onClick: (button) => downloadCompareExport(base, target, "markdown", button),
-          },
-        ],
+    const baseLabel = $('label[for="modal-field-base"]', $("#modal-body"));
+    const targetLabel = $('label[for="modal-field-target"]', $("#modal-body"));
+    if (baseLabel) baseLabel.dataset.i18n = "compare_base";
+    if (targetLabel) targetLabel.dataset.i18n = "compare_target";
+    const ctx = {
+      base, target, summary, data: null, filter: "all",
+      resultShown: false, busy: false, requestSeq: 0, closed: false,
+    };
+    ctx.syncLocals = () => {
+      base = ctx.base;
+      target = ctx.target;
+      summary = ctx.summary;
+      resultShown = ctx.resultShown;
+    };
+    activeCompare = ctx;
+    const swapRow = document.createElement("div");
+    swapRow.className = "compare-swap-row";
+    swapRow.innerHTML = `<button id="compare-swap" class="ghost small compare-swap-btn"`
+      + ` type="button" data-i18n="compare_swap" data-i18n-aria-label="compare_swap"`
+      + ` data-i18n-title="compare_swap" aria-controls="compare-results"`
+      + ` aria-label="${esc(t("compare_swap"))}" title="${esc(t("compare_swap"))}">`
+      + `${esc(t("compare_swap"))}</button>`
+      + `<span id="compare-swap-hint" class="compare-swap-hint muted small"`
+      + ` data-i18n="compare_swap_hint">${esc(t("compare_swap_hint"))}</span>`;
+    const targetField = targetSelect.closest(".field");
+    if (targetField) targetField.after(swapRow);
+    else $("#modal-body").appendChild(swapRow);
+    const results = document.createElement("div");
+    results.id = "compare-results";
+    results.className = "compare-results";
+    results.hidden = true;
+    results.innerHTML = `<pre id="compare-summary-text" class="compare-summary"`
+      + ` aria-label="${esc(t("compare_summary_label"))}"`
+      + ` data-i18n-aria-label="compare_summary_label"></pre>`
+      + `<div class="compare-filter-bar" role="group"`
+      + ` aria-label="${esc(t("compare_filter_label"))}"`
+      + ` data-i18n-aria-label="compare_filter_label">`
+      + COMPARE_FILTERS.map((entry) => `<button type="button"`
+        + ` class="ghost small compare-filter-btn"`
+        + ` data-compare-filter="${entry.key}" aria-controls="compare-groups"`
+        + ` aria-pressed="${entry.key === "all" ? "true" : "false"}"`
+        + ` data-i18n="${entry.i18n}">${esc(t(entry.i18n))}</button>`).join("")
+      + `</div>`
+      + `<div class="compare-result-meta"><span id="compare-match-count"`
+      + ` class="compare-match-count muted small" role="status"`
+      + ` aria-live="polite" aria-atomic="true"></span></div>`
+      + `<div id="compare-groups" class="compare-groups"></div>`
+      + `<p id="compare-empty" class="compare-empty" hidden`
+      + ` data-i18n="compare_empty_all"></p>`;
+    swapRow.after(results);
+    $$(".compare-export-btn", $("#modal")).forEach((button) => { button.hidden = true; });
+    $("#compare-swap").addEventListener("click", handleCompareSwap);
+    baseSelect.addEventListener("change", handleCompareSelectChange);
+    targetSelect.addEventListener("change", handleCompareSelectChange);
+    $$(".compare-filter-btn", results).forEach((button) => {
+      button.addEventListener("click", () => {
+        applyCompareFilter(button.dataset.compareFilter || "all");
       });
-    } catch (error) {
-      toast(error.message, "error", 8000);
-    }
+    });
+    syncCompareSwapState();
+    await pending;
   }
 
   async function openRulesDialog() {
@@ -9305,6 +9686,7 @@
     // A new dialog supersedes any crack log that was being polled.
     stopCrackPoll();
     stopNtlmCrackPoll();
+    closeCompareDialogState();
     const modal = $("#modal");
     if (modal.classList.contains("hidden")) {
       modalReturnFocus = returnFocus && returnFocus.focus
@@ -9450,6 +9832,7 @@
     stopCrackPoll();
     stopNtlmCrackPoll();
     modalConfirmHandler = null;
+    closeCompareDialogState();
     modal.classList.add("hidden");
     modal.removeAttribute("aria-busy");
     syncBackgroundInert();
