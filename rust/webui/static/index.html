@@ -729,6 +729,9 @@
             <button type="button" class="ghost small text-tool-tab" id="text-tool-tab-json" data-text-tool="json" aria-pressed="false" data-i18n="text_tool_json">JSON</button>
             <button type="button" class="ghost small text-tool-tab" id="text-tool-tab-sha1" data-text-tool="sha1" aria-pressed="false" data-i18n="text_tool_sha1">SHA-1</button>
             <button type="button" class="ghost small text-tool-tab" id="text-tool-tab-sha256" data-text-tool="sha256" aria-pressed="false" data-i18n="text_tool_sha256">SHA-256</button>
+            <button type="button" class="ghost small text-tool-tab" id="text-tool-tab-jwt" data-text-tool="jwt" aria-pressed="false"
+                    data-i18n="text_tool_jwt" aria-label="JWT 解码工具" data-i18n-aria-label="text_tool_jwt_aria"
+                    title="JWT 解码工具" data-i18n-title="text_tool_jwt_aria" aria-describedby="text-tool-hint">JWT</button>
           </div>
           <div class="text-tool-controls">
             <div id="text-tool-ops" class="text-tool-ops" role="group" aria-label="操作模式" data-i18n-aria-label="text_tool_ops_label">
@@ -745,7 +748,7 @@
                     aria-describedby="text-tool-hint" spellcheck="false"></textarea>
           <div class="text-tool-output-head">
             <label class="text-tool-label" for="text-tool-output" data-i18n="text_tool_output_label">输出结果</label>
-            <button id="text-tool-swap" class="ghost small" type="button" disabled data-i18n="text_tool_swap">交换输入/输出</button>
+            <button id="text-tool-swap" class="ghost small" type="button" disabled data-i18n="text_tool_swap" title="交换输入/输出" data-i18n-title="text_tool_swap">交换输入/输出</button>
           </div>
           <textarea id="text-tool-output" class="text-tool-output" readonly placeholder="结果会显示在这里"
                     data-i18n-placeholder="text_tool_output_ph" aria-label="输出结果" data-i18n-aria-label="text_tool_output_label"
