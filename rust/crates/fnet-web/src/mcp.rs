@@ -1,9 +1,10 @@
 //! MCP (Model Context Protocol) stdio server — line-delimited JSON-RPC 2.0.
 //!
-//! Mirrors ``fnet/mcp_server.py``: nine tools (``list_features``,
+//! Mirrors ``fnet/mcp_server.py``: ten tools (``list_features``,
 //! ``analyze``, ``get_findings``, ``get_packet``, ``follow_stream``,
-//! ``compare_jobs``, ``get_report``, ``resume_job``, ``list_jobs``).
-//! stdout only carries protocol messages; diagnostics go to stderr.
+//! ``compare_jobs``, ``get_report``, ``resume_job``, ``list_jobs``,
+//! ``decode``).  stdout only carries protocol messages; diagnostics go to
+//! stderr.
 
 use std::fs;
 use std::io::{BufRead, Write};
@@ -231,6 +232,28 @@ pub fn tool_definitions() -> Vec<Value> {
                 },
             },
         }),
+        json!({
+            "name": "decode",
+            "description": "解码文本中的常见编码（对应 POST /api/decode）：缺省 mode=auto 自动尝试 Base64/Base32/Hex/URL/ROT13/GBK 与 Base64 包装的 Gzip/Zlib 等并返回全部候选；也可指定单一 mode 只返回该方式的结果。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "text": {
+                        "type": "string",
+                        "description": format!(
+                            "待解码文本（最多 {} 字符）",
+                            services::DECODE_MAX_CHARS
+                        ),
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": services::DECODE_MODES,
+                        "description": "解码方式（默认 auto，与 POST /api/decode 一致；可选 base64/base32/hex/url/rot13/gbk/gzip/zlib）",
+                    },
+                },
+                "required": ["text"],
+            },
+        }),
     ]
 }
 
@@ -318,7 +341,7 @@ impl McpServer {
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": {"tools": {"listChanged": false}},
                     "serverInfo": {"name": "fnet", "version": VERSION},
-                    "instructions": "Fnet 流量分析：先 list_features 选择功能，再用 analyze 分析流量包，get_findings/get_packet/follow_stream/get_report 查看结果，compare_jobs 对比任务，resume_job 续跑暂停/中断任务，list_jobs 查看任务历史。",
+                    "instructions": "Fnet 流量分析：先 list_features 选择功能，再用 analyze 分析流量包，get_findings/get_packet/follow_stream/get_report 查看结果，compare_jobs 对比任务，resume_job 续跑暂停/中断任务，list_jobs 查看任务历史，decode 解码文本（Base64/Hex/URL/Gzip 等）。",
                 }),
             ));
         }
@@ -375,6 +398,7 @@ impl McpServer {
             "get_report" => self.tool_get_report(&arguments),
             "resume_job" => self.tool_resume_job(&arguments),
             "list_jobs" => self.tool_list_jobs(&arguments),
+            "decode" => self.tool_decode(&arguments),
             _ => return Err(format!("未知工具: {name}")),
         };
         let text = serde_json::to_string_pretty(&result).unwrap_or_else(|_| "{}".into());
@@ -1046,6 +1070,35 @@ impl McpServer {
         );
         let entries = self.jobs.history(limit as usize);
         json!({"ok": true, "count": entries.len(), "limit": limit, "jobs": entries})
+    }
+
+    fn tool_decode(&self, arguments: &Map<String, Value>) -> Value {
+        let text = match arguments.get("text") {
+            Some(Value::String(text)) => text.clone(),
+            None | Some(Value::Null) => return json!({"ok": false, "error": "缺少 text 参数"}),
+            Some(_) => return json!({"ok": false, "error": "text 必须是字符串"}),
+        };
+        if text.trim().is_empty() {
+            return json!({"ok": false, "error": "text 不能为空"});
+        }
+        let mode = match arguments.get("mode") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) => Some(text.trim().to_string()),
+            Some(other) => {
+                return json!({
+                    "ok": false,
+                    "error": format!(
+                        "不支持的 mode: {}（支持 {}）",
+                        value_text(Some(other)),
+                        services::DECODE_MODES.join(" / ")
+                    )
+                });
+            }
+        };
+        match services::decode_text_with_mode(&text, mode.as_deref()) {
+            Ok(result) => result,
+            Err(error) => json!({"ok": false, "error": error}),
+        }
     }
 }
 

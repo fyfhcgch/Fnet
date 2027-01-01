@@ -3818,7 +3818,7 @@ async fn decode_endpoint(
         Err(resp) => return resp,
     };
     let text = value_text(data.get("text"));
-    if text.chars().count() > 2_000_000 {
+    if services::decode_text_exceeds_limit(&text) {
         return error_response(StatusCode::BAD_REQUEST, "文本过长");
     }
     run_blocking(move || json_reply(services::decode_text(&text))).await
@@ -7265,7 +7265,8 @@ mod tests {
                 "compare_jobs",
                 "get_report",
                 "resume_job",
-                "list_jobs"
+                "list_jobs",
+                "decode"
             ]
         );
         let response = server

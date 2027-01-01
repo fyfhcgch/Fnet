@@ -137,6 +137,7 @@ FNET_HOME=/tmp/fnet-scratch fnet --no-browser
 | 键 | 默认值 | 说明 |
 | --- | --- | --- |
 | `max_upload_mb` | `1024` | WebUI 上传大小上限 |
+| `allowed_hosts` | 空 | 额外允许的 Host（逗号分隔，`*` 任意；回环绑定下追加，非回环绑定下作为白名单；修改后重启生效） |
 | `tshark_timeout` | `600` | 单次 tshark 调用超时（秒） |
 | `tshark_retry` | `1` | 超时或失败后的重试次数 |
 | `tshark_cache` | `1` | 按抓包与字段集缓存解析结果 |
