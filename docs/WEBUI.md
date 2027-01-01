@@ -80,9 +80,9 @@ fnet access.log --features checkBox_61,checkBox_64
 - **暂停 / 继续**：运行中可点击“暂停”，任务在当前功能结束后停在功能边界并
   保留 `job.json` 中的完成状态；点击“继续”或 `--resume <job-id>` 从断点续跑。
 - **任务对比**：“任务历史”里的“对比两个任务”选择基准与目标任务，调用
-  `/api/compare` 展示新增/消失/共有分组与摘要，可复制摘要或下载 CSV/HTML
-  对比报告（HTML 自包含、转义全部内容并带严格 CSP）；导出与 WebUI 弹窗均
-  展示凭据、哈希、flag 等结构化结果。
+  `/api/compare` 展示新增/消失/共有分组与摘要，可复制摘要或下载 CSV/HTML/Markdown
+  对比报告（HTML 自包含、转义全部内容并带严格 CSP；Markdown 导出带任务 ID、
+  类别统计与新增/消失/共有分组）；导出与 WebUI 弹窗均展示凭据、哈希、flag 等结构化结果。
 - **配置导出/导入**：“设置 → 导出配置…”先提示配置可能包含口令/密钥/路径等敏感
   信息，确认后调用 `GET /api/config` 下载带格式标识与导出时间的 JSON 快照
   （`config`/`paths`/`plugins`）；“设置 → 导入配置…”选择不超过 1 MiB 的 JSON
@@ -206,7 +206,7 @@ fnet access.log --features checkBox_61,checkBox_64
 | POST | `/api/analyze` | 创建分析任务 |
 | POST | `/api/jobs/<id>/pause` | 请求在当前功能结束后暂停 |
 | POST | `/api/jobs/<id>/resume` | 继续已暂停/中断的任务 |
-| GET | `/api/compare?base=<id>&target=<id>&format=json\|csv\|html` | 对比两个任务的 findings（新增/消失/共有）；默认 JSON，`format=csv` 返回 RFC 4180 CSV 附件，`format=html` 返回自包含 HTML 报告（严格 CSP），非法 format 返回 400 |
+| GET | `/api/compare?base=<id>&target=<id>&format=json\|csv\|html\|markdown` | 对比两个任务的 findings（新增/消失/共有）；默认 JSON，`format=csv` 返回 RFC 4180 CSV 附件，`format=html` 返回自包含 HTML 报告（严格 CSP），`format=markdown` 返回 Markdown 摘要（`text/markdown`），非法 format 返回 400 |
 | GET | `/api/topology?job=<id>` | 端点拓扑图数据（`nodes`/`links`，复用会话统计） |
 | GET | `/api/annotations?job=<id>` | 该任务 findings 的人工标注（按 `seq` 索引） |
 | POST | `/api/annotations` | 设置/清除一条结果的标注（`job`、`seq`、`status`、`note`），持久化到 `<job>/annotations.json` |
@@ -425,22 +425,26 @@ CyberChef 入口）。解码失败的原因只显示在面板内，不影响弹�
 
 #### 文本工具页
 
-主区域“文本工具”页在原有“一键解码”卡片下方提供纯前端“编码 / 哈希工具”
+主区域“文本工具”页在原有“一键解码”卡片下方提供纯前端“编码 / 哈希 / JWT 工具”
 卡片，所有计算都在浏览器本地完成、不调用后端：
 
-- **工具**：Base64、URL、Hex、ROT13、JSON、SHA-1、SHA-256；Base64/URL/Hex
+- **工具**：Base64、URL、Hex、ROT13、JSON、SHA-1、SHA-256、JWT；Base64/URL/Hex
   支持编码与解码，JSON 支持格式化（2 空格缩进）与压缩，ROT13 为对称替换，
-  SHA-1/SHA-256 输出小写十六进制摘要
-- **操作**：选择工具与操作模式后点击“编码/解码/格式化/压缩”或按
-  `Ctrl/Cmd+Enter` 执行；“交换输入/输出”把结果回填为输入，“清空”重置状态，
-  “复制结果”复制输出并给出成功/失败提示；“载入文件”读取不超过 2 MiB 的
-  UTF-8 文本文件（严格解码、去 BOM、非 UTF-8/超限给出中文错误），“下载结果”
-  把当前输出导出为 `fnet-text-<tool>-<UTC时间戳>.txt`（无结果或计算中禁用）
+  SHA-1/SHA-256 输出小写十六进制摘要，JWT 解码 Header/Payload/签名摘要并标注
+  `exp`/`iat`/`nbf` 的本地时间（带 UTC 偏移与时区名）、UTC 时间与状态
+- **操作**：选择工具与操作模式后点击“编码/解码/格式化/压缩/解码 JWT”或按
+  `Ctrl/Cmd+Enter` 执行；“交换输入/输出”把结果回填为输入（JWT 结果为分节报告，
+  交换按钮禁用并给出原因提示），“清空”重置状态，“复制结果”复制输出并给出
+  成功/失败提示；“载入文件”读取不超过 2 MiB 的 UTF-8 文本文件（严格解码、去 BOM、
+  非 UTF-8/超限给出中文错误），“下载结果”把当前输出导出为
+  `fnet-text-<tool>-<UTC时间戳>.txt`（无结果或计算中禁用）
 - **输入处理**：按 UTF-8 处理 Unicode；Base64 解码忽略空白并容忍缺失的 `=`
   填充；Hex 解码忽略空白、逗号、冒号与 `0x` 前缀；URL 解码遇到非法百分号
-  报错且 `+` 不转空格；JSON 非法时提示原因与行列位置；SHA 哈希通过 Web Crypto
-  异步计算（不可用时提示需 HTTPS/localhost），计算期间按钮 disabled 并带
-  `aria-busy`
+  报错且 `+` 不转空格；JSON 非法时提示原因与行列位置；JWT 忽略空白，要求标准
+  三段 `header.payload.signature`（允许空签名并保留末尾点号，拒绝两段/五段 JWE），
+  base64url 严格校验字符/填充/长度，Header/Payload 必须为 UTF-8 JSON 对象，
+  仅解码不校验签名；SHA 哈希通过 Web Crypto 异步计算（不可用时提示需
+  HTTPS/localhost），计算期间按钮 disabled 并带 `aria-busy`
 - **可访问性与国际化**：工具/操作按钮使用 `aria-pressed`，输入输出带
   `aria-describedby` 提示与 `role="status"` live region；中英文案成对覆盖按钮、
   提示与错误信息，390px 视口不溢出
