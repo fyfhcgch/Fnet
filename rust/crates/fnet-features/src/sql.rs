@@ -54,6 +54,7 @@ struct Resp {
 struct Pair {
     frame: String,
     stream: String,
+    method: String,
     full_uri: String,
     uri: String,
     response_in: String,
@@ -79,25 +80,7 @@ fn parse_resp(row: &[String]) -> Resp {
     }
 }
 
-fn pairs(ctx: &FeatureContext) -> Vec<Pair> {
-    let reqs = query_cache::rows(
-        ctx,
-        &field_list(REQ_FIELDS),
-        "http.request",
-        200_000,
-        None,
-    );
-    let resps = query_cache::rows(
-        ctx,
-        &field_list(RESP_FIELDS),
-        "http.response",
-        200_000,
-        None,
-    );
-    if reqs.is_empty() {
-        ctx.report("没有发现 HTTP 请求，无法进行盲注还原", "warn");
-        return Vec::new();
-    }
+fn pair_rows(reqs: Vec<Vec<String>>, resps: Vec<Vec<String>>) -> Vec<Pair> {
     let mut by_frame: HashMap<String, Resp> = HashMap::new();
     let mut by_stream: HashMap<String, Vec<Resp>> = HashMap::new();
     for raw in resps {
@@ -116,6 +99,7 @@ fn pairs(ctx: &FeatureContext) -> Vec<Pair> {
         let mut req = Pair {
             frame: cell(&raw, 0),
             stream: cell(&raw, 1),
+            method: cell(&raw, 2),
             full_uri: cell(&raw, 3),
             uri: cell(&raw, 4),
             response_in: cell(&raw, 5),
@@ -139,6 +123,53 @@ fn pairs(ctx: &FeatureContext) -> Vec<Pair> {
         out.push(req);
     }
     out
+}
+
+fn pairs(ctx: &FeatureContext) -> Vec<Pair> {
+    let reqs = query_cache::rows(
+        ctx,
+        &field_list(REQ_FIELDS),
+        "http.request",
+        200_000,
+        None,
+    );
+    let resps = query_cache::rows(
+        ctx,
+        &field_list(RESP_FIELDS),
+        "http.response",
+        200_000,
+        None,
+    );
+    if reqs.is_empty() {
+        ctx.report("没有发现 HTTP 请求，无法进行盲注还原", "warn");
+        return Vec::new();
+    }
+    pair_rows(reqs, resps)
+}
+
+/// `sql_post_only` 开启时仅保留 POST 请求（响应配对已在 [`pair_rows`] 中完成）；
+/// 默认关闭时原样返回全部请求。日志分析没有 HTTP 方法，不经过此过滤。
+fn filter_post_only(ctx: &FeatureContext, pairs: Vec<Pair>) -> Vec<Pair> {
+    if !param_truthy(&ctx.params, "sql_post_only") {
+        return pairs;
+    }
+    let total = pairs.len();
+    let kept: Vec<Pair> = pairs
+        .into_iter()
+        .filter(|pair| pair.method.trim().eq_ignore_ascii_case("POST"))
+        .collect();
+    ctx.report(
+        &format!(
+            "仅分析 POST 请求（保留 {} 条，跳过 {} 条非 POST 请求）",
+            kept.len(),
+            total - kept.len()
+        ),
+        "info",
+    );
+    if kept.is_empty() {
+        ctx.report("未发现 POST 请求，无法进行盲注还原", "warn");
+    }
+    kept
 }
 
 fn body(resp: Option<&Resp>) -> String {
@@ -566,6 +597,10 @@ pub fn blind(ctx: &mut FeatureContext) {
     if pairs.is_empty() {
         return;
     }
+    let pairs = filter_post_only(ctx, pairs);
+    if pairs.is_empty() {
+        return;
+    }
     let success_text = param_or_str(&ctx.params, "sql_success", "");
     let compare = param_or_str(&ctx.params, "sql_compare", "contains");
     let threshold = threshold_of(ctx);
@@ -587,6 +622,10 @@ pub fn blind(ctx: &mut FeatureContext) {
 
 pub fn binary(ctx: &mut FeatureContext) {
     let pairs = pairs(ctx);
+    if pairs.is_empty() {
+        return;
+    }
+    let pairs = filter_post_only(ctx, pairs);
     if pairs.is_empty() {
         return;
     }
@@ -714,16 +753,20 @@ mod tests {
     use super::*;
     use fnet_core::config::Config;
     use fnet_core::context::CancelToken;
-    use fnet_core::logger::JobLog;
+    use fnet_core::logger::{JobLog, LogSink};
     use serde_json::{json, Map};
     use std::sync::Arc;
 
-    fn make_ctx(dir: &std::path::Path, params: Map<String, serde_json::Value>) -> FeatureContext {
+    fn make_ctx_with_log(
+        dir: &std::path::Path,
+        params: Map<String, serde_json::Value>,
+    ) -> (FeatureContext, Arc<JobLog>) {
         let config = Arc::new(Config::new(Some(dir.join("config.ini"))));
         let log = Arc::new(JobLog::new("test", 100));
-        FeatureContext::new(
+        let sink: Arc<dyn LogSink> = log.clone();
+        let ctx = FeatureContext::new(
             config,
-            log,
+            sink,
             None,
             String::new(),
             params,
@@ -731,7 +774,12 @@ mod tests {
             CancelToken::new(),
             dir.to_path_buf(),
             "pcap".into(),
-        )
+        );
+        (ctx, log)
+    }
+
+    fn make_ctx(dir: &std::path::Path, params: Map<String, serde_json::Value>) -> FeatureContext {
+        make_ctx_with_log(dir, params).0
     }
 
     fn resp(frame: i64, body: &[u8], delta: &str) -> Resp {
@@ -748,9 +796,14 @@ mod tests {
     }
 
     fn pair_with(frame: i64, uri: &str, response: Option<Resp>) -> Pair {
+        pair_with_method("POST", frame, uri, response)
+    }
+
+    fn pair_with_method(method: &str, frame: i64, uri: &str, response: Option<Resp>) -> Pair {
         Pair {
             frame: frame.to_string(),
             stream: "0".into(),
+            method: method.to_string(),
             full_uri: uri.to_string(),
             uri: uri.to_string(),
             response_in: String::new(),
@@ -877,10 +930,179 @@ mod tests {
             .any(|item| item.summary == "二分盲注推断" && item.detail == "f"));
     }
 
+    fn req_row(
+        frame: i64,
+        stream: &str,
+        method: &str,
+        uri: &str,
+        response_in: &str,
+    ) -> Vec<String> {
+        vec![
+            frame.to_string(),
+            stream.into(),
+            method.into(),
+            format!("http://h{uri}"),
+            uri.into(),
+            response_in.into(),
+            String::new(),
+        ]
+    }
+
+    fn resp_row(frame: i64, stream: &str, body_text: &str, delta: &str) -> Vec<String> {
+        let hex: String = body_text
+            .bytes()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        vec![
+            frame.to_string(),
+            stream.into(),
+            "200".into(),
+            hex,
+            delta.into(),
+        ]
+    }
+
+    #[test]
+    fn pair_rows_pairs_responses_and_preserves_methods() {
+        let reqs = vec![
+            req_row(1, "0", "GET", "/?p1c71", "2"),
+            req_row(3, "0", "POST", "/?p2c102", "4"),
+            req_row(5, "1", "post", "/?p3c97", ""),
+        ];
+        let resps = vec![
+            resp_row(2, "0", "TRUE", "0.01"),
+            resp_row(4, "0", "TRUE", "0.01"),
+            resp_row(6, "1", "FALSE", "0.01"),
+        ];
+        let paired = pair_rows(reqs, resps);
+        assert_eq!(paired.len(), 3);
+        assert_eq!(paired[0].method, "GET");
+        assert_eq!(paired[1].method, "POST");
+        assert_eq!(paired[2].method, "post");
+        assert_eq!(paired[0].response.as_ref().unwrap().frame, "2");
+        assert_eq!(paired[1].response.as_ref().unwrap().frame, "4");
+        assert_eq!(paired[2].response.as_ref().unwrap().frame, "6");
+        assert_eq!(body(paired[0].response.as_ref()), "TRUE");
+        assert_eq!(body(paired[1].response.as_ref()), "TRUE");
+        assert_eq!(body(paired[2].response.as_ref()), "FALSE");
+    }
+
+    #[test]
+    fn sql_post_only_skips_non_post_and_logs_hint() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut params = Map::new();
+        params.insert("sql_regex".into(), json!(r"p(\d+)c(\d+)"));
+        params.insert("sql_success".into(), json!("TRUE"));
+        params.insert("sql_post_only".into(), json!(true));
+        let (mut ctx, log) = make_ctx_with_log(temp.path(), params);
+        let reqs = vec![
+            req_row(1, "0", "GET", "/?p1c71", "2"),
+            req_row(3, "0", "POST", "/?p2c102", "4"),
+        ];
+        let resps = vec![
+            resp_row(2, "0", "TRUE", "0.01"),
+            resp_row(4, "0", "TRUE", "0.01"),
+        ];
+        let filtered = filter_post_only(&ctx, pair_rows(reqs, resps));
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].method, "POST");
+        assert_eq!(filtered[0].uri, "/?p2c102");
+        assert_eq!(body(filtered[0].response.as_ref()), "TRUE");
+        let logs: Vec<String> = log.records().into_iter().map(|item| item.text).collect();
+        assert!(logs.iter().any(|line| line.contains("仅分析 POST 请求")));
+        assert!(logs
+            .iter()
+            .any(|line| line.contains("跳过 1 条非 POST 请求")));
+        let (flags, strategy) = detect_success(&filtered, "TRUE", "contains", 1.0);
+        reconstruct(
+            &mut ctx,
+            &filtered,
+            r"p(\d+)c(\d+)",
+            &flags,
+            &strategy,
+            "blind",
+            false,
+            false,
+        );
+        let saved = std::fs::read_to_string(temp.path().join("sql_blind_blind.txt")).unwrap();
+        assert_eq!(saved, "f");
+    }
+
+    #[test]
+    fn sql_post_only_disabled_analyzes_all_methods() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut params = Map::new();
+        params.insert("sql_regex".into(), json!(r"p(\d+)c(\d+)"));
+        params.insert("sql_success".into(), json!("TRUE"));
+        let (mut ctx, log) = make_ctx_with_log(temp.path(), params);
+        let reqs = vec![
+            req_row(1, "0", "GET", "/?p1c71", "2"),
+            req_row(3, "0", "POST", "/?p2c102", "4"),
+        ];
+        let resps = vec![
+            resp_row(2, "0", "TRUE", "0.01"),
+            resp_row(4, "0", "TRUE", "0.01"),
+        ];
+        let pairs = filter_post_only(&ctx, pair_rows(reqs, resps));
+        assert_eq!(pairs.len(), 2);
+        assert_eq!(pairs[0].method, "GET");
+        assert_eq!(pairs[1].method, "POST");
+        assert!(!log
+            .records()
+            .iter()
+            .any(|item| item.text.contains("仅分析 POST 请求")));
+        let (flags, strategy) = detect_success(&pairs, "TRUE", "contains", 1.0);
+        reconstruct(
+            &mut ctx,
+            &pairs,
+            r"p(\d+)c(\d+)",
+            &flags,
+            &strategy,
+            "blind",
+            false,
+            false,
+        );
+        let saved = std::fs::read_to_string(temp.path().join("sql_blind_blind.txt")).unwrap();
+        assert_eq!(saved, "Gf");
+    }
+
+    #[test]
+    fn sql_post_only_without_post_requests_warns() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut params = Map::new();
+        params.insert("sql_post_only".into(), json!(true));
+        let (ctx, log) = make_ctx_with_log(temp.path(), params);
+        let reqs = vec![req_row(1, "0", "GET", "/?p1c71", "2")];
+        let resps = vec![resp_row(2, "0", "TRUE", "0.01")];
+        let filtered = filter_post_only(&ctx, pair_rows(reqs, resps));
+        assert!(filtered.is_empty());
+        let logs: Vec<String> = log.records().into_iter().map(|item| item.text).collect();
+        assert!(logs.iter().any(|line| line.contains("仅分析 POST 请求")));
+        assert!(logs
+            .iter()
+            .any(|line| line.contains("未发现 POST 请求")));
+    }
+
+    #[test]
+    fn sql_post_only_matches_method_case_insensitively() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut params = Map::new();
+        params.insert("sql_post_only".into(), json!(true));
+        let (ctx, _log) = make_ctx_with_log(temp.path(), params);
+        let pairs = vec![
+            pair_with_method("GET", 1, "/?p1c71", None),
+            pair_with_method("post", 2, "/?p2c102", None),
+        ];
+        let filtered = filter_post_only(&ctx, pairs);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].method, "post");
+    }
+
     #[test]
     fn log_analysis_from_text_and_invalid_regex() {
         let temp = tempfile::tempdir().unwrap();
         let mut params = Map::new();
+        params.insert("sql_post_only".into(), json!(true));
         params.insert(
             "sql_log_text".into(),
             json!("1 102 true\n2 108 true\n3 97 true\n4 103 true\n5 120 false\n"),
