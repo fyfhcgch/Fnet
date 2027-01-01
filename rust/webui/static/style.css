@@ -2170,6 +2170,32 @@ select:focus-visible, textarea:focus-visible { outline: none; }
   overflow-wrap: anywhere;
 }
 .stream-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.stream-formats {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-self: flex-start;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  background: var(--log);
+}
+button.ghost.stream-format-btn {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+button.ghost.stream-format-btn:hover {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+button.ghost.stream-format-btn[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: var(--accent-soft-2);
+  color: var(--accent);
+  font-weight: 650;
+}
 .stream-pre {
   max-height: 46vh;
   overflow: auto;
@@ -2311,6 +2337,8 @@ select:focus-visible, textarea:focus-visible { outline: none; }
   .modal-foot button { flex: 1; }
   .stream-actions { width: 100%; }
   .stream-actions button { flex: 1 1 auto; }
+  .stream-formats { width: 100%; }
+  .stream-formats button { flex: 1 1 auto; }
   .stream-pre { max-height: 40vh; }
   .statusbar { gap: 8px; padding: 0 8px; font-size: 10px; }
   .status-version { display: none; }

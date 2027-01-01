@@ -1,9 +1,9 @@
 //! MCP (Model Context Protocol) stdio server — line-delimited JSON-RPC 2.0.
 //!
-//! Mirrors ``fnet/mcp_server.py``: eight tools (``list_features``,
-//! ``analyze``, ``get_findings``, ``get_packet``, ``compare_jobs``,
-//! ``get_report``, ``resume_job``, ``list_jobs``).  stdout only carries
-//! protocol messages; diagnostics go to stderr.
+//! Mirrors ``fnet/mcp_server.py``: nine tools (``list_features``,
+//! ``analyze``, ``get_findings``, ``get_packet``, ``follow_stream``,
+//! ``compare_jobs``, ``get_report``, ``resume_job``, ``list_jobs``).
+//! stdout only carries protocol messages; diagnostics go to stderr.
 
 use std::fs;
 use std::io::{BufRead, Write};
@@ -148,6 +148,23 @@ pub fn tool_definitions() -> Vec<Value> {
                     "context": {"type": "integer", "description": "前后各取多少帧（默认 2，最大 20）"},
                 },
                 "required": ["frame"],
+            },
+        }),
+        json!({
+            "name": "follow_stream",
+            "description": "跟随某帧所属的 TCP/UDP 流并返回流内容（对应 WebUI 的跟随流，字段与 GET /api/stream 一致）；format 支持 ascii（默认，文本）或 raw（十六进制）。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "job": {"type": "string", "description": "任务 id"},
+                    "frame": {"type": ["string", "integer"], "description": "帧号"},
+                    "format": {
+                        "type": "string",
+                        "enum": ["ascii", "raw"],
+                        "description": "流输出格式（默认 ascii）",
+                    },
+                },
+                "required": ["job", "frame"],
             },
         }),
         json!({
@@ -301,7 +318,7 @@ impl McpServer {
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": {"tools": {"listChanged": false}},
                     "serverInfo": {"name": "fnet", "version": VERSION},
-                    "instructions": "Fnet 流量分析：先 list_features 选择功能，再用 analyze 分析流量包，get_findings/get_packet/get_report 查看结果，compare_jobs 对比任务，resume_job 续跑暂停/中断任务，list_jobs 查看任务历史。",
+                    "instructions": "Fnet 流量分析：先 list_features 选择功能，再用 analyze 分析流量包，get_findings/get_packet/follow_stream/get_report 查看结果，compare_jobs 对比任务，resume_job 续跑暂停/中断任务，list_jobs 查看任务历史。",
                 }),
             ));
         }
@@ -353,6 +370,7 @@ impl McpServer {
             "analyze" => self.tool_analyze(&arguments),
             "get_findings" => self.tool_get_findings(&arguments),
             "get_packet" => self.tool_get_packet(&arguments),
+            "follow_stream" => self.tool_follow_stream(&arguments),
             "compare_jobs" => self.tool_compare_jobs(&arguments),
             "get_report" => self.tool_get_report(&arguments),
             "resume_job" => self.tool_resume_job(&arguments),
@@ -630,6 +648,67 @@ impl McpServer {
             object.insert("job_id".into(), Value::String(job_id));
         }
         result
+    }
+
+    fn tool_follow_stream(&self, arguments: &Map<String, Value>) -> Value {
+        let job_id = arguments
+            .get("job")
+            .or_else(|| arguments.get("job_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+            .unwrap_or_default();
+        if job_id.is_empty() {
+            return json!({"ok": false, "error": "缺少 job 参数"});
+        }
+        let Some(frame) = services::clamp_frame_value(arguments.get("frame")) else {
+            return json!({"ok": false, "error": "帧号无效"});
+        };
+        let format = match arguments.get("format") {
+            None | Some(Value::Null) => "ascii".to_string(),
+            Some(Value::String(text)) => {
+                let raw = text.trim().to_lowercase();
+                if raw.is_empty() {
+                    "ascii".to_string()
+                } else if raw == "ascii" || raw == "raw" {
+                    raw
+                } else {
+                    return json!({"ok": false, "error": "format 仅支持 ascii 或 raw"});
+                }
+            }
+            Some(_) => return json!({"ok": false, "error": "format 仅支持 ascii 或 raw"}),
+        };
+        let Some(pcap) = self.jobs.pcap_for(&job_id).filter(|path| !path.is_empty()) else {
+            return json!({"ok": false, "error": "任务不存在或流量包已被删除"});
+        };
+        if !Path::new(&pcap).is_file() {
+            return json!({"ok": false, "error": "任务不存在或流量包已被删除"});
+        }
+        let result = services::follow_stream(&pcap, frame, &self.toolbox, &format);
+        if result.get("ok").and_then(Value::as_bool) != Some(true) {
+            let message = result
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("读取流失败");
+            return json!({"ok": false, "error": message});
+        }
+        json!({
+            "ok": true,
+            "job": job_id,
+            "frame": frame,
+            "protocol": result.get("protocol").cloned().unwrap_or(Value::Null),
+            "stream": result.get("stream").cloned().unwrap_or(Value::Null),
+            "format": result.get("format").cloned().unwrap_or(Value::Null),
+            "encoding": result.get("encoding").cloned().unwrap_or(Value::Null),
+            "text": result.get("text").and_then(Value::as_str).unwrap_or(""),
+            "truncated": result.get("truncated").and_then(Value::as_bool).unwrap_or(false),
+            "bytes": result.get("bytes").and_then(Value::as_u64).unwrap_or(0),
+            "limit": result
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(services::MAX_FOLLOW_BYTES as u64),
+        })
     }
 
     fn tool_compare_jobs(&self, arguments: &Map<String, Value>) -> Value {
