@@ -656,6 +656,35 @@ fn stream_estimated_bytes(streams: &[StreamData]) -> usize {
     total
 }
 
+fn lookup_stream_cache(key: &str) -> Option<Arc<Vec<StreamData>>> {
+    let mut cache = stream_cache().lock();
+    cache.tick += 1;
+    let tick = cache.tick;
+    cache
+        .entries
+        .iter_mut()
+        .find(|entry| entry.key == key)
+        .map(|entry| {
+            entry.last_used = tick;
+            entry.streams.clone()
+        })
+}
+
+/// Per-key lock collapsing concurrent reassembly of the same capture/filter
+/// so parallel handlers share one cached `Arc` instead of projecting and
+/// reassembling identical rows each.
+fn stream_gate(key: &str) -> Arc<Mutex<()>> {
+    static GATES: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let mut gates = GATES.get_or_init(|| Mutex::new(HashMap::new())).lock();
+    if gates.len() > 64 {
+        gates.retain(|_, gate| Arc::strong_count(gate) > 1);
+    }
+    gates
+        .entry(key.to_string())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
 fn cached_all_streams(
     ctx: &FeatureContext,
     display_filter: &str,
@@ -663,14 +692,13 @@ fn cached_all_streams(
     extra: Option<&[String]>,
 ) -> Arc<Vec<StreamData>> {
     let key = stream_cache_key(ctx, display_filter, limit, extra);
-    {
-        let mut cache = stream_cache().lock();
-        cache.tick += 1;
-        let tick = cache.tick;
-        if let Some(entry) = cache.entries.iter_mut().find(|entry| entry.key == key) {
-            entry.last_used = tick;
-            return entry.streams.clone();
-        }
+    if let Some(streams) = lookup_stream_cache(&key) {
+        return streams;
+    }
+    let gate = stream_gate(&key);
+    let _guard = gate.lock();
+    if let Some(streams) = lookup_stream_cache(&key) {
+        return streams;
     }
     let fields: Vec<String> = STREAM_FIELDS.iter().map(|field| field.to_string()).collect();
     let rows = query_cache::rows(ctx, &fields, display_filter, limit, extra);
@@ -839,6 +867,86 @@ pub fn report_non_default(ctx: &FeatureContext, streams: &[StreamData], label: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn write_test_script(path: &std::path::Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
+        let mut perms = std::fs::metadata(path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(path, perms).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn stream_test_ctx(
+        dir: &std::path::Path,
+        tool: &std::path::Path,
+        pcap: &std::path::Path,
+    ) -> FeatureContext {
+        use fnet_core::config::Config;
+        use fnet_core::context::CancelToken;
+        use fnet_core::logger::{JobLog, LogSink};
+        use fnet_core::tshark::{TShark, TSharkMemoryCache};
+        let config = Arc::new(Config::new(Some(dir.join("config.ini"))));
+        let log = Arc::new(JobLog::new("test", 100));
+        let sink: Arc<dyn LogSink> = log.clone();
+        let mut tshark = TShark::new(tool.to_string_lossy().to_string())
+            .with_cache_root(dir.join("cache"));
+        tshark.cache = false;
+        tshark.protocol_prefilter = false;
+        tshark.memory_cache = Arc::new(TSharkMemoryCache::new(0, 0));
+        FeatureContext::new(
+            config,
+            sink,
+            Some(tshark),
+            pcap.to_string_lossy().to_string(),
+            serde_json::Map::new(),
+            None,
+            CancelToken::new(),
+            dir.to_path_buf(),
+            "pcap".into(),
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_stream_reassembly_shares_cached_arc() {
+        use std::sync::Barrier;
+        let dir = tempfile::tempdir().unwrap();
+        let pcap = dir.path().join("cap.pcap");
+        std::fs::write(&pcap, b"pcap").unwrap();
+        let tool = dir.path().join("tshark");
+        let calls = dir.path().join("calls.log");
+        let field_lines: String = STREAM_FIELDS
+            .iter()
+            .map(|field| format!("printf 'F\\tstring\\t{field}\\n'\n"))
+            .collect();
+        write_test_script(
+            &tool,
+            &format!(
+                "if [ \"$1\" = \"-G\" ]; then\n{field_lines}  exit 0\nfi\nprintf 'x\\n' >> '{}'\nsleep 0.3\nprintf '\"1\"\\t\"0\"\\t\"10.0.0.1\"\\t\"1234\"\\t\"10.0.0.2\"\\t\"80\"\\t\"1\"\\t\"68656c6c6f\"\\n'\n",
+                calls.display()
+            ),
+        );
+        let ctx_a = stream_test_ctx(dir.path(), &tool, &pcap);
+        let ctx_b = stream_test_ctx(dir.path(), &tool, &pcap);
+        let barrier = Barrier::new(2);
+        let (a, b) = std::thread::scope(|scope| {
+            let a = scope.spawn(|| {
+                barrier.wait();
+                cached_all_streams(&ctx_a, "tcp.len > 0", 60_000, None)
+            });
+            let b = scope.spawn(|| {
+                barrier.wait();
+                cached_all_streams(&ctx_b, "tcp.len > 0", 60_000, None)
+            });
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        assert!(Arc::ptr_eq(&a, &b));
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].data, b"hello");
+        assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 1);
+    }
 
     #[test]
     fn reassembles_in_sequence_order_with_gaps() {
