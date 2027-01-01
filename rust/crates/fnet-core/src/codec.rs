@@ -50,17 +50,6 @@ pub fn url_unquote(text: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-fn base64_value(ch: char) -> Option<u8> {
-    match ch {
-        'A'..='Z' => Some(ch as u8 - b'A'),
-        'a'..='z' => Some(ch as u8 - b'a' + 26),
-        '0'..='9' => Some(ch as u8 - b'0' + 52),
-        '+' => Some(62),
-        '/' => Some(63),
-        _ => None,
-    }
-}
-
 /// Tolerant Base64 decode matching ``base64.b64decode(..., validate=False)``.
 ///
 /// Python discards every character outside the base64 alphabet (except that
@@ -68,17 +57,28 @@ fn base64_value(ch: char) -> Option<u8> {
 /// ``=`` in the middle is ignored).  Padding validation follows the cleaned
 /// data length: 2 leftover chars need ``>=2`` trailing ``=``, 3 need ``>=1``.
 pub fn tolerant_base64_decode(input: &str) -> Option<Vec<u8>> {
+    tolerant_base64_decode_with_padding(input, 0)
+}
+
+/// Like [`tolerant_base64_decode`], but behaves as if ``extra_padding``
+/// trailing ``=`` characters had been appended to ``input`` without building
+/// an intermediate padded string.
+pub fn tolerant_base64_decode_with_padding(input: &str, extra_padding: usize) -> Option<Vec<u8>> {
     if !input.is_ascii() {
         return None;
     }
-    let mut cleaned: Vec<char> = Vec::with_capacity(input.len());
-    for ch in input.chars() {
-        if ch == '=' || base64_value(ch).is_some() {
-            cleaned.push(ch);
+    let bytes = input.as_bytes();
+    let mut data_count = 0usize;
+    let mut trailing_pad = 0usize;
+    for &byte in bytes {
+        if byte == b'=' {
+            trailing_pad += 1;
+        } else if base64_byte_value(byte).is_some() {
+            data_count += 1;
+            trailing_pad = 0;
         }
     }
-    let data_count = cleaned.iter().filter(|ch| **ch != '=').count();
-    let trailing_pad = cleaned.iter().rev().take_while(|ch| **ch == '=').count();
+    trailing_pad += extra_padding;
     let remainder = data_count % 4;
     match remainder {
         1 => return None,
@@ -86,34 +86,47 @@ pub fn tolerant_base64_decode(input: &str) -> Option<Vec<u8>> {
         3 if trailing_pad < 1 => return None,
         _ => {}
     }
-    let data: Vec<u8> = cleaned
-        .iter()
-        .filter_map(|ch| base64_value(*ch))
-        .collect();
-    let mut out: Vec<u8> = Vec::with_capacity(data.len() / 4 * 3);
-    let mut index = 0usize;
-    while index + 4 <= data.len() {
-        let value = ((data[index] as u32) << 18)
-            | ((data[index + 1] as u32) << 12)
-            | ((data[index + 2] as u32) << 6)
-            | data[index + 3] as u32;
-        out.push((value >> 16) as u8);
-        out.push((value >> 8) as u8);
-        out.push(value as u8);
-        index += 4;
+    let mut out: Vec<u8> = Vec::with_capacity(data_count / 4 * 3 + 2);
+    let mut group = [0u8; 4];
+    let mut count = 0usize;
+    for &byte in bytes {
+        let Some(value) = base64_byte_value(byte) else {
+            continue;
+        };
+        group[count] = value;
+        count += 1;
+        if count == 4 {
+            let combined = ((group[0] as u32) << 18)
+                | ((group[1] as u32) << 12)
+                | ((group[2] as u32) << 6)
+                | group[3] as u32;
+            out.push((combined >> 16) as u8);
+            out.push((combined >> 8) as u8);
+            out.push(combined as u8);
+            count = 0;
+        }
     }
-    let remaining = data.len() - index;
-    if remaining == 2 {
-        let value = ((data[index] as u32) << 18) | ((data[index + 1] as u32) << 12);
-        out.push((value >> 16) as u8);
-    } else if remaining == 3 {
-        let value = ((data[index] as u32) << 18)
-            | ((data[index + 1] as u32) << 12)
-            | ((data[index + 2] as u32) << 6);
-        out.push((value >> 16) as u8);
-        out.push((value >> 8) as u8);
+    if count == 2 {
+        let combined = ((group[0] as u32) << 18) | ((group[1] as u32) << 12);
+        out.push((combined >> 16) as u8);
+    } else if count == 3 {
+        let combined =
+            ((group[0] as u32) << 18) | ((group[1] as u32) << 12) | ((group[2] as u32) << 6);
+        out.push((combined >> 16) as u8);
+        out.push((combined >> 8) as u8);
     }
     Some(out)
+}
+
+fn base64_byte_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'A'..=b'Z' => Some(byte - b'A'),
+        b'a'..=b'z' => Some(byte - b'a' + 26),
+        b'0'..=b'9' => Some(byte - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
 }
 
 fn py_isprintable_unicode(ch: char) -> bool {
@@ -416,4 +429,121 @@ mod tests {
         assert!((shannon_entropy(b"abcd") - 2.0).abs() < 1e-9);
         assert_eq!(shannon_entropy(b""), 0.0);
     }
+    fn tolerant_base64_reference(input: &str) -> Option<Vec<u8>> {
+        if !input.is_ascii() {
+            return None;
+        }
+        fn value(ch: char) -> Option<u8> {
+            match ch {
+                'A'..='Z' => Some(ch as u8 - b'A'),
+                'a'..='z' => Some(ch as u8 - b'a' + 26),
+                '0'..='9' => Some(ch as u8 - b'0' + 52),
+                '+' => Some(62),
+                '/' => Some(63),
+                _ => None,
+            }
+        }
+        let cleaned: Vec<char> = input
+            .chars()
+            .filter(|ch| *ch == '=' || value(*ch).is_some())
+            .collect();
+        let data_count = cleaned.iter().filter(|ch| **ch != '=').count();
+        let trailing_pad = cleaned.iter().rev().take_while(|ch| **ch == '=').count();
+        match data_count % 4 {
+            1 => return None,
+            2 if trailing_pad < 2 => return None,
+            3 if trailing_pad < 1 => return None,
+            _ => {}
+        }
+        let data: Vec<u8> = cleaned.iter().filter_map(|ch| value(*ch)).collect();
+        let mut out = Vec::with_capacity(data.len() / 4 * 3);
+        let mut index = 0usize;
+        while index + 4 <= data.len() {
+            let combined = ((data[index] as u32) << 18)
+                | ((data[index + 1] as u32) << 12)
+                | ((data[index + 2] as u32) << 6)
+                | data[index + 3] as u32;
+            out.push((combined >> 16) as u8);
+            out.push((combined >> 8) as u8);
+            out.push(combined as u8);
+            index += 4;
+        }
+        let remaining = data.len() - index;
+        if remaining == 2 {
+            let combined = ((data[index] as u32) << 18) | ((data[index + 1] as u32) << 12);
+            out.push((combined >> 16) as u8);
+        } else if remaining == 3 {
+            let combined = ((data[index] as u32) << 18)
+                | ((data[index + 1] as u32) << 12)
+                | ((data[index + 2] as u32) << 6);
+            out.push((combined >> 16) as u8);
+            out.push((combined >> 8) as u8);
+        }
+        Some(out)
+    }
+
+    #[test]
+    fn tolerant_base64_fast_path_matches_reference() {
+        let alphabet: Vec<char> =
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=!@ \t\r\n"
+                .chars()
+                .collect();
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            state >> 33
+        };
+        let mut samples: Vec<String> = vec![
+            String::new(),
+            "Zg".into(),
+            "Zg=".into(),
+            "Zg==".into(),
+            "Zm9v".into(),
+            "Zm9v=".into(),
+            "pass=QGluaV9z".into(),
+            "!!!".into(),
+            "\x01ZmxhZ3t4fQ==\x07".into(),
+            "Z m x h Z 3 t 0 f Q = =".into(),
+            "AAAA".into(),
+            "AAA=".into(),
+            "AA==".into(),
+            "A===".into(),
+            "AAAA====".into(),
+            "AA=AA".into(),
+            "中文".into(),
+            "ZmxhZ3t4fQ==中文".into(),
+        ];
+        for _ in 0..600 {
+            let len = (next() % 28) as usize;
+            let mut sample = String::with_capacity(len);
+            for _ in 0..len {
+                sample.push(alphabet[(next() as usize) % alphabet.len()]);
+            }
+            samples.push(sample);
+        }
+        for sample in samples {
+            let expected = tolerant_base64_reference(&sample);
+            assert_eq!(
+                tolerant_base64_decode(&sample),
+                expected,
+                "sample={sample:?}"
+            );
+            assert_eq!(
+                tolerant_base64_decode_with_padding(&sample, 0),
+                expected,
+                "sample={sample:?}"
+            );
+            for extra in 1..=4usize {
+                let padded = format!("{}{}", sample, "=".repeat(extra));
+                assert_eq!(
+                    tolerant_base64_decode_with_padding(&sample, extra),
+                    tolerant_base64_decode(&padded),
+                    "sample={sample:?} extra={extra}"
+                );
+            }
+        }
+    }
+
 }

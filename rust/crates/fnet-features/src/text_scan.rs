@@ -141,42 +141,94 @@ fn has_percent_escape(text: &str) -> bool {
     false
 }
 
+fn is_ws_byte(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
+}
+
+fn percent_escape_at(bytes: &[u8], index: usize) -> bool {
+    index + 2 < bytes.len()
+        && bytes[index] == b'%'
+        && bytes[index + 1].is_ascii_hexdigit()
+        && bytes[index + 2].is_ascii_hexdigit()
+}
+
 fn decoded_views_impl(data: &[u8]) -> Vec<(&'static str, ViewText<'_>)> {
     let text = match std::str::from_utf8(data) {
         Ok(text) => ViewText::Borrowed(text),
         Err(_) => ViewText::Owned(payload_text_bytes(data)),
     };
-    let mut extras: Vec<(&'static str, ViewText<'_>)> = Vec::with_capacity(2);
-    let stripped = strip_whitespace(text.as_str());
-    let length = if stripped.is_ascii() {
-        stripped.len()
-    } else {
-        stripped.chars().count()
-    };
-    if (8..=400_000).contains(&length) {
-        if stripped.is_ascii() {
-            let padding = (4 - length % 4) % 4;
-            let candidate: Cow<'_, str> = if padding == 0 {
-                Cow::Borrowed(stripped.as_ref())
-            } else {
-                Cow::Owned(format!("{}{}", stripped.as_ref(), "=".repeat(padding)))
-            };
-            if let Some(decoded) = tolerant_base64_decode(&candidate) {
+    let source = text.as_str();
+    let mut base64: Option<Vec<u8>> = None;
+    let mut url: Option<String> = None;
+    if source.is_ascii() {
+        let bytes = source.as_bytes();
+        let mut stripped_len = 0usize;
+        let mut percent = false;
+        for (index, &byte) in bytes.iter().enumerate() {
+            if !is_ws_byte(byte) {
+                stripped_len += 1;
+            }
+            if percent_escape_at(bytes, index) {
+                percent = true;
+            }
+        }
+        if (8..=400_000).contains(&stripped_len) {
+            let padding = (4 - stripped_len % 4) % 4;
+            if let Some(decoded) = codec::tolerant_base64_decode_with_padding(source, padding) {
                 if !decoded.is_empty() && decoded != data && printable_ratio(&decoded) > 0.65 {
-                    extras.push(("base64", ViewText::Owned(payload_text_bytes(&decoded))));
+                    base64 = Some(decoded);
+                }
+            }
+            if percent {
+                let unquoted = url_unquote(source);
+                if unquoted != source {
+                    url = Some(unquoted);
                 }
             }
         }
-        if has_percent_escape(text.as_str()) {
-            let unquoted = url_unquote(text.as_str());
-            if unquoted != text.as_str() {
-                extras.push(("url", ViewText::Owned(unquoted)));
+    } else {
+        let mut length = 0usize;
+        let mut stripped_ascii = true;
+        for ch in source.chars() {
+            if ch.is_whitespace() {
+                continue;
+            }
+            length += 1;
+            if !ch.is_ascii() {
+                stripped_ascii = false;
+            }
+        }
+        if (8..=400_000).contains(&length) {
+            if stripped_ascii {
+                let stripped = strip_whitespace(source);
+                let padding = (4 - length % 4) % 4;
+                let candidate: Cow<'_, str> = if padding == 0 {
+                    Cow::Borrowed(stripped.as_ref())
+                } else {
+                    Cow::Owned(format!("{}{}", stripped.as_ref(), "=".repeat(padding)))
+                };
+                if let Some(decoded) = tolerant_base64_decode(&candidate) {
+                    if !decoded.is_empty() && decoded != data && printable_ratio(&decoded) > 0.65 {
+                        base64 = Some(decoded);
+                    }
+                }
+            }
+            if has_percent_escape(source) {
+                let unquoted = url_unquote(source);
+                if unquoted != source {
+                    url = Some(unquoted);
+                }
             }
         }
     }
-    let mut views: Vec<(&'static str, ViewText<'_>)> = Vec::with_capacity(1 + extras.len());
+    let mut views: Vec<(&'static str, ViewText<'_>)> = Vec::with_capacity(1);
     views.push(("raw", text));
-    views.extend(extras);
+    if let Some(decoded) = base64 {
+        views.push(("base64", ViewText::Owned(payload_text_bytes(&decoded))));
+    }
+    if let Some(unquoted) = url {
+        views.push(("url", ViewText::Owned(unquoted)));
+    }
     views
 }
 
@@ -212,16 +264,16 @@ pub struct CompiledPattern {
 }
 
 impl CompiledPattern {
-    /// All non-overlapping matches (byte offsets), honouring word boundaries
-    /// for short plain keywords like Python's lookaround wrapper.
-    pub fn find_matches(&self, haystack: &str) -> Vec<(usize, usize)> {
+    /// Visit all non-overlapping matches (byte offsets), honouring word
+    /// boundaries for short plain keywords like Python's lookaround wrapper.
+    pub fn for_each_match(&self, haystack: &str, mut visit: impl FnMut(usize, usize)) {
         match &self.kind {
-            PatternKind::Regex(regex) => regex
-                .find_iter(haystack)
-                .map(|mat| (mat.start(), mat.end()))
-                .collect(),
+            PatternKind::Regex(regex) => {
+                for mat in regex.find_iter(haystack) {
+                    visit(mat.start(), mat.end());
+                }
+            }
             PatternKind::WordLiteral(regex) => {
-                let mut out = Vec::new();
                 for mat in regex.find_iter(haystack) {
                     let start = mat.start();
                     let end = mat.end();
@@ -231,16 +283,29 @@ impl CompiledPattern {
                         matches!(ch, Some(c) if c.is_ascii_alphanumeric() || c == '_')
                     };
                     if !is_word(before) && !is_word(after) {
-                        out.push((start, end));
+                        visit(start, end);
                     }
                 }
-                out
             }
         }
     }
 
+    /// All non-overlapping matches (byte offsets), honouring word boundaries
+    /// for short plain keywords like Python's lookaround wrapper.
+    pub fn find_matches(&self, haystack: &str) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        self.for_each_match(haystack, |start, end| out.push((start, end)));
+        out
+    }
+
     pub fn search_first(&self, haystack: &str) -> Option<(usize, usize)> {
-        self.find_matches(haystack).into_iter().next()
+        let mut first = None;
+        self.for_each_match(haystack, |start, end| {
+            if first.is_none() {
+                first = Some((start, end));
+            }
+        });
+        first
     }
 }
 
@@ -288,6 +353,7 @@ pub fn compile_pattern(pattern: &str) -> CompiledPattern {
 pub struct CompiledSet {
     patterns: Vec<CompiledPattern>,
     set: Option<RegexSet>,
+    default_meta_hits: bool,
 }
 
 impl CompiledSet {
@@ -298,7 +364,13 @@ impl CompiledSet {
         } else {
             RegexSet::new(&sources).ok()
         };
-        CompiledSet { patterns, set }
+        let mut compiled = CompiledSet {
+            patterns,
+            set,
+            default_meta_hits: false,
+        };
+        compiled.default_meta_hits = !compiled.matched_indices("\n\n\n\n").is_empty();
+        compiled
     }
 
     pub fn len(&self) -> usize {
@@ -313,31 +385,50 @@ impl CompiledSet {
         &self.patterns
     }
 
-    fn matched_indices(&self, haystack: &str) -> Vec<usize> {
+    fn for_each_matched(&self, haystack: &str, mut visit: impl FnMut(usize)) {
         match &self.set {
             Some(set) => {
-                let mut indices: Vec<usize> = set.matches(haystack).iter().collect();
-                indices.sort_unstable();
-                indices
+                for index in set.matches(haystack).iter() {
+                    visit(index);
+                }
             }
-            None => (0..self.patterns.len()).collect(),
+            None => {
+                for index in 0..self.patterns.len() {
+                    visit(index);
+                }
+            }
         }
+    }
+
+    fn matched_indices(&self, haystack: &str) -> Vec<usize> {
+        let mut indices = Vec::new();
+        self.for_each_matched(haystack, |index| indices.push(index));
+        indices
     }
 }
 
 fn snippet(haystack: &str, start: usize, end: usize) -> String {
-    let before: String = haystack[..start]
-        .chars()
-        .rev()
-        .take(50)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    let after: String = haystack[end..].chars().take(70).collect();
-    format!("{before}{}{after}", &haystack[start..end])
-        .replace('\r', " ")
-        .replace('\n', " ")
+    let before = &haystack[..start];
+    let mut before_start = before.len();
+    for (count, (index, _)) in before.char_indices().rev().enumerate() {
+        if count == 50 {
+            break;
+        }
+        before_start = index;
+    }
+    let mut after_end = end;
+    for (count, (index, ch)) in haystack[end..].char_indices().enumerate() {
+        if count == 70 {
+            break;
+        }
+        after_end = end + index + ch.len_utf8();
+    }
+    let slice = &haystack[before_start..after_end];
+    let mut out = String::with_capacity(slice.len());
+    for ch in slice.chars() {
+        out.push(if ch == '\r' || ch == '\n' { ' ' } else { ch });
+    }
+    out
 }
 
 /// Keep flag/encoded-flag rules when scanning text logs.
@@ -556,12 +647,12 @@ fn packet_exact_mode(decoded: &DecodedPacket) -> bool {
 
 pub enum ScanEvent {
     Hit {
-        label: String,
+        label: &'static str,
         pattern_index: usize,
         snippet: String,
     },
     Flag {
-        label: String,
+        label: &'static str,
         flag: String,
     },
 }
@@ -574,12 +665,12 @@ impl Clone for ScanEvent {
                 pattern_index,
                 snippet,
             } => ScanEvent::Hit {
-                label: label.clone(),
+                label,
                 pattern_index: *pattern_index,
                 snippet: snippet.clone(),
             },
             ScanEvent::Flag { label, flag } => ScanEvent::Flag {
-                label: label.clone(),
+                label,
                 flag: flag.clone(),
             },
         }
@@ -587,70 +678,66 @@ impl Clone for ScanEvent {
 }
 
 pub struct FrameScan {
-    pub frame: String,
+    pub frame: u64,
     pub proto: String,
     pub events: Vec<ScanEvent>,
 }
 
-fn meta_haystack(decoded: &DecodedPacket) -> String {
+fn meta_haystack(decoded: &DecodedPacket) -> Cow<'_, str> {
     if let Some(http) = &decoded.http {
         if http.is_request {
-            return [
-                http.uri.as_str(),
-                http.full_uri().as_str(),
-                http.cookie().as_str(),
-                http.authorization().as_str(),
-                http.user_agent().as_str(),
-            ]
-            .join("\n");
+            return Cow::Owned(
+                [
+                    http.uri.as_str(),
+                    http.full_uri().as_str(),
+                    http.cookie().as_str(),
+                    http.authorization().as_str(),
+                    http.user_agent().as_str(),
+                ]
+                .join("\n"),
+            );
         }
     }
-    "\n\n\n\n".to_string()
+    Cow::Borrowed("\n\n\n\n")
 }
 
 fn scan_view_into(
     haystack: &str,
-    label: &str,
+    label: &'static str,
     compiled: &CompiledSet,
     events: &mut Vec<ScanEvent>,
 ) {
     if haystack.is_empty() {
         return;
     }
-    for index in compiled.matched_indices(haystack) {
+    compiled.for_each_matched(haystack, |index| {
         let pattern = &compiled.patterns()[index];
-        for (start, end) in pattern.find_matches(haystack) {
+        pattern.for_each_match(haystack, |start, end| {
             events.push(ScanEvent::Hit {
-                label: label.to_string(),
+                label,
                 pattern_index: index,
                 snippet: snippet(haystack, start, end),
             });
-        }
-    }
-    for flag in find_flags(haystack) {
-        events.push(ScanEvent::Flag {
-            label: label.to_string(),
-            flag,
         });
+    });
+    for flag in find_flags(haystack) {
+        events.push(ScanEvent::Flag { label, flag });
     }
 }
 
-fn scan_raw_events(raw: &[u8], compiled: &CompiledSet) -> Vec<ScanEvent> {
-    let mut events = Vec::new();
+fn scan_raw_into(raw: &[u8], compiled: &CompiledSet, events: &mut Vec<ScanEvent>) {
     for (label, view) in decoded_views_impl(raw) {
-        scan_view_into(view.as_str(), label, compiled, &mut events);
+        scan_view_into(view.as_str(), label, compiled, events);
     }
-    events
 }
 
 /// Exact tshark-row emulation for captures accepted by the native fast path.
 pub fn scan_frame_strict(decoded: &DecodedPacket, compiled: &CompiledSet) -> FrameScan {
-    let frame = decoded.frame.to_string();
-    let proto = decoded.protocol.clone();
     let mut events: Vec<ScanEvent> = Vec::new();
     let meta = meta_haystack(decoded);
-    if !meta.is_empty() {
-        scan_view_into(&meta, "redis", compiled, &mut events);
+    let meta_text = meta.as_ref();
+    if !meta_text.is_empty() && (meta_text != "\n\n\n\n" || compiled.default_meta_hits) {
+        scan_view_into(meta_text, "redis", compiled, &mut events);
     }
     let mut payloads: Vec<&[u8]> = Vec::new();
     match decoded.protocol.as_str() {
@@ -678,20 +765,28 @@ pub fn scan_frame_strict(decoded: &DecodedPacket, compiled: &CompiledSet) -> Fra
         }
         _ => {}
     }
-    let mut last_raw: Option<(&[u8], Vec<ScanEvent>)> = None;
+    let mut scanned: Option<(&[u8], usize, usize)> = None;
     for raw in payloads {
-        if let Some((previous, cached)) = &last_raw {
-            if *previous == raw {
-                events.extend(cached.iter().cloned());
+        if let Some((previous, start, end)) = scanned {
+            let same = previous.len() == raw.len()
+                && (previous.as_ptr() == raw.as_ptr() || previous == raw);
+            if same {
+                events.reserve(end - start);
+                events.extend_from_within(start..end);
                 continue;
             }
         }
-        let raw_events = scan_raw_events(raw, compiled);
-        events.extend(raw_events.iter().cloned());
-        last_raw = Some((raw, raw_events));
+        let start = events.len();
+        scan_raw_into(raw, compiled, &mut events);
+        scanned = Some((raw, start, events.len()));
     }
+    let proto = if events.is_empty() {
+        String::new()
+    } else {
+        decoded.protocol.clone()
+    };
     FrameScan {
-        frame,
+        frame: decoded.frame,
         proto,
         events,
     }
@@ -699,12 +794,11 @@ pub fn scan_frame_strict(decoded: &DecodedPacket, compiled: &CompiledSet) -> Fra
 
 /// Best-effort native scan used when tshark is unavailable.
 fn scan_frame_best_effort(decoded: &DecodedPacket, compiled: &CompiledSet) -> FrameScan {
-    let frame = decoded.frame.to_string();
-    let proto = decoded.protocol.clone();
     let mut events: Vec<ScanEvent> = Vec::new();
     let meta = meta_haystack(decoded);
-    if !meta.is_empty() {
-        scan_view_into(&meta, "redis", compiled, &mut events);
+    let meta_text = meta.as_ref();
+    if !meta_text.is_empty() && (meta_text != "\n\n\n\n" || compiled.default_meta_hits) {
+        scan_view_into(meta_text, "redis", compiled, &mut events);
     }
     let mut payloads: Vec<&[u8]> = Vec::new();
     if !decoded.tcp_payload.is_empty() {
@@ -725,12 +819,15 @@ fn scan_frame_best_effort(decoded: &DecodedPacket, compiled: &CompiledSet) -> Fr
         if raw.is_empty() {
             continue;
         }
-        for (label, view) in decoded_views_impl(raw) {
-            scan_view_into(view.as_str(), label, compiled, &mut events);
-        }
+        scan_raw_into(raw, compiled, &mut events);
     }
+    let proto = if events.is_empty() {
+        String::new()
+    } else {
+        decoded.protocol.clone()
+    };
     FrameScan {
-        frame,
+        frame: decoded.frame,
         proto,
         events,
     }
@@ -751,6 +848,8 @@ fn emit_frame_events(
     max_hits: i64,
     compiled: &CompiledSet,
 ) -> bool {
+    let frame = scan.frame.to_string();
+    let proto = scan.proto;
     for event in scan.events {
         match event {
             ScanEvent::Hit {
@@ -763,8 +862,8 @@ fn emit_frame_events(
                 ctx.report(
                     &format!(
                         "[{}] 帧 {} ({}) 命中 {}: …{}…",
-                        scan.proto,
-                        scan.frame,
+                        proto,
+                        frame,
                         label,
                         python_repr(pattern),
                         snip
@@ -773,14 +872,14 @@ fn emit_frame_events(
                 );
                 if state
                     .seen_hits
-                    .insert((scan.frame.clone(), pattern.clone()))
+                    .insert((frame.clone(), pattern.clone()))
                 {
                     ctx.scan_hit_marks.push(state.hits);
                     ctx.add_finding(
                         "other",
                         &format!("命中 {pattern}"),
-                        &scan.frame,
-                        &format!("[{}] ({}) …{}…", scan.proto, label, snip),
+                        &frame,
+                        &format!("[{}] ({}) …{}…", proto, label, snip),
                         "good",
                         None,
                     );
@@ -795,15 +894,15 @@ fn emit_frame_events(
                 if state.seen_flags.insert(flag.clone()) {
                     state.flags.push(flag.clone());
                     ctx.report(
-                        &format!("[{}] 帧 {} 发现 flag: {}", scan.proto, scan.frame, flag),
+                        &format!("[{}] 帧 {} 发现 flag: {}", proto, frame, flag),
                         "good",
                     );
                     ctx.scan_hit_marks.push(state.hits);
                     ctx.add_finding(
                         "flag",
                         &flag,
-                        &scan.frame,
-                        &format!("[{}] {}", scan.proto, label),
+                        &frame,
+                        &format!("[{}] {}", proto, label),
                         "good",
                         None,
                     );
@@ -1602,4 +1701,168 @@ mod tests {
             .iter()
             .any(|(label, value)| label == "base64" && value.contains("flag")));
     }
+    fn decoded_views_reference(data: &[u8]) -> Vec<(String, String)> {
+        let text = match std::str::from_utf8(data) {
+            Ok(text) => text.to_string(),
+            Err(_) => payload_text_bytes(data),
+        };
+        let mut extras: Vec<(String, String)> = Vec::new();
+        let stripped = strip_whitespace(&text);
+        let length = if stripped.is_ascii() {
+            stripped.len()
+        } else {
+            stripped.chars().count()
+        };
+        if (8..=400_000).contains(&length) {
+            if stripped.is_ascii() {
+                let padding = (4 - length % 4) % 4;
+                let candidate = if padding == 0 {
+                    stripped.as_ref().to_string()
+                } else {
+                    format!("{}{}", stripped.as_ref(), "=".repeat(padding))
+                };
+                if let Some(decoded) = tolerant_base64_decode(&candidate) {
+                    if !decoded.is_empty() && decoded != data && printable_ratio(&decoded) > 0.65 {
+                        extras.push(("base64".to_string(), payload_text_bytes(&decoded)));
+                    }
+                }
+            }
+            if has_percent_escape(&text) {
+                let unquoted = url_unquote(&text);
+                if unquoted != text {
+                    extras.push(("url".to_string(), unquoted));
+                }
+            }
+        }
+        let mut views = vec![("raw".to_string(), text)];
+        views.extend(extras);
+        views
+    }
+
+    #[test]
+    fn decoded_views_impl_matches_reference_on_corpus() {
+        let mut cases: Vec<Vec<u8>> = vec![
+            Vec::new(),
+            b"plain text without encodings".to_vec(),
+            b"short".to_vec(),
+            b"1234567".to_vec(),
+            b"12345678".to_vec(),
+            b"ZmxhZ3t4fQ==".to_vec(),
+            b"ZmxhZ3t4fQ".to_vec(),
+            b" Z m x h Z 3 t 0 f Q = = ".to_vec(),
+            b"ZmxhZ3t4fQ==\r\n".to_vec(),
+            b"!!!ZmxhZ3t4fQ==!!!".to_vec(),
+            b"x%66lag%7Burl%7D".to_vec(),
+            b"100%zz and %2".to_vec(),
+            b"%E4%B8%AD%E6%96%87".to_vec(),
+            b"plain %41%42%43 percent".to_vec(),
+            b"pass=QGluaV9z".to_vec(),
+            "  \t Z m x h Z 3 t 0 f Q = = \n".as_bytes().to_vec(),
+            "中文内容 %66lag%7Bx%7D".as_bytes().to_vec(),
+            "中 Z m x h Z 3 t 0 f Q = =".as_bytes().to_vec(),
+            b"\xff\xfeZm xhZ3t0fQ==".to_vec(),
+            b"\xff\xfe\xfd\xfc raw bytes \x01\x02".to_vec(),
+            b"GET /x?q=flag%7Babc%7D HTTP/1.1".to_vec(),
+        ];
+        let mut state = 0x1234_5678_9abc_def0u64;
+        let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=% \t\r\n!\xff";
+        for _ in 0..400 {
+            let len = (next_test_rand(&mut state) % 40) as usize;
+            let mut data = Vec::with_capacity(len);
+            for _ in 0..len {
+                let index = (next_test_rand(&mut state) as usize) % alphabet.len();
+                data.push(alphabet[index]);
+            }
+            cases.push(data);
+        }
+        for case in cases {
+            let fast = decoded_views(&case);
+            let reference = decoded_views_reference(&case);
+            assert_eq!(fast, reference, "case={case:?}");
+        }
+    }
+
+    fn next_test_rand(state: &mut u64) -> u64 {
+        *state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        *state >> 33
+    }
+
+    fn snippet_reference(haystack: &str, start: usize, end: usize) -> String {
+        let before: String = haystack[..start]
+            .chars()
+            .rev()
+            .take(50)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let after: String = haystack[end..].chars().take(70).collect();
+        format!("{before}{}{after}", &haystack[start..end])
+            .replace('\r', " ")
+            .replace('\n', " ")
+    }
+
+    #[test]
+    fn snippet_matches_reference_on_unicode_and_boundaries() {
+        let haystack = format!(
+            "{}\r\n{}\n{}",
+            "前缀a1".repeat(30),
+            "flag{中间🙂x}".repeat(10),
+            "尾部b2".repeat(40)
+        );
+        let boundaries: Vec<usize> = haystack
+            .char_indices()
+            .map(|(index, _)| index)
+            .chain(std::iter::once(haystack.len()))
+            .collect();
+        for (start_index, &start) in boundaries.iter().enumerate().step_by(3) {
+            for &end in boundaries.iter().skip(start_index).step_by(7) {
+                assert_eq!(
+                    snippet(&haystack, start, end),
+                    snippet_reference(&haystack, start, end),
+                    "start={start} end={end}"
+                );
+            }
+        }
+        for (start, end) in [(0, 0), (0, 3), (haystack.len(), haystack.len())] {
+            assert_eq!(snippet(&haystack, start, end), snippet_reference(&haystack, start, end));
+        }
+    }
+
+    #[test]
+    fn default_meta_hits_preserves_newline_patterns() {
+        let normal = CompiledSet::new(vec![compile_pattern("flag")]);
+        assert!(!normal.default_meta_hits);
+        let empty = DecodedPacket {
+            frame: 1,
+            protocol: "UDP".into(),
+            l4: "UDP".into(),
+            ..DecodedPacket::default()
+        };
+        let scan = scan_frame_strict(&empty, &normal);
+        assert!(scan.events.is_empty());
+        assert!(scan.proto.is_empty());
+
+        let newline = CompiledSet::new(vec![compile_pattern("\n")]);
+        assert!(newline.default_meta_hits);
+        let scan = scan_frame_strict(&empty, &newline);
+        assert_eq!(scan.events.len(), 4);
+        assert!(scan.events.iter().all(|event| match event {
+            ScanEvent::Hit { label, .. } => *label == "redis",
+            _ => false,
+        }));
+        assert_eq!(scan.proto, "UDP");
+
+        let mut with_payload = empty.clone();
+        with_payload.udp_payload = b"flag{abc}".to_vec();
+        let scan = scan_frame_strict(&with_payload, &normal);
+        assert!(scan.events.iter().all(|event| match event {
+            ScanEvent::Hit { label, .. } => *label == "raw",
+            _ => true,
+        }));
+        assert!(!scan.events.is_empty());
+    }
+
 }
