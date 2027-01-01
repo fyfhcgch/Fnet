@@ -1856,6 +1856,8 @@ button.ghost.text-tool-op[aria-pressed="true"] {
   flex-wrap: wrap;
 }
 .text-tool-hint { margin: 0; line-height: 1.6; overflow-wrap: anywhere; }
+#text-tool-load[aria-busy="true"],
+#text-tool-download[aria-busy="true"] { cursor: progress; }
 button.ghost:disabled:hover {
   border-color: var(--control-border);
   background: color-mix(in srgb, var(--surface-2) 72%, transparent);
@@ -2615,6 +2617,8 @@ button.ghost.stream-format-btn[aria-pressed="true"] {
   .stream-formats button { flex: 1 1 auto; }
   .stream-pre { max-height: 40vh; }
   .text-utility { padding: 10px; }
+  .text-utility .findings-actions { gap: 4px; }
+  .text-utility .findings-actions button.small { flex: 1 1 calc(50% - 4px); min-width: 0; white-space: normal; }
   .text-tool-tabs { flex-wrap: wrap; }
   button.ghost.text-tool-tab { flex: 1 1 calc(25% - 4px); min-width: 0; padding-inline: 6px; }
   button.ghost.text-tool-op { flex: 1 1 auto; }

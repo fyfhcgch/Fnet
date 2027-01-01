@@ -2489,3 +2489,375 @@ fn findings_annotation_badge_and_responsive_css_contract() {
     assert!(APP_JS.contains("const FINDINGS_VIRTUAL_THRESHOLD = 120;"));
     assert!(STYLE_CSS.contains(".findings-table td {\n  height: 42px;"));
 }
+
+#[test]
+fn text_tools_file_load_and_download_dom_contract() {
+    let actions = slice_between(INDEX_HTML, "id=\"text-utility\"", "id=\"text-tool-tabs\"");
+    for id in [
+        "text-tool-file",
+        "text-tool-load",
+        "text-tool-download",
+        "text-tool-copy",
+        "text-tool-clear",
+    ] {
+        assert!(
+            actions.contains(&format!("id=\"{id}\"")),
+            "#{id} should live in the #text-utility action area"
+        );
+    }
+
+    let file_input = tag_with_id(INDEX_HTML, "text-tool-file");
+    assert!(file_input.starts_with("<input"), "#text-tool-file should be an input");
+    assert_eq!(attr_value(file_input, "type"), Some("file"));
+    assert!(
+        file_input.contains(" hidden"),
+        "#text-tool-file should stay hidden behind the load button"
+    );
+    let accept = attr_value(file_input, "accept").expect("#text-tool-file should declare accept");
+    assert!(accept.contains(".txt"), "accept should allow .txt files: {accept}");
+    assert!(accept.contains("text/*"), "accept should allow text MIME types: {accept}");
+
+    let load = tag_with_id(INDEX_HTML, "text-tool-load");
+    assert_eq!(attr_value(load, "type"), Some("button"));
+    assert_eq!(attr_value(load, "class"), Some("ghost small"));
+    assert_eq!(attr_value(load, "data-i18n"), Some("text_tool_load"));
+    assert_eq!(
+        attr_value(load, "data-i18n-aria-label"),
+        Some("text_tool_load_aria")
+    );
+    assert_eq!(
+        attr_value(load, "data-i18n-title"),
+        Some("text_tool_load_aria")
+    );
+    assert!(
+        attr_value(load, "aria-label")
+            .map(|value| value.contains("载入文件") && value.contains("2 MiB"))
+            .unwrap_or(false),
+        "#text-tool-load should expose a localized aria-label with the size limit"
+    );
+    assert!(
+        attr_value(load, "title")
+            .map(|value| value.contains("载入文件"))
+            .unwrap_or(false),
+        "#text-tool-load should expose a localized title"
+    );
+    assert!(
+        !load.contains(" disabled"),
+        "#text-tool-load should stay enabled so a file can be chosen"
+    );
+
+    let download = tag_with_id(INDEX_HTML, "text-tool-download");
+    assert_eq!(attr_value(download, "type"), Some("button"));
+    assert_eq!(attr_value(download, "class"), Some("ghost small"));
+    assert!(
+        download.contains(" disabled"),
+        "#text-tool-download should start disabled until a result exists"
+    );
+    assert_eq!(attr_value(download, "data-i18n"), Some("text_tool_download"));
+    assert_eq!(
+        attr_value(download, "data-i18n-aria-label"),
+        Some("text_tool_download_aria")
+    );
+    assert_eq!(
+        attr_value(download, "data-i18n-title"),
+        Some("text_tool_download_aria")
+    );
+    assert!(
+        attr_value(download, "aria-label")
+            .map(|value| value.contains("下载结果") && value.contains("UTF-8"))
+            .unwrap_or(false),
+        "#text-tool-download should expose a localized aria-label"
+    );
+    assert!(
+        attr_value(download, "title")
+            .map(|value| value.contains("下载结果"))
+            .unwrap_or(false),
+        "#text-tool-download should expose a localized title"
+    );
+
+    let copy = tag_with_id(INDEX_HTML, "text-tool-copy");
+    let swap = tag_with_id(INDEX_HTML, "text-tool-swap");
+    assert!(copy.contains(" disabled"));
+    assert!(swap.contains(" disabled"));
+    assert_eq!(attr_value(copy, "type"), Some("button"));
+    assert_eq!(attr_value(swap, "type"), Some("button"));
+}
+
+#[test]
+fn text_tools_file_load_validation_and_download_js_contract() {
+    for marker in [
+        "const TEXT_TOOL_MAX_FILE_BYTES = 2 * 1024 * 1024;",
+        "function textToolDownloadFilename(tool, now = new Date()) {",
+        "const safeTool = TEXT_TOOLS.includes(tool) ? tool : \"base64\";",
+        "const stamp = now.toISOString().replace(/[-:]/g, \"\").replace(/\\.\\d+Z$/, \"Z\");",
+        "return `fnet-text-${safeTool}-${stamp}.txt`;",
+        "function textToolFileSize(bytes) {",
+        "if (bytes < 1024) return `${bytes} B`;",
+        "if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;",
+        "return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;",
+        "function textToolStatus(message) {",
+        "function setTextToolFileBusy(busy) {",
+        "load.disabled = true;",
+        "load.setAttribute(\"aria-busy\", \"true\");",
+        "load.disabled = false;",
+        "load.removeAttribute(\"aria-busy\");",
+        "load.focus({ preventScroll: true });",
+        "async function loadTextToolFile(file) {",
+        "if (!file) return;",
+        "file.size > TEXT_TOOL_MAX_FILE_BYTES",
+        "formatMessage(\"text_tool_err_file_too_large\", {",
+        "size: textToolFileSize(file.size),",
+        "bytes: file.size,",
+        "limit: textToolFileSize(TEXT_TOOL_MAX_FILE_BYTES),",
+        "size: textToolFileSize(buffer.byteLength),",
+        "bytes: buffer.byteLength,",
+        "buffer = await file.arrayBuffer();",
+        "if (seq !== textToolFileSeq) return;",
+        "buffer.byteLength > TEXT_TOOL_MAX_FILE_BYTES",
+        "new TextDecoder(\"utf-8\", { fatal: true }).decode(buffer)",
+        "text_tool_err_file_utf8",
+        "text_tool_err_file_read",
+        "if (input) input.value = text;",
+        "state.textToolSeq += 1;",
+        "resetTextToolOutput();",
+        "formatMessage(\"text_tool_file_loaded\", { name: file.name || \"\" })",
+        "function downloadTextTool() {",
+        "downloadText(textToolDownloadFilename(tool), state.textToolResult, \"text/plain;charset=utf-8\");",
+        "text_tool_download_empty",
+        "download.disabled = !hasResult;",
+        "load.addEventListener(\"click\", () => fileInput.click());",
+        "fileInput.addEventListener(\"change\", () => {",
+        "const file = fileInput.files && fileInput.files[0];",
+        "fileInput.value = \"\";",
+        "loadTextToolFile(file);",
+        "download.addEventListener(\"click\", downloadTextTool);",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "app.js is missing text tool file marker {marker}"
+        );
+    }
+
+    let load_fn = slice_between(
+        APP_JS,
+        "async function loadTextToolFile(file) {",
+        "function downloadTextTool() {",
+    );
+    let cancel_guard = load_fn
+        .find("if (!file) return;")
+        .expect("loadTextToolFile should ignore cancelled selections");
+    let size_check = load_fn
+        .find("file.size > TEXT_TOOL_MAX_FILE_BYTES")
+        .expect("loadTextToolFile should enforce the size limit");
+    let read_call = load_fn
+        .find("await file.arrayBuffer()")
+        .expect("loadTextToolFile should read the file bytes");
+    let utf8_decode = load_fn
+        .find("new TextDecoder(\"utf-8\", { fatal: true }).decode(buffer)")
+        .expect("loadTextToolFile must decode UTF-8 strictly without replacement");
+    let assign_input = load_fn
+        .find("if (input) input.value = text;")
+        .expect("loadTextToolFile should fill #text-tool-input");
+    let clear_result = load_fn
+        .find("resetTextToolOutput();")
+        .expect("loadTextToolFile should clear the previous result on success");
+    assert!(
+        cancel_guard < size_check
+            && size_check < read_call
+            && read_call < utf8_decode
+            && utf8_decode < assign_input
+            && assign_input < clear_result,
+        "file load validation order must be cancel guard -> size -> read -> strict UTF-8 -> input -> clear result"
+    );
+    assert!(
+        !load_fn.contains("fatal: false") && !load_fn.contains("replacement"),
+        "non-UTF-8 files must fail instead of decoding with replacement characters"
+    );
+    let read_error_pos = load_fn
+        .find("text_tool_err_file_read")
+        .expect("loadTextToolFile should report read failures");
+    let utf8_error_pos = load_fn
+        .find("text_tool_err_file_utf8")
+        .expect("loadTextToolFile should report non-UTF-8 files");
+    let success_pos = load_fn
+        .find("text_tool_file_loaded")
+        .expect("loadTextToolFile should report success in the live region");
+    assert!(
+        utf8_error_pos < assign_input && assign_input < success_pos,
+        "UTF-8 errors must be reported before touching the input; success updates status after loading"
+    );
+    assert!(
+        read_error_pos < utf8_error_pos || read_error_pos < assign_input,
+        "read errors should be handled before success"
+    );
+
+    let sync_fn = slice_between(
+        APP_JS,
+        "function syncTextToolUI() {",
+        "function setTextToolBusy(busy) {",
+    );
+    for marker in [
+        "const hasResult = typeof state.textToolResult === \"string\" && !state.textToolError;",
+        "if (copy) copy.disabled = !hasResult;",
+        "if (swap) swap.disabled = !hasResult;",
+        "if (download) download.disabled = !hasResult;",
+    ] {
+        assert!(
+            sync_fn.contains(marker),
+            "syncTextToolUI should keep copy/swap/download state in sync: missing {marker}"
+        );
+    }
+
+    let download_fn = slice_between(
+        APP_JS,
+        "function downloadTextTool() {",
+        "function bindTextTools() {",
+    );
+    assert!(
+        download_fn.contains("typeof state.textToolResult !== \"string\" || state.textToolError"),
+        "downloadTextTool should guard against missing results or errors"
+    );
+    assert!(
+        download_fn.contains("textToolDownloadFilename(tool)"),
+        "downloadTextTool should build a filename with tool name and timestamp"
+    );
+    assert!(
+        download_fn.contains("state.textToolResult"),
+        "downloadTextTool should export the computed result"
+    );
+    assert!(
+        !download_fn.contains("#text-tool-input"),
+        "downloadTextTool must not read the input field instead of the result"
+    );
+
+    let bind_fn = slice_between(APP_JS, "function bindTextTools() {", "async function runDecode() {");
+    let reset_pos = bind_fn
+        .find("fileInput.value = \"\";")
+        .expect("change handler should reset input.value so the same file can be picked again");
+    let load_pos = bind_fn
+        .find("loadTextToolFile(file);")
+        .expect("change handler should pass the selected file to loadTextToolFile");
+    assert!(
+        reset_pos < load_pos,
+        "input.value should reset before reading so repeat selections fire change"
+    );
+    assert!(
+        bind_fn.contains("(event.ctrlKey || event.metaKey) && event.key === \"Enter\""),
+        "Ctrl/Cmd+Enter shortcut must remain bound"
+    );
+}
+
+#[test]
+fn text_tools_file_load_download_i18n_and_responsive_css_contract() {
+    let zh = dictionary_keys(i18n_section(APP_JS, "zh"));
+    let en = dictionary_keys(i18n_section(APP_JS, "en"));
+    for key in [
+        "text_tool_load",
+        "text_tool_load_aria",
+        "text_tool_download",
+        "text_tool_download_aria",
+        "text_tool_downloaded",
+        "text_tool_download_empty",
+        "text_tool_file_loading",
+        "text_tool_file_loaded",
+        "text_tool_err_file_too_large",
+        "text_tool_err_file_utf8",
+        "text_tool_err_file_read",
+    ] {
+        assert!(zh.contains(key), "missing zh key {key}");
+        assert!(en.contains(key), "missing en key {key}");
+    }
+    let zh_section = i18n_section(APP_JS, "zh");
+    let en_section = i18n_section(APP_JS, "en");
+    for (zh_line, en_line) in [
+        (
+            "text_tool_load: \"载入文件\"",
+            "text_tool_load: \"Load file\"",
+        ),
+        (
+            "text_tool_load_aria: \"载入文件（最大 2 MiB）\"",
+            "text_tool_load_aria: \"Load file (max 2 MiB)\"",
+        ),
+        (
+            "text_tool_download: \"下载结果\"",
+            "text_tool_download: \"Download result\"",
+        ),
+        (
+            "text_tool_download_aria: \"下载结果（UTF-8 文本文件）\"",
+            "text_tool_download_aria: \"Download result (UTF-8 text file)\"",
+        ),
+        (
+            "text_tool_downloaded: \"结果已下载\"",
+            "text_tool_downloaded: \"Result downloaded\"",
+        ),
+        (
+            "text_tool_download_empty: \"还没有可下载的结果\"",
+            "text_tool_download_empty: \"Nothing to download yet\"",
+        ),
+        (
+            "text_tool_file_loading: \"正在读取文件…\"",
+            "text_tool_file_loading: \"Reading file…\"",
+        ),
+        (
+            "text_tool_file_loaded: \"已载入文件：{name}\"",
+            "text_tool_file_loaded: \"Loaded file: {name}\"",
+        ),
+        (
+            "text_tool_err_file_too_large: \"文件过大：{size}（{bytes} 字节），最大支持 {limit}\"",
+            "text_tool_err_file_too_large: \"File is too large: {size} ({bytes} bytes); maximum is {limit}\"",
+        ),
+        (
+            "text_tool_err_file_utf8: \"文件不是有效的 UTF-8 文本\"",
+            "text_tool_err_file_utf8: \"File is not valid UTF-8 text\"",
+        ),
+        (
+            "text_tool_err_file_read: \"读取文件失败：{error}\"",
+            "text_tool_err_file_read: \"Failed to read file: {error}\"",
+        ),
+    ] {
+        assert!(
+            zh_section.contains(zh_line),
+            "zh dictionary missing expected text {zh_line}"
+        );
+        assert!(
+            en_section.contains(en_line),
+            "en dictionary missing expected text {en_line}"
+        );
+    }
+
+    for marker in [
+        "#text-tool-load[aria-busy=\"true\"],",
+        "#text-tool-download[aria-busy=\"true\"] { cursor: progress; }",
+        "button:disabled { opacity: .45; cursor: not-allowed; }",
+        "button:focus-visible",
+    ] {
+        assert!(
+            STYLE_CSS.contains(marker),
+            "style.css is missing text tool file marker {marker}"
+        );
+    }
+    let mobile = slice_between(
+        STYLE_CSS,
+        "@media (max-width: 560px)",
+        "@media (prefers-reduced-motion: reduce)",
+    );
+    for marker in [
+        ".text-utility .findings-actions { gap: 4px; }",
+        ".text-utility .findings-actions button.small { flex: 1 1 calc(50% - 4px); min-width: 0; white-space: normal; }",
+        ".text-tool-input, .text-tool-output { min-height: 84px; }",
+    ] {
+        assert!(
+            mobile.contains(marker),
+            "mobile breakpoint is missing text tool file marker {marker}"
+        );
+    }
+    let file_css = slice_between(
+        STYLE_CSS,
+        "#text-tool-load[aria-busy=\"true\"],",
+        "button.ghost:disabled:hover {",
+    );
+    assert!(
+        !file_css.contains("color:") && !file_css.contains("background:"),
+        "new text tool button CSS should rely on theme tokens, not hard-coded colors"
+    );
+}

@@ -684,6 +684,9 @@
               <span data-i18n="text_utility_title">编码 / 哈希工具</span>
             </h3>
             <div class="findings-actions">
+              <input type="file" id="text-tool-file" accept=".txt,.log,.json,.csv,.md,.xml,.ini,.conf,.yaml,.yml,text/*" hidden>
+              <button id="text-tool-load" class="ghost small" type="button" data-i18n="text_tool_load" aria-label="载入文件（最大 2 MiB）" data-i18n-aria-label="text_tool_load_aria" title="载入文件（最大 2 MiB）" data-i18n-title="text_tool_load_aria">载入文件</button>
+              <button id="text-tool-download" class="ghost small" type="button" disabled data-i18n="text_tool_download" aria-label="下载结果（UTF-8 文本文件）" data-i18n-aria-label="text_tool_download_aria" title="下载结果（UTF-8 文本文件）" data-i18n-title="text_tool_download_aria">下载结果</button>
               <button id="text-tool-copy" class="ghost small" type="button" disabled data-i18n="text_tool_copy">复制结果</button>
               <button id="text-tool-clear" class="ghost small" type="button" data-i18n="text_tool_clear">清空</button>
             </div>
