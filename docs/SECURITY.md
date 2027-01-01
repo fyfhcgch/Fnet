@@ -41,7 +41,13 @@ Fnet 不假设：
   清洗，保存到 `~/.cache/fnet/uploads/`，不会按用户提供的路径覆盖任意文件。
 - 默认上传上限 1 GiB，可在配置里调整 `max_upload_mb`。
 - 静态文件服务对路径做 `resolve()` 与前缀校验，阻止 `../` 目录穿越。
-- JSON 请求体上限 4 MiB；文本解码输入上限 2 MiB。
+- JSON 请求体上限 4 MiB，超限返回 413 统一 JSON 错误；文本解码输入上限
+  2 MiB（UTF-8 字节），超限返回 400；上传走流式 Body，仍只受 `max_upload_mb`
+  限制。
+- 所有响应（含静态、下载、报告、4xx/413/500）带 `Cross-Origin-Resource-Policy:
+  same-origin`、`Cross-Origin-Opener-Policy: same-origin` 与
+  `X-Permitted-Cross-Domain-Policies: none`，配合既有 nosniff/Referrer-Policy/
+  X-Frame-Options/Permissions-Policy 头。
 - 首页 CSP 限制脚本/样式/连接只能来自 `self`（仅放行注入 token 的内联脚本）；
   响应带 `nosniff` 与 `no-referrer`。
 

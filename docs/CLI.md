@@ -172,6 +172,7 @@ fnet --mcp --features checkBox_10,webshell.decrypt   # 预设默认功能集
 | `get_report`     | 返回任务报告文本（默认 markdown），支持自选章节；超出上限时截断并返回完整报告路径 | `job_id`（缺省最近一次任务）、`format`（`markdown`/`html`/`txt`，默认 `markdown`）、`sections`（章节名逗号分隔字符串或数组，缺省为默认章节；`txt` 为原始 `report.txt`，会忽略章节）、`max_chars`（返回文本上限，默认 200000，上限 8388608） |
 | `resume_job`     | 恢复已暂停/中断的任务并等待结束（超时语义与 `analyze` 相同：返回 `status: "running"`）；不可恢复或不存在时返回明确错误 | `job_id`（缺省最近一次任务） |
 | `list_jobs`      | 列出任务历史（按创建时间倒序，包含磁盘上的历史任务） | `limit`（最多返回条数，默认 20，最大 200） |
+| `decode`         | 解码文本中的常见编码（对应 `POST /api/decode`）；默认 auto 返回全部候选与 flags，也可指定单一 mode | `text`（必填，最多 2 MiB UTF-8 字节）、`mode`（可选：`auto`/`base64`/`base32`/`hex`/`url`/`rot13`/`gbk`/`gzip`/`zlib`，默认 `auto`） |
 
 `analyze` 返回的 `job_id`、报告路径与 `findings` 摘要可以直接喂给
 `get_findings` / `get_packet` / `get_report` / `compare_jobs` / `resume_job`

@@ -288,6 +288,67 @@ fn list_features_survives_reader_closing_pipe_early() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn stdout_write_error_reports_on_stderr_and_exits_nonzero() {
+    let home = tempfile::tempdir().unwrap();
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("/dev/full is available on Linux");
+    let output = Command::new(env!("CARGO_BIN_EXE_fnet"))
+        .current_dir(repo_root())
+        .env("FNET_HOME", home.path())
+        .env_remove("FNET_ASSETS")
+        .args(["--version"])
+        .stdout(Stdio::from(full))
+        .stderr(Stdio::piped())
+        .output()
+        .expect("fnet binary runs");
+    let stderr = stderr_text(&output);
+    assert!(!stderr.contains("panicked"), "unexpected panic: {stderr}");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout write failure should exit non-zero without panicking: {:?} (stderr: {stderr})",
+        output.status
+    );
+    assert!(
+        stderr.contains("写入 stdout 失败"),
+        "stderr should explain the write failure: {stderr}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn stderr_write_error_exits_nonzero_without_panicking() {
+    let home = tempfile::tempdir().unwrap();
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("/dev/full is available on Linux");
+    let output = Command::new(env!("CARGO_BIN_EXE_fnet"))
+        .current_dir(repo_root())
+        .env("FNET_HOME", home.path())
+        .env_remove("FNET_ASSETS")
+        .args(["-C", "/tmp/fnet-does-not-exist-l1.pcap"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(full))
+        .output()
+        .expect("fnet binary runs");
+    assert!(
+        stdout_text(&output).is_empty(),
+        "stdout should stay empty: {}",
+        stdout_text(&output)
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stderr write failure should exit non-zero without panicking: {:?}",
+        output.status
+    );
+}
+
 #[test]
 fn config_errors_are_reported_on_stderr() {
     let home = tempfile::tempdir().unwrap();
