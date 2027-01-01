@@ -433,7 +433,12 @@ CyberChef 入口）。解码失败的原因只显示在面板内，不影响弹�
 - **工具**：Base64、URL、Hex、ROT13、JSON、SHA-1、SHA-256、JWT；Base64/URL/Hex
   支持编码与解码，JSON 支持格式化（2 空格缩进）与压缩，ROT13 为对称替换，
   SHA-1/SHA-256 输出小写十六进制摘要，JWT 解码 Header/Payload/签名摘要并标注
-  `exp`/`iat`/`nbf` 的本地时间（带 UTC 偏移与时区名）、UTC 时间与状态
+  `exp`/`iat`/`nbf` 的本地时间（带 UTC 偏移与时区名）、UTC 时间与状态；JWT 可选
+  签名校验按 `Header.alg` 支持 HS256/HS384/HS512（HMAC 密钥）与 RS256/RS384/RS512
+  （SPKI 或 PKCS#1 PEM 公钥），通过 Web Crypto 校验并显示通过 / 不匹配 / `alg=none`
+  未签名（不视为通过）/ 缺少密钥 / 算法不支持 / 公钥解析失败 / Web Crypto 不可用等状态；
+  解码时若已填写对应密钥/公钥自动校验，也可单独点击“校验签名”；结果只显示在独立
+  live region，不影响输出/复制/下载，密钥/公钥不写入本地存储也不进入输出内容
 - **操作**：选择工具与操作模式后点击“编码/解码/格式化/压缩/解码 JWT”或按
   `Ctrl/Cmd+Enter` 执行；“交换输入/输出”把结果回填为输入（JWT 结果为分节报告，
   交换按钮禁用并给出原因提示），“清空”重置状态，“复制结果”复制输出并给出
@@ -444,9 +449,10 @@ CyberChef 入口）。解码失败的原因只显示在面板内，不影响弹�
   填充；Hex 解码忽略空白、逗号、冒号与 `0x` 前缀；URL 解码遇到非法百分号
   报错且 `+` 不转空格；JSON 非法时提示原因与行列位置；JWT 忽略空白，要求标准
   三段 `header.payload.signature`（允许空签名并保留末尾点号，拒绝两段/五段 JWE），
-  base64url 严格校验字符/填充/长度，Header/Payload 必须为 UTF-8 JSON 对象，
-  仅解码不校验签名；SHA 哈希通过 Web Crypto 异步计算（不可用时提示需
-  HTTPS/localhost），计算期间按钮 disabled 并带 `aria-busy`
+  base64url 严格校验字符/填充/长度，Header/Payload 必须为 UTF-8 JSON 对象；
+  SHA 哈希与 JWT 签名校验通过 Web Crypto 异步计算（不可用时提示需
+  HTTPS/localhost），计算期间按钮 disabled 并带 `aria-busy`；JWT 密钥为 password
+  输入、公钥为 textarea，清空/切换工具会重置校验状态与输入
 - **可访问性与国际化**：工具/操作按钮使用 `aria-pressed`，输入输出带
   `aria-describedby` 提示与 `role="status"` live region；中英文案成对覆盖按钮、
   提示与错误信息，390px 视口不溢出

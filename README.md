@@ -158,7 +158,7 @@ fnet --clean-cache
 | 主区域     | 分析日志、分析结果、产出文件、批量队列、统计图表、任务历史、文本工具、关于                                        |
 | 分析结果   | 凭据、哈希、flag、导出文件等汇总为表格：新增“时间”列、默认按时间倒序，支持类别/级别/标注状态筛选、搜索、分页、虚拟滚动、列显示/隐藏、批量复制、按帧号跳转与 CSV/JSON 导出；选中多条可批量标为已确认/误报/星标或清除标注 |
 | 任务历史   | 保存历次分析记录，支持搜索、按功能/状态过滤与排序；可回看报告（复制/下载 HTML/Markdown）、一键重跑、对比 findings diff（支持互换基准/目标与新增/消失/共有筛选）或删除 |
-| 文本工具   | 一键解码编码串（Base64/Hex/URL 等）之外，提供纯前端编码/哈希/JWT 工具：Base64、URL、Hex、ROT13、JSON 格式化/压缩、SHA-1/SHA-256 与 JWT 解码（Header/Payload/签名摘要，exp/iat/nbf 本地与 UTC 时间及状态；不校验签名），支持载入 UTF-8 文件、下载结果、复制/交换/清空与中文错误提示 |
+| 文本工具   | 一键解码编码串（Base64/Hex/URL 等）之外，提供纯前端编码/哈希/JWT 工具：Base64、URL、Hex、ROT13、JSON 格式化/压缩、SHA-1/SHA-256 与 JWT 解码（Header/Payload/签名摘要，exp/iat/nbf 本地与 UTC 时间及状态）；JWT 可选签名校验支持 HS256/HS384/HS512（HMAC 密钥）与 RS256/RS384/RS512（SPKI/PKCS#1 PEM 公钥），密钥/公钥不落盘、不进入输出/复制/下载；支持载入 UTF-8 文件、下载结果、复制/交换/清空与中文错误提示 |
 | 批量队列   | 一次拖入多个抓包或日志，按并发数排队执行，可暂停/继续、拖拽排序、逐包查看日志、取消并合并报告                        |
 | 统计图表   | 流量时间线、协议分层、Top 会话与会话拓扑；日志任务同样可用（级别分层、Top 实体与「实体统计」维度卡片），时间线支持缩放/框选、键盘选桶与点击/Enter 下钻，下钻弹窗可复制文本或下载 CSV/JSON，图表可导出 SVG/PNG/CSV |
 | 日志区     | 级别过滤、关键字过滤、分页窗口（每页最多 1000 行，加载更早/回到最新/新日志提示）、全量复制与导出、进度与取消；日志中的帧号可点击定位数据包 |
@@ -306,16 +306,16 @@ Fnet/
 
 ```bash
 cd rust
-cargo test --workspace --locked   # 715 项单元/集成/契约/快照测试
+cargo test --workspace --locked   # 721 项单元/集成/契约/快照测试
 cargo build --release --workspace --locked  # 产物：rust/target/release/fnet
 cd ..
 node --check rust/webui/static/app.js
 ```
 
-Rust 测试共 715 项：核心基础设施 172 项（含解析器健壮性 9 项与管道安全 4 项）、
+Rust 测试共 721 项：核心基础设施 172 项（含解析器健壮性 9 项与管道安全 4 项）、
 功能处理器与协议/加解密单元测试 332 项 + 日志健壮性 2 项、快照/样例断言 13 项
-（oracle 3、shards 6、w1f 4）、WebUI 148 项（单元 67 + API 契约 13 + MCP 契约 13 +
-压缩契约 9 + 跟随流契约 2 + Host/Origin 3 + 管道安全 3 + 响应加固 3 + 静态契约 35）、CLI 45 项
+（oracle 3、shards 6、w1f 4）、WebUI 154 项（单元 67 + API 契约 13 + MCP 契约 13 +
+压缩契约 9 + 跟随流契约 2 + Host/Origin 3 + 管道安全 3 + 响应加固 3 + 静态契约 41）、CLI 45 项
 （单元 22 + 契约 20 + smoke 2 + shards 1）、fnet-bench 3 项。CI 在 ubuntu-24.04 上安装 `tshark` 后
 运行 `cargo test --workspace --locked`、release 构建与 CLI 冒烟；macOS arm64 与
 Windows x86_64 runner 做 release 构建与 CLI 冒烟；Docker job 构建并冒烟镜像。
