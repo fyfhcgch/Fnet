@@ -525,3 +525,100 @@ fn css_keeps_focus_styles_reduced_motion_and_five_themes() {
         );
     }
 }
+
+#[test]
+fn compare_export_controls_i18n_and_modal_a11y_contract() {
+    assert!(INDEX_HTML.contains("id=\"history-compare\""));
+    assert!(INDEX_HTML.contains("data-i18n=\"compare\""));
+    for marker in [
+        "openCompareDialog",
+        "buildCompareSummary",
+        "compareDownloadFilename",
+        "downloadCompareExport",
+        "copyCompareSummary",
+        "downloadBlob",
+        "compare-copy",
+        "compare-csv",
+        "compare-html",
+        "compare-export-btn",
+        "compare_copy",
+        "compare_csv",
+        "compare_html",
+        "compare_copied",
+        "compare_copy_failed",
+        "compare_csv_downloaded",
+        "compare_html_downloaded",
+        "compare_download_failed",
+        "compare_base",
+        "compare_target",
+        "compare_added",
+        "compare_removed",
+        "compare_common",
+        "compare_summary_counts",
+        "compare_truncated_note",
+        "compare_none",
+        "format=${encodeURIComponent(format)}",
+        "headers: { \"X-Fnet-Token\": TOKEN }",
+        "content-disposition",
+        "filename\\*=UTF-8''",
+        "link.download = filename",
+        "button.disabled = true",
+        "button.setAttribute(\"aria-busy\", \"true\")",
+        "button.removeAttribute(\"aria-busy\")",
+        "button.dataset.i18n = spec.i18n",
+        "button.dataset.i18nAriaLabel = spec.ariaLabelI18n",
+        "ariaLabelI18n",
+        "data.added",
+        "data.removed",
+        "data.common",
+        "hideCancel: true",
+        "$$(\"[data-i18n]\")",
+        "$$(\"[data-i18n-aria-label]\")",
+        "modalReturnFocus",
+        "trapFocus(",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "app.js is missing compare export marker {marker}"
+        );
+    }
+    assert!(
+        !APP_JS.contains("items.slice(0, 80)"),
+        "compare summary should no longer truncate the list to 80 items"
+    );
+    for marker in [
+        ".modal-foot .compare-export-btn",
+        ".compare-export-btn[aria-busy=\"true\"]",
+        "flex: 1 1 calc(50% - 4px)",
+        "min-width: 0",
+        "@media (max-width: 560px)",
+    ] {
+        assert!(
+            STYLE_CSS.contains(marker),
+            "style.css is missing compare export marker {marker}"
+        );
+    }
+    let zh = dictionary_keys(i18n_section(APP_JS, "zh"));
+    let en = dictionary_keys(i18n_section(APP_JS, "en"));
+    for key in [
+        "compare_base",
+        "compare_target",
+        "compare_added",
+        "compare_removed",
+        "compare_common",
+        "compare_summary_counts",
+        "compare_truncated_note",
+        "compare_none",
+        "compare_copy",
+        "compare_csv",
+        "compare_html",
+        "compare_copied",
+        "compare_copy_failed",
+        "compare_csv_downloaded",
+        "compare_html_downloaded",
+        "compare_download_failed",
+    ] {
+        assert!(zh.contains(key), "missing zh key {key}");
+        assert!(en.contains(key), "missing en key {key}");
+    }
+}
