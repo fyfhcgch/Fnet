@@ -57,6 +57,9 @@ WebUI 顶栏可切换中文 / English（菜单、设置、结果表、历史、�
 的结果。工具栏的“实时抓包”会枚举 `tshark -D` 的网卡，停止后可直接送入分析。
 常用快捷键：`Ctrl+K` 聚焦功能搜索，`Ctrl+Enter` 开始分析，`Esc` 关闭弹窗/取消
 拖拽；顶栏菜单、结果表头排序、时间线缩放/平移/框选与拓扑节点均支持键盘操作。
+WebUI 响应统一带 `X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options`、
+`Permissions-Policy` 安全头；`/api/*` 与首页 `Cache-Control: no-store`，静态资源
+使用 `no-cache` + ETag（未变更返回 304）。
 
 ### 3. 无界面分析
 
@@ -148,7 +151,7 @@ fnet --clean-cache
 | 任务历史   | 保存历次分析记录，可回看报告、一键重跑、对比两个任务的 findings diff 或删除                                      |
 | 批量队列   | 一次拖入多个抓包或日志，按并发数排队执行，可暂停/继续、拖拽排序、逐包查看日志、取消并合并报告                        |
 | 统计图表   | 流量时间线、协议分层、Top 会话与会话拓扑；日志任务同样可用（级别分层、Top 实体与「实体统计」维度卡片），时间线支持缩放/框选与点击下钻，图表可导出 SVG/PNG |
-| 日志区     | 级别过滤、关键字过滤、复制、导出、进度与取消；日志中的帧号可点击定位数据包                                       |
+| 日志区     | 级别过滤、关键字过滤、分页窗口（每页最多 1000 行，加载更早/回到最新/新日志提示）、全量复制与导出、进度与取消；日志中的帧号可点击定位数据包 |
 | 产出区     | 任务结束后列出报告与导出文件，可单文件下载或打包下载；分析结果类文件（findings/log_*.csv 等）不出现在产出列表，详细发现在分析结果与统计图表查看 |
 | 报告导出   | 自动生成 `report.txt` / `report.md` / `report.html`，可自选章节，HTML 可直接打印为 PDF                           |
 
@@ -279,16 +282,16 @@ Fnet/
 
 ```bash
 cd rust
-cargo test --workspace --locked   # 509 项单元/集成/契约/快照测试
+cargo test --workspace --locked   # 513 项单元/集成/契约/快照测试
 cargo build --release --workspace --locked  # 产物：rust/target/release/fnet
 cd ..
 node --check rust/webui/static/app.js
 ```
 
-Rust 测试共 509 项：核心基础设施 133 项（含解析器健壮性 9 项）、功能处理器与
+Rust 测试共 513 项：核心基础设施 133 项（含解析器健壮性 9 项）、功能处理器与
 协议/加解密单元测试 296 项 + 日志健壮性 2 项、快照/样例断言 13 项（oracle 3、
-shards 6、w1f 4）、WebUI 47 项（单元 36 + API 契约 8 + MCP 契约 3）、CLI 18 项
-（单元 3 + 契约 12 + smoke 2 + shards 1）。CI 在 ubuntu-24.04 上安装 `tshark` 后
+shards 6、w1f 4）、WebUI 51 项（单元 37 + API 契约 9 + MCP 契约 3 + 静态契约 2）、
+CLI 18 项（单元 3 + 契约 12 + smoke 2 + shards 1）。CI 在 ubuntu-24.04 上安装 `tshark` 后
 运行 `cargo test --workspace --locked`、release 构建与 CLI 冒烟；macOS arm64 与
 Windows x86_64 runner 做 release 构建与 CLI 冒烟；Docker job 构建并冒烟镜像。
 标签 `v*` 或手动触发 `Release` workflow 会为 Linux x86_64、macOS x86_64/aarch64、

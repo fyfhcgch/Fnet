@@ -72,6 +72,17 @@ master 实测为准。
 | UDP 预检细化（#20） | 10 MB UDP 抓包 `checkBox_10,checkBox_30` | 315 ms | 195 ms | ~1.6x |
 | 日志热点优化（#22） | 64 MB 日志 `checkBox_61..64`（CLI 总耗时 / 峰值 RSS） | 976 ms / 251 MB | 616 ms / 229 MB | 1.58x |
 
+### WebUI 日志渲染（G1，合成 30000 行，Chrome headless）
+
+| 场景 | 基线 | 新实现（分页窗口 + 分批渲染） |
+| --- | --- | --- |
+| 初始渲染 30000 行 | 1 个长任务 1551 ms，DOM 6000 行 | 0 长任务，459 ms，DOM 1000 行 |
+| 过滤变更（level=warn，匹配 6000） | 同步阻塞 104 ms，DOM 4000 行 | 同步 8.8 ms，总 41.8 ms，DOM 1000 行 |
+| 流式 5×5000 行 | 5 个长任务合计 972 ms，DOM 6000 行 | 0 长任务，DOM 1000 行 |
+
+说明：基线为 master 旧版 app.js；测试 harness 未 mock 的端点产生 1 条 404，真实
+服务端到端冒烟（http_ntlm.pcap）为 console 0 error / failed requests 0。
+
 补充说明：
 
 - C1 的 100 MB 组合 222 ms 数据采集于 UDP 隧道保守回退修复之前；该回退曾使
