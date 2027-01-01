@@ -372,6 +372,134 @@ struct JobManagerInner {
     completion: (Mutex<u64>, Condvar),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MaintenanceError {
+    Invalid(String),
+    Conflict(String),
+}
+
+impl MaintenanceError {
+    pub fn message(&self) -> &str {
+        match self {
+            MaintenanceError::Invalid(message) | MaintenanceError::Conflict(message) => message,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MaintenanceCleanResult {
+    pub targets: Vec<String>,
+    pub bytes_freed: u64,
+    pub jobs_deleted: usize,
+    pub usage: Value,
+}
+
+fn terminal_job_status(status: &str) -> bool {
+    matches!(status, "done" | "error" | "cancelled")
+}
+
+fn blocking_job_status(status: &str) -> bool {
+    matches!(status, "queued" | "running")
+}
+
+fn directory_usage(root: &Path) -> (u64, u64) {
+    let Ok(root_meta) = fs::symlink_metadata(root) else {
+        return (0, 0);
+    };
+    let root_type = root_meta.file_type();
+    if root_type.is_symlink() {
+        return (0, 0);
+    }
+    if root_type.is_file() {
+        return (root_meta.len(), 1);
+    }
+    if !root_type.is_dir() {
+        return (0, 0);
+    }
+    let mut bytes = 0u64;
+    let mut files = 0u64;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let file_type = meta.file_type();
+            if file_type.is_symlink() {
+                continue;
+            }
+            if file_type.is_dir() {
+                stack.push(path);
+            } else if file_type.is_file() {
+                files = files.saturating_add(1);
+                bytes = bytes.saturating_add(meta.len());
+            }
+        }
+    }
+    (bytes, files)
+}
+
+fn job_directories(root: &Path) -> Vec<(String, PathBuf)> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(root) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let file_type = meta.file_type();
+        if file_type.is_symlink() || !file_type.is_dir() {
+            continue;
+        }
+        let Some(name) = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        out.push((name, path));
+    }
+    out
+}
+
+fn persisted_job_status(dir: &Path) -> Option<String> {
+    let text = fs::read_to_string(dir.join("job.json")).ok()?;
+    let data: Value = serde_json::from_str(&text).ok()?;
+    data.get("status").and_then(Value::as_str).map(str::to_string)
+}
+
+fn clean_directory_contents(dir: &Path) {
+    let Ok(meta) = fs::symlink_metadata(dir) else {
+        return;
+    };
+    let file_type = meta.file_type();
+    if file_type.is_symlink() || !file_type.is_dir() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let file_type = meta.file_type();
+        if file_type.is_dir() && !file_type.is_symlink() {
+            let _ = fs::remove_dir_all(&path);
+        } else {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
 struct FeatureRun {
     outcome: HandlerOutcome,
     findings: Vec<Finding>,
@@ -1217,6 +1345,158 @@ impl JobManager {
         self.inner.findings_cache.lock().remove(job_id);
         self.inner.zip_cache.lock().remove(job_id);
         Ok(true)
+    }
+
+    // -- maintenance -------------------------------------------------------
+
+    fn maintenance_job_status(&self, job_id: &str, dir: &Path) -> Option<String> {
+        if let Some(job) = self.get(job_id) {
+            return Some(job.lock().status.clone());
+        }
+        persisted_job_status(dir)
+    }
+
+    fn has_blocking_job(&self) -> bool {
+        let live: Vec<Arc<Mutex<Job>>> = self.inner.jobs.lock().values().cloned().collect();
+        for job in &live {
+            if blocking_job_status(&job.lock().status) {
+                return true;
+            }
+        }
+        let root = self.cache_dir().join("jobs");
+        for (id, dir) in job_directories(&root) {
+            if self.get(&id).is_some() {
+                continue;
+            }
+            if let Some(status) = persisted_job_status(&dir) {
+                if blocking_job_status(&status) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Snapshot of cache, job and upload disk usage for the maintenance UI.
+    pub fn maintenance_usage(&self) -> Value {
+        let cache = self.cache_dir();
+        let tshark_path = cache.join("tshark");
+        let jobs_path = cache.join("jobs");
+        let uploads_path = cache.join("uploads");
+        let (tshark_bytes, tshark_files) = directory_usage(&tshark_path);
+        let (jobs_bytes, _) = directory_usage(&jobs_path);
+        let (uploads_bytes, uploads_files) = directory_usage(&uploads_path);
+        let dirs = job_directories(&jobs_path);
+        let mut active = 0usize;
+        let mut deletable = 0usize;
+        for (id, dir) in &dirs {
+            let Some(status) = self.maintenance_job_status(id, dir) else {
+                continue;
+            };
+            if terminal_job_status(&status) {
+                deletable += 1;
+            } else {
+                active += 1;
+            }
+        }
+        let total_bytes = tshark_bytes
+            .saturating_add(jobs_bytes)
+            .saturating_add(uploads_bytes);
+        json!({
+            "tshark_cache": {
+                "path": tshark_path.to_string_lossy().to_string(),
+                "bytes": tshark_bytes,
+                "files": tshark_files,
+            },
+            "jobs": {
+                "path": jobs_path.to_string_lossy().to_string(),
+                "count": dirs.len(),
+                "bytes": jobs_bytes,
+                "active": active,
+                "deletable": deletable,
+            },
+            "uploads": {
+                "path": uploads_path.to_string_lossy().to_string(),
+                "bytes": uploads_bytes,
+                "files": uploads_files,
+            },
+            "total_bytes": total_bytes,
+        })
+    }
+
+    /// Safely clean the requested maintenance targets and return fresh usage.
+    pub fn clean_maintenance(
+        &self,
+        targets: &[String],
+    ) -> Result<MaintenanceCleanResult, MaintenanceError> {
+        if targets.is_empty() {
+            return Err(MaintenanceError::Invalid("清理目标不能为空".to_string()));
+        }
+        let mut normalized: Vec<&str> = Vec::new();
+        for target in targets {
+            match target.as_str() {
+                "tshark_cache" | "completed_jobs" => {
+                    if !normalized.iter().any(|item| *item == target.as_str()) {
+                        normalized.push(target.as_str());
+                    }
+                }
+                other => {
+                    let label = if other.is_empty() {
+                        "（空）".to_string()
+                    } else {
+                        other.to_string()
+                    };
+                    return Err(MaintenanceError::Invalid(format!(
+                        "未知的清理目标: {label}"
+                    )));
+                }
+            }
+        }
+        if normalized.contains(&"tshark_cache") && self.has_blocking_job() {
+            return Err(MaintenanceError::Conflict(
+                "存在排队或运行中的任务，无法清理 tshark 缓存".to_string(),
+            ));
+        }
+        let cache = self.cache_dir();
+        let mut bytes_freed = 0u64;
+        let mut jobs_deleted = 0usize;
+        if normalized.contains(&"tshark_cache") {
+            let tshark_path = cache.join("tshark");
+            let before = directory_usage(&tshark_path).0;
+            clean_directory_contents(&tshark_path);
+            let after = directory_usage(&tshark_path).0;
+            bytes_freed = bytes_freed.saturating_add(before.saturating_sub(after));
+        }
+        if normalized.contains(&"completed_jobs") {
+            let jobs_path = cache.join("jobs");
+            for (id, dir) in job_directories(&jobs_path) {
+                let Some(status) = self.maintenance_job_status(&id, &dir) else {
+                    continue;
+                };
+                if !terminal_job_status(&status) {
+                    continue;
+                }
+                let bytes = directory_usage(&dir).0;
+                if fs::remove_dir_all(&dir).is_ok() {
+                    jobs_deleted += 1;
+                    bytes_freed = bytes_freed.saturating_add(bytes);
+                    self.inner.jobs.lock().remove(&id);
+                    self.inner.job_cache.lock().remove(&id);
+                    self.inner.findings_cache.lock().remove(&id);
+                    self.inner.zip_cache.lock().remove(&id);
+                }
+            }
+        }
+        let cleaned_targets = normalized
+            .iter()
+            .map(|target| (*target).to_string())
+            .collect();
+        Ok(MaintenanceCleanResult {
+            targets: cleaned_targets,
+            bytes_freed,
+            jobs_deleted,
+            usage: self.maintenance_usage(),
+        })
     }
 
     // -- lifecycle ---------------------------------------------------------
@@ -5013,5 +5293,294 @@ mod tests {
         assert_eq!(guard.feature_timings.get("demo.fail"), Some(&3.25));
         assert_eq!(guard.snapshot()["feature_timings"], roundtrip["feature_timings"]);
         assert_eq!(guard.as_dict()["feature_timings"], roundtrip["feature_timings"]);
+    }
+
+    fn write_maintenance_job(cache: &Path, id: &str, status: &str, extra: &[(&str, usize)]) -> PathBuf {
+        let dir = cache.join("jobs").join(id);
+        fs::create_dir_all(&dir).unwrap();
+        let payload = json!({
+            "id": id,
+            "pcap": format!("/tmp/{id}.pcap"),
+            "pcap_name": format!("{id}.pcap"),
+            "kind": "pcap",
+            "features": ["demo.ok"],
+            "feature_titles": ["demo.ok"],
+            "params": {},
+            "status": status,
+            "progress": 100,
+            "created": "2026-01-02T03:04:05",
+            "started": "2026-01-02T03:04:05",
+            "finished": "2026-01-02T03:04:06",
+            "succeeded": 1,
+            "failed": 0,
+            "completed": ["demo.ok"],
+            "feature_status": {"demo.ok": "done"},
+            "shards": 1,
+            "report": "",
+            "report_markdown": "",
+            "report_html": "",
+            "findings": "",
+            "findings_csv": "",
+            "findings_count": 0
+        });
+        fs::write(dir.join("job.json"), serde_json::to_string_pretty(&payload).unwrap()).unwrap();
+        for (name, size) in extra {
+            fs::write(dir.join(name), vec![b'x'; *size]).unwrap();
+        }
+        dir
+    }
+
+    fn write_file(path: &Path, size: usize) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, vec![b'a'; size]).unwrap();
+    }
+
+    #[test]
+    fn maintenance_usage_counts_files_and_job_states_without_following_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_manager(dir.path());
+        let cache = dir.path().join("cache");
+
+        let empty = manager.maintenance_usage();
+        assert_eq!(empty["tshark_cache"]["bytes"], 0);
+        assert_eq!(empty["tshark_cache"]["files"], 0);
+        assert_eq!(empty["jobs"]["count"], 0);
+        assert_eq!(empty["jobs"]["bytes"], 0);
+        assert_eq!(empty["jobs"]["active"], 0);
+        assert_eq!(empty["jobs"]["deletable"], 0);
+        assert_eq!(empty["uploads"]["bytes"], 0);
+        assert_eq!(empty["uploads"]["files"], 0);
+        assert_eq!(empty["total_bytes"], 0);
+        assert_eq!(
+            empty["tshark_cache"]["path"].as_str().unwrap(),
+            cache.join("tshark").to_string_lossy()
+        );
+
+        write_file(&cache.join("tshark").join("a.tsv"), 10);
+        write_file(&cache.join("tshark").join("nested").join("b.tsv"), 20);
+        fs::create_dir_all(cache.join("tshark").join("empty")).unwrap();
+        write_file(&cache.join("uploads").join("u1.pcap"), 5);
+        write_file(&cache.join("uploads").join("u2.log"), 7);
+        fs::create_dir_all(cache.join("uploads").join("empty")).unwrap();
+
+        let outside = dir.path().join("outside");
+        write_file(&outside.join("secret.bin"), 100);
+        write_file(&dir.path().join("outside-file.bin"), 50);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, cache.join("tshark").join("linked-dir"))
+                .unwrap();
+            std::os::unix::fs::symlink(
+                dir.path().join("outside-file.bin"),
+                cache.join("tshark").join("linked-file.tsv"),
+            )
+            .unwrap();
+        }
+
+        write_maintenance_job(&cache, "aaaaaaaaaaaaaaaa", "done", &[("report.txt", 30)]);
+        write_maintenance_job(&cache, "bbbbbbbbbbbbbbbb", "error", &[]);
+        write_maintenance_job(&cache, "cccccccccccccccc", "cancelled", &[]);
+        write_maintenance_job(&cache, "dddddddddddddddd", "paused", &[]);
+        write_maintenance_job(&cache, "eeeeeeeeeeeeeeee", "running", &[]);
+        write_maintenance_job(&cache, "ffffffffffffffff", "queued", &[]);
+        write_maintenance_job(&cache, "1111111111111111", "interrupted", &[]);
+        fs::create_dir_all(cache.join("jobs").join("corrupt")).unwrap();
+
+        let usage = manager.maintenance_usage();
+        assert_eq!(usage["tshark_cache"]["bytes"], 30);
+        assert_eq!(usage["tshark_cache"]["files"], 2);
+        assert_eq!(usage["uploads"]["bytes"], 12);
+        assert_eq!(usage["uploads"]["files"], 2);
+        assert_eq!(usage["jobs"]["count"], 8);
+        assert_eq!(usage["jobs"]["active"], 4);
+        assert_eq!(usage["jobs"]["deletable"], 3);
+        let jobs_bytes = usage["jobs"]["bytes"].as_u64().unwrap();
+        assert!(jobs_bytes > 30);
+        assert_eq!(
+            usage["total_bytes"].as_u64().unwrap(),
+            30 + jobs_bytes + 12
+        );
+    }
+
+    #[test]
+    fn maintenance_clean_tshark_cache_preserves_other_data_and_rejects_active_jobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_manager(dir.path());
+        let cache = dir.path().join("cache");
+        write_file(&cache.join("tshark").join("a.tsv"), 10);
+        write_file(&cache.join("tshark").join("nested").join("b.tsv"), 20);
+        write_file(&cache.join("keys").join("key.pem"), 4);
+        write_file(&cache.join("rules").join("custom.yar"), 6);
+        write_file(&cache.join("uploads").join("upload.pcap"), 8);
+        write_maintenance_job(&cache, "aaaaaaaaaaaaaaaa", "done", &[]);
+
+        let err = manager.clean_maintenance(&[]).unwrap_err();
+        assert!(matches!(err, MaintenanceError::Invalid(_)));
+        let err = manager
+            .clean_maintenance(&["unknown_target".to_string()])
+            .unwrap_err();
+        assert!(matches!(err, MaintenanceError::Invalid(_)));
+        assert!(err.message().contains("未知的清理目标"));
+
+        let result = manager
+            .clean_maintenance(&["tshark_cache".to_string()])
+            .unwrap();
+        assert_eq!(result.targets, vec!["tshark_cache".to_string()]);
+        assert_eq!(result.bytes_freed, 30);
+        assert_eq!(result.jobs_deleted, 0);
+        assert_eq!(result.usage["tshark_cache"]["bytes"], 0);
+        assert_eq!(result.usage["tshark_cache"]["files"], 0);
+        assert_eq!(fs::read_dir(cache.join("tshark")).unwrap().count(), 0);
+        assert!(cache.join("keys").join("key.pem").is_file());
+        assert!(cache.join("rules").join("custom.yar").is_file());
+        assert!(cache.join("uploads").join("upload.pcap").is_file());
+        assert!(cache
+            .join("jobs")
+            .join("aaaaaaaaaaaaaaaa")
+            .join("job.json")
+            .is_file());
+
+        write_maintenance_job(&cache, "eeeeeeeeeeeeeeee", "running", &[]);
+        write_file(&cache.join("tshark").join("active.tsv"), 9);
+        let err = manager
+            .clean_maintenance(&["tshark_cache".to_string()])
+            .unwrap_err();
+        assert!(matches!(err, MaintenanceError::Conflict(_)));
+        assert!(err.message().contains("无法清理 tshark 缓存"));
+        assert!(cache.join("tshark").join("active.tsv").is_file());
+
+        let paused_dir = tempfile::tempdir().unwrap();
+        let paused_manager = make_manager(paused_dir.path());
+        let paused_cache = paused_dir.path().join("cache");
+        write_maintenance_job(&paused_cache, "dddddddddddddddd", "paused", &[]);
+        write_file(&paused_cache.join("tshark").join("paused.tsv"), 7);
+        let result = paused_manager
+            .clean_maintenance(&["tshark_cache".to_string()])
+            .unwrap();
+        assert_eq!(result.bytes_freed, 7);
+        assert!(paused_cache
+            .join("jobs")
+            .join("dddddddddddddddd")
+            .join("job.json")
+            .is_file());
+    }
+
+    #[test]
+    fn maintenance_clean_completed_jobs_keeps_resumable_and_live_jobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_manager(dir.path());
+        let cache = dir.path().join("cache");
+        write_file(&cache.join("tshark").join("keep.tsv"), 3);
+        write_file(&cache.join("keys").join("keep.pem"), 4);
+        write_file(&cache.join("rules").join("keep.yar"), 5);
+        write_file(&cache.join("uploads").join("keep.pcap"), 6);
+
+        let done = write_maintenance_job(
+            &cache,
+            "aaaaaaaaaaaaaaaa",
+            "done",
+            &[("report.txt", 30), ("annotations.json", 12)],
+        );
+        let error = write_maintenance_job(&cache, "bbbbbbbbbbbbbbbb", "error", &[("log.txt", 8)]);
+        let cancelled = write_maintenance_job(&cache, "cccccccccccccccc", "cancelled", &[]);
+        let paused = write_maintenance_job(&cache, "dddddddddddddddd", "paused", &[]);
+        let running = write_maintenance_job(&cache, "eeeeeeeeeeeeeeee", "running", &[]);
+        let queued = write_maintenance_job(&cache, "ffffffffffffffff", "queued", &[]);
+        let interrupted = write_maintenance_job(&cache, "1111111111111111", "interrupted", &[]);
+        let corrupt = cache.join("jobs").join("corrupt");
+        fs::create_dir_all(&corrupt).unwrap();
+        write_file(&corrupt.join("notes.txt"), 2);
+
+        let log_file = dir.path().join("input.log");
+        fs::write(&log_file, "hello\n").unwrap();
+        let live_done = manager
+            .create(
+                &log_file.to_string_lossy(),
+                &["demo.ok".into()],
+                Map::new(),
+                1,
+            )
+            .unwrap();
+        let live_done_id = live_done.lock().id.clone();
+        {
+            let mut guard = live_done.lock();
+            guard.status = "done".into();
+            guard.progress = 100;
+        }
+        manager.write_history(&live_done);
+        let live_paused = manager
+            .create(
+                &log_file.to_string_lossy(),
+                &["demo.ok".into()],
+                Map::new(),
+                1,
+            )
+            .unwrap();
+        let live_paused_id = live_paused.lock().id.clone();
+        {
+            let mut guard = live_paused.lock();
+            guard.status = "paused".into();
+        }
+        manager.write_history(&live_paused);
+        let live_paused_dir = live_paused.lock().output_dir.clone();
+        // A stale on-disk terminal status must not override a live paused job.
+        let stale = json!({"id": live_paused_id, "status": "done"});
+        fs::write(
+            live_paused_dir.join("job.json"),
+            serde_json::to_string(&stale).unwrap(),
+        )
+        .unwrap();
+
+        let before = manager.maintenance_usage();
+        assert_eq!(before["jobs"]["deletable"], 4);
+        assert_eq!(before["jobs"]["active"], 5);
+        let before_total = before["total_bytes"].as_u64().unwrap();
+        let expected_freed = directory_usage(&done).0
+            + directory_usage(&error).0
+            + directory_usage(&cancelled).0
+            + directory_usage(&live_done.lock().output_dir).0;
+
+        let result = manager
+            .clean_maintenance(&["completed_jobs".to_string()])
+            .unwrap();
+        assert_eq!(result.targets, vec!["completed_jobs".to_string()]);
+        assert_eq!(result.jobs_deleted, 4);
+        assert_eq!(result.bytes_freed, expected_freed);
+        assert!(!done.exists());
+        assert!(!error.exists());
+        assert!(!cancelled.exists());
+        assert!(!live_done.lock().output_dir.exists());
+        assert!(paused.exists());
+        assert!(running.exists());
+        assert!(queued.exists());
+        assert!(interrupted.exists());
+        assert!(corrupt.join("notes.txt").is_file());
+        assert!(live_paused_dir.join("job.json").is_file());
+        assert!(manager.get(&live_done_id).is_none());
+        assert!(manager.get(&live_paused_id).is_some());
+        assert!(cache.join("tshark").join("keep.tsv").is_file());
+        assert!(cache.join("keys").join("keep.pem").is_file());
+        assert!(cache.join("rules").join("keep.yar").is_file());
+        assert!(cache.join("uploads").join("keep.pcap").is_file());
+
+        let after = &result.usage;
+        assert_eq!(after["jobs"]["deletable"], 0);
+        assert_eq!(after["jobs"]["active"], 5);
+        assert_eq!(after["total_bytes"].as_u64().unwrap(), before_total - expected_freed);
+        let history_ids: Vec<String> = manager
+            .history(50)
+            .iter()
+            .filter_map(|item| item["id"].as_str().map(str::to_string))
+            .collect();
+        assert!(!history_ids.contains(&live_done_id));
+        assert!(history_ids.contains(&live_paused_id));
+
+        let again = manager
+            .clean_maintenance(&["completed_jobs".to_string()])
+            .unwrap();
+        assert_eq!(again.jobs_deleted, 0);
+        assert_eq!(again.bytes_freed, 0);
     }
 }

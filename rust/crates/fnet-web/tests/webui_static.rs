@@ -5792,3 +5792,241 @@ fn builtin_samples_dom_flow_i18n_and_responsive_contract() {
         .expect("missing reduced motion breakpoint")..];
     assert!(reduced.contains(".sample-btn:hover { transform: none !important; }"));
 }
+
+#[test]
+fn maintenance_menu_dialog_api_i18n_and_responsive_contract() {
+    let settings_start = INDEX_HTML
+        .find("id=\"menu-settings\"")
+        .expect("index.html is missing #menu-settings");
+    let settings_end = INDEX_HTML[settings_start..]
+        .find("id=\"menu-tools\"")
+        .expect("index.html is missing #menu-tools")
+        + settings_start;
+    let settings_menu = &INDEX_HTML[settings_start..settings_end];
+    let menu_button = html_tags(settings_menu)
+        .into_iter()
+        .find(|tag| attr_value(tag, "data-action") == Some("maintenance"))
+        .expect("#menu-settings is missing the maintenance entry");
+    assert_eq!(attr_value(menu_button, "type"), Some("button"));
+    assert_eq!(attr_value(menu_button, "data-i18n"), Some("menu_maintenance"));
+    assert!(
+        settings_menu.contains("data-action=\"maintenance\" data-i18n=\"menu_maintenance\">存储与清理…</button>"),
+        "maintenance menu entry should keep its Chinese label"
+    );
+
+    for marker in [
+        "if (action === \"maintenance\")",
+        "await openMaintenanceDialog(trigger);",
+        "function openMaintenanceDialog(trigger = null)",
+        "function maintenanceUsageHtml(usage, ui = {})",
+        "function refreshMaintenanceLanguage()",
+        "let activeMaintenance = null;",
+        "refreshMaintenanceLanguage();",
+        "\"#maintenance-panel\"",
+        "id=\"maintenance-total\"",
+        "id=\"maintenance-clean-tshark\"",
+        "id=\"maintenance-clean-jobs\"",
+        "data-maintenance-action=\"clean\"",
+        "data-maintenance-target=\"tshark_cache\"",
+        "data-maintenance-target=\"completed_jobs\"",
+        "data-maintenance-action=\"confirm\"",
+        "data-maintenance-action=\"cancel\"",
+        "data-maintenance-item=\"tshark_cache\"",
+        "data-maintenance-item=\"completed_jobs\"",
+        "data-maintenance-item=\"uploads\"",
+        "class=\"maintenance-confirm\"",
+        "class=\"maintenance-hint\"",
+        "maintenance_active_block",
+        "maintenance_confirm_tshark",
+        "maintenance_confirm_jobs",
+        "maintenance_clean_tshark",
+        "maintenance_clean_jobs",
+        "maintenance_jobs_meta",
+        "api(\"/api/maintenance\")",
+        "api(\"/api/maintenance/clean\"",
+        "method: \"POST\"",
+        "body: { targets: [target] }",
+        "cleaned.bytes_freed",
+        "cleaned.jobs_deleted",
+        "Number(ctx.usage && ctx.usage.jobs && ctx.usage.jobs.active) > 0",
+        "ctx.busy",
+        "ctx.confirming",
+        "disabled",
+        "hideCancel: true",
+        "returnFocus",
+        "okText: t(\"close\")",
+        "await pending;",
+        "toast(t(\"maintenance_cleaned\")",
+        "toast(t(\"maintenance_cleaned_jobs\")",
+        "toast(t(\"maintenance_failed\")",
+        ".replace(\"{size}\", () => size)",
+        ".replace(\"{count}\", () => String(deleted))",
+        ".replace(\"{error}\", () => detail)",
+        "maintenance_title",
+        "maintenance_total",
+        "maintenance_loading",
+        "maintenance_retry",
+        "maintenance_tshark_cache",
+        "maintenance_jobs",
+        "maintenance_uploads",
+        "maintenance_path",
+        "maintenance_files",
+        "maintenance_confirm",
+        "maintenance_cancel",
+        "maintenance_busy",
+        "maintenance_load_failed",
+        "maintenance_cleaned",
+        "maintenance_cleaned_jobs",
+        "maintenance_failed",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "app.js is missing maintenance contract marker {marker}"
+        );
+    }
+    let refresh = slice_between(
+        APP_JS,
+        "function refreshLanguageDependentUI() {",
+        "function refreshJobStateBadge() {",
+    );
+    assert!(
+        refresh.contains("refreshMaintenanceLanguage();"),
+        "language switching must re-render the maintenance dialog"
+    );
+
+    let zh = dictionary_keys(i18n_section(APP_JS, "zh"));
+    let en = dictionary_keys(i18n_section(APP_JS, "en"));
+    for key in [
+        "menu_maintenance",
+        "maintenance_title",
+        "maintenance_total",
+        "maintenance_loading",
+        "maintenance_retry",
+        "maintenance_tshark_cache",
+        "maintenance_jobs",
+        "maintenance_uploads",
+        "maintenance_path",
+        "maintenance_files",
+        "maintenance_jobs_meta",
+        "maintenance_clean_tshark",
+        "maintenance_clean_jobs",
+        "maintenance_confirm_tshark",
+        "maintenance_confirm_jobs",
+        "maintenance_confirm",
+        "maintenance_cancel",
+        "maintenance_busy",
+        "maintenance_active_block",
+        "maintenance_cleaned",
+        "maintenance_cleaned_jobs",
+        "maintenance_failed",
+        "maintenance_load_failed",
+    ] {
+        assert!(zh.contains(key), "missing zh maintenance key {key}");
+        assert!(en.contains(key), "missing en maintenance key {key}");
+    }
+    assert!(html_i18n_keys(INDEX_HTML).contains("menu_maintenance"));
+    let zh_section = i18n_section(APP_JS, "zh");
+    let en_section = i18n_section(APP_JS, "en");
+    for needle in [
+        "存储与清理…",
+        "总占用",
+        "tshark 缓存",
+        "已完成任务",
+        "上传临时文件",
+        "清理 tshark 缓存",
+        "清理已完成任务",
+        "确认清理 tshark 缓存？",
+        "确认清理已完成任务？",
+        "有活跃任务正在排队或运行",
+        "清理完成，已释放 {size}",
+        "清理失败：{error}",
+    ] {
+        assert!(
+            zh_section.contains(needle),
+            "zh dictionary is missing maintenance text {needle}"
+        );
+    }
+    for needle in [
+        "Storage & cleanup…",
+        "Total usage",
+        "tshark cache",
+        "Completed jobs",
+        "Uploaded temporary files",
+        "Clean tshark cache",
+        "Clean completed jobs",
+        "Confirm cleaning the tshark cache?",
+        "Confirm cleaning completed jobs?",
+        "Active jobs are queued or running",
+        "Cleanup complete, freed {size}",
+        "Cleanup failed: {error}",
+    ] {
+        assert!(
+            en_section.contains(needle),
+            "en dictionary is missing maintenance text {needle}"
+        );
+    }
+
+    let css = slice_between(STYLE_CSS, ".maintenance-panel {", ".compare-swap-row {");
+    for marker in [
+        ".maintenance-panel {",
+        ".maintenance-summary {",
+        ".maintenance-total-value {",
+        ".maintenance-items {",
+        ".maintenance-item {",
+        ".maintenance-item-head {",
+        ".maintenance-item-title {",
+        ".maintenance-item-size {",
+        ".maintenance-item-meta {",
+        ".maintenance-path {",
+        ".maintenance-item-actions {",
+        ".maintenance-hint {",
+        ".maintenance-confirm {",
+        ".maintenance-confirm-text {",
+        ".maintenance-confirm-actions {",
+        ".maintenance-error {",
+        ".maintenance-status {",
+        "var(--surface-2)",
+        "var(--line-soft)",
+        "var(--muted)",
+        "var(--accent)",
+        "var(--danger)",
+        "var(--danger-soft)",
+        "var(--warn-soft)",
+        "var(--mono)",
+        "font-variant-numeric: tabular-nums;",
+        "overflow-wrap: anywhere;",
+        "word-break: break-word;",
+        "min-width: 0;",
+        "flex-wrap: wrap;",
+    ] {
+        assert!(
+            css.contains(marker),
+            "maintenance CSS is missing marker {marker}"
+        );
+    }
+    assert!(
+        !css.contains('#'),
+        "maintenance CSS should use theme tokens instead of hard-coded hex colours"
+    );
+    let mobile = slice_between(
+        STYLE_CSS,
+        "@media (max-width: 560px)",
+        "@media (prefers-reduced-motion: reduce)",
+    );
+    for marker in [
+        ".maintenance-summary { padding: 8px; }",
+        ".maintenance-item { padding: 9px; }",
+        ".maintenance-item-head { align-items: flex-start; }",
+        ".maintenance-item-size { white-space: normal; }",
+        ".maintenance-item-actions button,",
+        ".maintenance-confirm-actions button {",
+        "flex: 1 1 100%;",
+        "min-width: 0;",
+        "white-space: normal;",
+    ] {
+        assert!(
+            mobile.contains(marker),
+            "390px maintenance rule is missing {marker}"
+        );
+    }
+}

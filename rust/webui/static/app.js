@@ -682,6 +682,7 @@
       menu_save_config: "保存自定义配置",
       menu_reload_config: "重新加载配置",
       menu_open_log: "打开日志目录",
+      menu_maintenance: "存储与清理…",
       menu_export_config: "导出配置…",
       menu_export_config_title: "导出配置（可能包含敏感信息）",
       menu_import_config: "导入配置…",
@@ -742,6 +743,28 @@
       config_import_failure_item: "{section}：{error}",
       config_import_failure_sep: "；",
       config_refresh_failed: "配置已保存，但刷新界面失败：{error}",
+      maintenance_title: "存储与清理",
+      maintenance_total: "总占用",
+      maintenance_loading: "正在统计存储占用…",
+      maintenance_retry: "重试",
+      maintenance_tshark_cache: "tshark 缓存",
+      maintenance_jobs: "已完成任务",
+      maintenance_uploads: "上传临时文件",
+      maintenance_path: "路径：{path}",
+      maintenance_files: "{count} 个文件",
+      maintenance_jobs_meta: "共 {count} 个任务 · 可清理 {deletable} 个 · 活跃 {active} 个",
+      maintenance_clean_tshark: "清理 tshark 缓存",
+      maintenance_clean_jobs: "清理已完成任务",
+      maintenance_confirm_tshark: "确认清理 tshark 缓存？将删除缓存目录中的全部文件，不会影响 keys、规则、上传文件和任务。",
+      maintenance_confirm_jobs: "确认清理已完成任务？将永久删除已完成、失败和已取消任务的目录及其产物与标注，暂停和活跃任务会保留。",
+      maintenance_confirm: "确认清理",
+      maintenance_cancel: "取消",
+      maintenance_busy: "清理中…",
+      maintenance_active_block: "有活跃任务正在排队或运行，暂不能清理 tshark 缓存。",
+      maintenance_cleaned: "清理完成，已释放 {size}",
+      maintenance_cleaned_jobs: "清理完成：删除 {count} 个任务，已释放 {size}",
+      maintenance_failed: "清理失败：{error}",
+      maintenance_load_failed: "读取存储占用失败：{error}",
     },
     en: {
       tab_log: "Log", tab_findings: "Findings", tab_artifacts: "Artifacts",
@@ -1354,6 +1377,7 @@
       menu_save_config: "Save custom config",
       menu_reload_config: "Reload config",
       menu_open_log: "Open log directory",
+      menu_maintenance: "Storage & cleanup…",
       menu_export_config: "Export config…",
       menu_export_config_title: "Export configuration (may contain sensitive data)",
       menu_import_config: "Import config…",
@@ -1414,6 +1438,28 @@
       config_import_failure_item: "{section}: {error}",
       config_import_failure_sep: "; ",
       config_refresh_failed: "Configuration saved, but refreshing the UI failed: {error}",
+      maintenance_title: "Storage & cleanup",
+      maintenance_total: "Total usage",
+      maintenance_loading: "Calculating storage usage…",
+      maintenance_retry: "Retry",
+      maintenance_tshark_cache: "tshark cache",
+      maintenance_jobs: "Completed jobs",
+      maintenance_uploads: "Uploaded temporary files",
+      maintenance_path: "Path: {path}",
+      maintenance_files: "{count} file(s)",
+      maintenance_jobs_meta: "{count} job(s) · {deletable} deletable · {active} active",
+      maintenance_clean_tshark: "Clean tshark cache",
+      maintenance_clean_jobs: "Clean completed jobs",
+      maintenance_confirm_tshark: "Confirm cleaning the tshark cache? All files in the cache directory will be deleted; keys, rules, uploads and jobs are untouched.",
+      maintenance_confirm_jobs: "Confirm cleaning completed jobs? Directories, artifacts and annotations of done, failed and cancelled jobs will be permanently deleted; paused and active jobs are kept.",
+      maintenance_confirm: "Confirm cleanup",
+      maintenance_cancel: "Cancel",
+      maintenance_busy: "Cleaning…",
+      maintenance_active_block: "Active jobs are queued or running; the tshark cache cannot be cleaned right now.",
+      maintenance_cleaned: "Cleanup complete, freed {size}",
+      maintenance_cleaned_jobs: "Cleanup complete: removed {count} job(s), freed {size}",
+      maintenance_failed: "Cleanup failed: {error}",
+      maintenance_load_failed: "Failed to load storage usage: {error}",
     },
   };
 
@@ -1517,6 +1563,7 @@
       }
     }
     if (packetState.stream) renderPacketStream();
+    refreshMaintenanceLanguage();
     updateStatusBar();
   }
 
@@ -9447,6 +9494,10 @@
         toast(data.text || msg("已打开日志目录", "Opened log directory"), "info");
         return;
       }
+      if (action === "maintenance") {
+        await openMaintenanceDialog(trigger);
+        return;
+      }
       if (action === "plugin_add") {
         const values = await openModal({
           title: msg("添加自定义工具", "Add custom tool"),
@@ -10345,6 +10396,293 @@
         if (sidebar && sidebar.classList.contains("open")) trapFocus(sidebar, event);
       }
     });
+  }
+
+  /* ----------------------------------------------------------- maintenance */
+  let activeMaintenance = null;
+
+  function maintenanceConfirmKey(target) {
+    return target === "tshark_cache"
+      ? "maintenance_confirm_tshark" : "maintenance_confirm_jobs";
+  }
+
+  function refreshMaintenanceLanguage() {
+    if (!activeMaintenance) return;
+    activeMaintenance.render();
+    setText("#modal-title", t("maintenance_title"));
+  }
+
+  function maintenanceUsageHtml(usage, ui = {}) {
+    const tshark = usage.tshark_cache || {};
+    const jobs = usage.jobs || {};
+    const uploads = usage.uploads || {};
+    const total = Number(usage.total_bytes) || 0;
+    const tsharkBytes = Number(tshark.bytes) || 0;
+    const tsharkFiles = Number(tshark.files) || 0;
+    const jobsCount = Number(jobs.count) || 0;
+    const jobsBytes = Number(jobs.bytes) || 0;
+    const jobsActive = Number(jobs.active) || 0;
+    const jobsDeletable = Number(jobs.deletable) || 0;
+    const uploadsBytes = Number(uploads.bytes) || 0;
+    const uploadsFiles = Number(uploads.files) || 0;
+    const busy = ui.busy || "";
+    const confirming = ui.confirming || "";
+    const error = ui.error || "";
+    const tsharkBlocked = jobsActive > 0;
+    const tsharkDisabled = busy || tsharkBlocked ? " disabled" : "";
+    const jobsDisabled = busy ? " disabled" : "";
+    const confirmBlock = (target) => {
+      if (confirming !== target || busy) return "";
+      const key = maintenanceConfirmKey(target);
+      return `<div class="maintenance-confirm" role="group" aria-label="${esc(t(key))}">`
+        + `<p class="maintenance-confirm-text">${esc(t(key))}</p>`
+        + `<div class="maintenance-confirm-actions">`
+        + `<button type="button" class="danger small maintenance-confirm-btn"`
+        + ` data-maintenance-action="confirm" data-maintenance-target="${target}">`
+        + `${esc(t("maintenance_confirm"))}</button>`
+        + `<button type="button" class="ghost small"`
+        + ` data-maintenance-action="cancel" data-maintenance-target="${target}">`
+        + `${esc(t("maintenance_cancel"))}</button>`
+        + `</div></div>`;
+    };
+    const cleanLabel = (target, key) => busy === target
+      ? t("maintenance_busy") : t(key);
+    const errorHtml = error
+      ? `<p class="maintenance-error" role="alert">${esc(t("maintenance_failed")
+        .replace("{error}", () => error))}</p>`
+      : "";
+    const tsharkHint = tsharkBlocked
+      ? `<p id="maintenance-tshark-hint" class="maintenance-hint" role="status"`
+        + ` data-i18n="maintenance_active_block">${esc(t("maintenance_active_block"))}</p>`
+      : "";
+    return `<div class="maintenance-summary">`
+      + `<span class="maintenance-summary-label" data-i18n="maintenance_total">`
+      + `${esc(t("maintenance_total"))}</span>`
+      + `<strong id="maintenance-total" class="maintenance-total-value">${esc(fmtSize(total))}</strong>`
+      + `</div>`
+      + errorHtml
+      + `<div class="maintenance-items">`
+      + `<section class="maintenance-item" data-maintenance-item="tshark_cache"`
+      + ` aria-labelledby="maintenance-tshark-title">`
+      + `<div class="maintenance-item-head">`
+      + `<h4 id="maintenance-tshark-title" class="maintenance-item-title"`
+      + ` data-i18n="maintenance_tshark_cache">${esc(t("maintenance_tshark_cache"))}</h4>`
+      + `<span class="maintenance-item-size">${esc(fmtSize(tsharkBytes))}</span>`
+      + `</div>`
+      + `<div class="maintenance-item-meta">`
+      + `<span>${esc(t("maintenance_files").replace("{count}", () => String(tsharkFiles)))}</span>`
+      + `<span class="maintenance-path">${esc(t("maintenance_path")
+        .replace("{path}", () => String(tshark.path || "")))}</span>`
+      + `</div>`
+      + tsharkHint
+      + `<div class="maintenance-item-actions">`
+      + `<button id="maintenance-clean-tshark" type="button" class="ghost small maintenance-clean-btn"`
+      + ` data-maintenance-action="clean" data-maintenance-target="tshark_cache"`
+      + `${tsharkBlocked ? ' aria-describedby="maintenance-tshark-hint"' : ""}${tsharkDisabled}>`
+      + `${esc(cleanLabel("tshark_cache", "maintenance_clean_tshark"))}</button>`
+      + `</div>`
+      + confirmBlock("tshark_cache")
+      + `</section>`
+      + `<section class="maintenance-item" data-maintenance-item="completed_jobs"`
+      + ` aria-labelledby="maintenance-jobs-title">`
+      + `<div class="maintenance-item-head">`
+      + `<h4 id="maintenance-jobs-title" class="maintenance-item-title"`
+      + ` data-i18n="maintenance_jobs">${esc(t("maintenance_jobs"))}</h4>`
+      + `<span class="maintenance-item-size">${esc(fmtSize(jobsBytes))}</span>`
+      + `</div>`
+      + `<div class="maintenance-item-meta">`
+      + `<span>${esc(t("maintenance_jobs_meta")
+        .replace("{count}", () => String(jobsCount))
+        .replace("{deletable}", () => String(jobsDeletable))
+        .replace("{active}", () => String(jobsActive)))}</span>`
+      + `<span class="maintenance-path">${esc(t("maintenance_path")
+        .replace("{path}", () => String(jobs.path || "")))}</span>`
+      + `</div>`
+      + `<div class="maintenance-item-actions">`
+      + `<button id="maintenance-clean-jobs" type="button" class="ghost small maintenance-clean-btn"`
+      + ` data-maintenance-action="clean" data-maintenance-target="completed_jobs"${jobsDisabled}>`
+      + `${esc(cleanLabel("completed_jobs", "maintenance_clean_jobs"))}</button>`
+      + `</div>`
+      + confirmBlock("completed_jobs")
+      + `</section>`
+      + `<section class="maintenance-item" data-maintenance-item="uploads"`
+      + ` aria-labelledby="maintenance-uploads-title">`
+      + `<div class="maintenance-item-head">`
+      + `<h4 id="maintenance-uploads-title" class="maintenance-item-title"`
+      + ` data-i18n="maintenance_uploads">${esc(t("maintenance_uploads"))}</h4>`
+      + `<span class="maintenance-item-size">${esc(fmtSize(uploadsBytes))}</span>`
+      + `</div>`
+      + `<div class="maintenance-item-meta">`
+      + `<span>${esc(t("maintenance_files").replace("{count}", () => String(uploadsFiles)))}</span>`
+      + `<span class="maintenance-path">${esc(t("maintenance_path")
+        .replace("{path}", () => String(uploads.path || "")))}</span>`
+      + `</div>`
+      + `</section>`
+      + `</div>`;
+  }
+
+  async function openMaintenanceDialog(trigger = null) {
+    const returnFocus = trigger && trigger.focus
+      ? trigger
+      : (document.querySelector('button[aria-controls="menu-settings"]') || document.activeElement);
+    const ctx = {
+      usage: null,
+      loading: true,
+      error: "",
+      busy: "",
+      confirming: "",
+      render: null,
+    };
+    const pending = openModal({
+      title: t("maintenance_title"),
+      html: '<div id="maintenance-panel" class="maintenance-panel" aria-live="polite"></div>',
+      hideCancel: true,
+      okText: t("close"),
+      returnFocus,
+    });
+    activeMaintenance = ctx;
+    pending.then(() => {
+      if (activeMaintenance === ctx) activeMaintenance = null;
+    });
+    const panel = () => $("#maintenance-panel");
+    const focusButton = (action, target) => {
+      const node = panel();
+      if (!node) return;
+      const button = $$("[data-maintenance-action]", node).find((item) =>
+        item.dataset.maintenanceAction === action
+        && (!target || item.dataset.maintenanceTarget === target));
+      if (button && !button.disabled) button.focus({ preventScroll: true });
+    };
+    let loadSeq = 0;
+    const loadUsage = async () => {
+      const seq = ++loadSeq;
+      ctx.loading = true;
+      ctx.error = "";
+      ctx.render();
+      try {
+        const data = await api("/api/maintenance");
+        if (seq !== loadSeq || activeMaintenance !== ctx) return;
+        ctx.usage = data.usage || data;
+        ctx.loading = false;
+        ctx.error = "";
+        ctx.render();
+        focusButton("clean", "tshark_cache");
+      } catch (error) {
+        if (seq !== loadSeq || activeMaintenance !== ctx) return;
+        ctx.loading = false;
+        ctx.error = (error && error.message) || String(error);
+        ctx.render();
+      }
+    };
+    const runClean = async (target) => {
+      if (ctx.busy) return;
+      ctx.busy = target;
+      ctx.error = "";
+      ctx.confirming = "";
+      ctx.render();
+      try {
+        const data = await api("/api/maintenance/clean", {
+          method: "POST",
+          body: { targets: [target] },
+        });
+        if (activeMaintenance !== ctx) return;
+        if (data && data.usage) ctx.usage = data.usage;
+        else await loadUsage();
+        if (activeMaintenance !== ctx) return;
+        const cleaned = (data && data.cleaned) || {};
+        const freed = Number(cleaned.bytes_freed) || 0;
+        const deleted = Number(cleaned.jobs_deleted) || 0;
+        const size = fmtSize(freed);
+        if (target === "completed_jobs") {
+          toast(t("maintenance_cleaned_jobs")
+            .replace("{count}", () => String(deleted))
+            .replace("{size}", () => size), "good", 5000);
+          loadHistory().catch(() => {});
+        } else {
+          toast(t("maintenance_cleaned")
+            .replace("{size}", () => size), "good", 5000);
+        }
+        ctx.busy = "";
+        ctx.loading = false;
+        ctx.error = "";
+        ctx.confirming = "";
+        ctx.render();
+        focusButton("clean", target);
+      } catch (error) {
+        if (activeMaintenance !== ctx) return;
+        const detail = (error && error.message) || String(error);
+        ctx.busy = "";
+        ctx.loading = false;
+        ctx.error = detail;
+        ctx.render();
+        toast(t("maintenance_failed")
+          .replace("{error}", () => detail), "error", 8000);
+        focusButton("clean", target);
+      }
+    };
+    const bindActions = () => {
+      const node = panel();
+      if (!node) return;
+      $$("[data-maintenance-action]", node).forEach((button) => {
+        button.addEventListener("click", () => {
+          const action = button.dataset.maintenanceAction || "";
+          const target = button.dataset.maintenanceTarget || "";
+          if (action === "retry") {
+            loadUsage();
+            return;
+          }
+          if (ctx.busy) return;
+          if (action === "clean") {
+            if (target === "tshark_cache"
+                && Number(ctx.usage && ctx.usage.jobs && ctx.usage.jobs.active) > 0) {
+              toast(t("maintenance_active_block"), "warn", 5000);
+              return;
+            }
+            ctx.confirming = target;
+            ctx.render();
+            focusButton("confirm", target);
+            return;
+          }
+          if (action === "cancel") {
+            ctx.confirming = "";
+            ctx.render();
+            focusButton("clean", target);
+            return;
+          }
+          if (action === "confirm" && target === ctx.confirming) {
+            runClean(target);
+          }
+        });
+      });
+    };
+    ctx.render = () => {
+      const node = panel();
+      if (!node) return;
+      if (ctx.loading && !ctx.usage) {
+        node.innerHTML = `<p class="maintenance-status muted">${esc(t("maintenance_loading"))}</p>`;
+        return;
+      }
+      if (ctx.error && !ctx.usage) {
+        node.innerHTML = `<div class="maintenance-error" role="alert">`
+          + `<p class="maintenance-error-text">${esc(t("maintenance_load_failed")
+            .replace("{error}", () => ctx.error))}</p>`
+          + `<button type="button" class="ghost small" data-maintenance-action="retry">`
+          + `${esc(t("maintenance_retry"))}</button>`
+          + `</div>`;
+        bindActions();
+        focusButton("retry");
+        return;
+      }
+      node.innerHTML = maintenanceUsageHtml(ctx.usage || {}, {
+        busy: ctx.busy,
+        confirming: ctx.confirming,
+        error: ctx.error,
+      });
+      bindActions();
+    };
+    ctx.render();
+    loadUsage();
+    await pending;
   }
 
   /* ---------------------------------------------------------- text tools */

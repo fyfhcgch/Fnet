@@ -2946,6 +2946,142 @@ button.ghost:disabled:hover {
 .modal-detail h4 { margin: 0 0 6px; font-size: 11.5px; color: var(--muted); font-weight: 600; }
 .modal-foot button[aria-busy="true"] { cursor: progress; }
 .modal[aria-busy="true"] .modal-box { cursor: progress; }
+.maintenance-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.maintenance-summary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  min-width: 0;
+}
+.maintenance-summary-label { color: var(--muted); font-size: 12px; }
+.maintenance-total-value {
+  font-family: var(--mono);
+  font-size: 18px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.maintenance-items {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.maintenance-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--surface) 86%, transparent);
+  min-width: 0;
+}
+.maintenance-item-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-width: 0;
+}
+.maintenance-item-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.maintenance-item-size {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.maintenance-item-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--muted);
+  font-size: 11.5px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.maintenance-path {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.maintenance-item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.maintenance-hint {
+  margin: 0;
+  padding: 7px 9px;
+  border: 1px solid color-mix(in srgb, var(--warn) 35%, var(--line-soft));
+  border-radius: var(--radius-xs);
+  background: var(--warn-soft);
+  color: var(--text);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+.maintenance-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid color-mix(in srgb, var(--danger) 38%, var(--line-soft));
+  border-radius: var(--radius-xs);
+  background: var(--danger-soft);
+  min-width: 0;
+}
+.maintenance-confirm-text {
+  margin: 0;
+  color: var(--text);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+.maintenance-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.maintenance-error {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--danger) 38%, var(--line-soft));
+  border-radius: var(--radius-xs);
+  background: var(--danger-soft);
+  color: var(--text);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+.maintenance-error-text { margin: 0 0 6px; overflow-wrap: anywhere; }
+.maintenance-status {
+  margin: 0;
+  padding: 14px 4px;
+  text-align: center;
+}
+.maintenance-panel button[aria-busy="true"] { cursor: progress; }
 .compare-swap-row {
   display: flex;
   align-items: center;
@@ -3568,6 +3704,18 @@ button.ghost.stream-format-btn[aria-pressed="true"] {
   .compare-item { flex-wrap: wrap; }
   .config-transfer-section { flex-wrap: wrap; }
   .config-transfer-section-count { white-space: normal; }
+  .maintenance-summary { padding: 8px; }
+  .maintenance-item { padding: 9px; }
+  .maintenance-item-head { align-items: flex-start; }
+  .maintenance-item-size { white-space: normal; }
+  .maintenance-item-actions button,
+  .maintenance-confirm-actions button {
+    flex: 1 1 100%;
+    min-width: 0;
+    min-height: 34px;
+    height: auto;
+    white-space: normal;
+  }
   .stream-actions { width: 100%; }
   .stream-actions button { flex: 1 1 auto; }
   .stream-formats { width: 100%; }
