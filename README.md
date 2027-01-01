@@ -152,13 +152,13 @@ fnet --clean-cache
 | 左侧功能栏 | 57 个功能按 14 个分类折叠展示，可全选/全不选                                                                 |
 | 顶部       | 全局功能搜索、文件/统计/设置/工具/专项功能/帮助菜单、tshark 状态、中英文切换、五套主题切换                         |
 | 主区域     | 分析日志、分析结果、产出文件、批量队列、统计图表、任务历史、文本工具、关于                                        |
-| 分析结果   | 凭据、哈希、flag、导出文件等汇总为表格：新增“时间”列、默认按时间倒序，支持筛选、搜索、分页、虚拟滚动、列显示/隐藏、批量复制、按帧号跳转与 CSV 导出 |
-| 任务历史   | 保存历次分析记录，可回看报告、一键重跑、对比两个任务的 findings diff 或删除                                      |
+| 分析结果   | 凭据、哈希、flag、导出文件等汇总为表格：新增“时间”列、默认按时间倒序，支持筛选、搜索、分页、虚拟滚动、列显示/隐藏、批量复制、按帧号跳转与 CSV/JSON 导出 |
+| 任务历史   | 保存历次分析记录，支持搜索、按功能/状态过滤与排序；可回看报告（复制/下载 HTML/Markdown）、一键重跑、对比 findings diff 或删除 |
 | 批量队列   | 一次拖入多个抓包或日志，按并发数排队执行，可暂停/继续、拖拽排序、逐包查看日志、取消并合并报告                        |
-| 统计图表   | 流量时间线、协议分层、Top 会话与会话拓扑；日志任务同样可用（级别分层、Top 实体与「实体统计」维度卡片），时间线支持缩放/框选、键盘选桶与点击/Enter 下钻，图表可导出 SVG/PNG |
+| 统计图表   | 流量时间线、协议分层、Top 会话与会话拓扑；日志任务同样可用（级别分层、Top 实体与「实体统计」维度卡片），时间线支持缩放/框选、键盘选桶与点击/Enter 下钻，图表可导出 SVG/PNG/CSV |
 | 日志区     | 级别过滤、关键字过滤、分页窗口（每页最多 1000 行，加载更早/回到最新/新日志提示）、全量复制与导出、进度与取消；日志中的帧号可点击定位数据包 |
 | 产出区     | 任务结束后列出报告与导出文件，可单文件下载或打包下载；分析结果类文件（findings/log_*.csv 等）不出现在产出列表，详细发现在分析结果与统计图表查看 |
-| 报告导出   | 自动生成 `report.txt` / `report.md` / `report.html`，可自选章节，HTML 可直接打印为 PDF                           |
+| 报告导出   | 自动生成 `report.txt` / `report.md` / `report.html`，可自选章节，HTML 可直接打印为 PDF；历史报告弹窗可复制或下载 HTML/Markdown |
 
 顶栏提供全局功能搜索，“最近使用”快捷入口显示在功能列表上方：搜索会匹配
 功能名称、说明、分类与 handler，最近使用的复选框会保存在浏览器本地，便于
@@ -219,7 +219,7 @@ x86_64，24 线程，tshark 5.0.1，独立 `FNET_HOME`、`tshark_cache=0`，3 �
 | --- | --- | ---: | ---: | ---: |
 | 10 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 30 ms / 31 ms | 14 / 15 MB | 210 |
 | 100 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 43 ms / 44 ms | 14 / 15 MB | 210 |
-| 64 MB 日志 | `checkBox_61..64` / `checkBox_61..65` | 213 ms / 498 ms | 188 MB | 32 |
+| 64 MB 日志 | `checkBox_61..64` / `checkBox_61..65` | 215 ms / 271 ms | 188 MB | 32 |
 
 Rust 版对 `checkBox_10` 默认走原生流式 pcap 扫描（无法原生还原的协议自动回退
 tshark，可信抓包跳过不必要的 tshark 探测），日志解析带缓存与并行解析；功能并行
@@ -228,8 +228,9 @@ tshark，可信抓包跳过不必要的 tshark 探测），日志解析带缓存
 派生、TCP 流重组缓存、WebUI findings/report/ZIP 流式与指纹缓存进一步降低多特征
 与大响应耗时；`--all` 暖态与日志关联扫描在 H/J 波继续提速，L4 通过 tshark 磁盘
 缓存流式解析、查询/流重组单飞与紧凑缓存把合成 10 MB `--all` 暖态从 371 ms /
-620 MB 降到 231 ms / 302 MB（RSS -51%），冷态 RSS -47%。完整数据与 C/H/J/L 波
-前后对比见 [`docs/RUST_PERFORMANCE.md`](docs/RUST_PERFORMANCE.md)，说明见
+620 MB 降到 231 ms / 302 MB（RSS -51%），冷态 RSS -47%；M2 的审计命令单遍扫描
+把 64 MB 日志含关联 5 项从 498 ms 降到 271 ms（约 1.8x）。完整数据与 C/H/J/L/M
+波前后对比见 [`docs/RUST_PERFORMANCE.md`](docs/RUST_PERFORMANCE.md)，说明见
 [`docs/RUST.md`](docs/RUST.md)。
 
 ## 外部工具
@@ -293,16 +294,16 @@ Fnet/
 
 ```bash
 cd rust
-cargo test --workspace --locked   # 613 项单元/集成/契约/快照测试
+cargo test --workspace --locked   # 623 项单元/集成/契约/快照测试
 cargo build --release --workspace --locked  # 产物：rust/target/release/fnet
 cd ..
 node --check rust/webui/static/app.js
 ```
 
-Rust 测试共 613 项：核心基础设施 166 项（含解析器健壮性 9 项与管道安全 4 项）、
-功能处理器与协议/加解密单元测试 312 项 + 日志健壮性 2 项、快照/样例断言 13 项
-（oracle 3、shards 6、w1f 4）、WebUI 90 项（单元 53 + API 契约 10 + MCP 契约 7 +
-跟随流契约 2 + Host/Origin 3 + 管道安全 3 + 响应加固 3 + 静态契约 9）、CLI 27 项
+Rust 测试共 623 项：核心基础设施 166 项（含解析器健壮性 9 项与管道安全 4 项）、
+功能处理器与协议/加解密单元测试 319 项 + 日志健壮性 2 项、快照/样例断言 13 项
+（oracle 3、shards 6、w1f 4）、WebUI 93 项（单元 53 + API 契约 10 + MCP 契约 7 +
+跟随流契约 2 + Host/Origin 3 + 管道安全 3 + 响应加固 3 + 静态契约 12）、CLI 27 项
 （单元 10 + 契约 14 + smoke 2 + shards 1）、fnet-bench 3 项。CI 在 ubuntu-24.04 上安装 `tshark` 后
 运行 `cargo test --workspace --locked`、release 构建与 CLI 冒烟；macOS arm64 与
 Windows x86_64 runner 做 release 构建与 CLI 冒烟；Docker job 构建并冒烟镜像。
