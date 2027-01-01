@@ -4,7 +4,7 @@ Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet`），覆盖
 **57 个复选框功能**、9 个 `protocols.*` 协议处理器与 7 个额外处理器（共 73 个
 已注册 handler），以及 WebUI HTTP API、MCP stdio、PCAP-over-IP 与实时抓包。
 
-> 功能覆盖与输出契约由 `cargo test --workspace --locked` 的 658 项单元/集成/
+> 功能覆盖与输出契约由 `cargo test --workspace --locked` 的 677 项单元/集成/
 > 契约/快照测试与 `tests/data` 样例夹具校验；仓库只包含 Rust 实现、WebUI 前端
 > 静态资源与抓包夹具。
 
@@ -14,7 +14,7 @@ Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet`），覆盖
 
 ```bash
 cd rust
-cargo test --workspace --locked        # 658 项单元/集成/契约/快照测试
+cargo test --workspace --locked        # 677 项单元/集成/契约/快照测试
 cargo build --release --workspace --locked  # 产物：rust/target/release/fnet
 cd ..
 
@@ -40,7 +40,9 @@ FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet --pcap-over-ip 18000
   `protocols.http2`、`protocols.detect`、`webshell.decrypt`）。`--json` 模式
   stdout 只输出 JSON，诊断信息写到 stderr。
 - CLI 支持 `-C`、`--all`、`--features`、`--param`、`--rules`、`--shards`、
-  `--resume`、`--compare`、`--json`、`--list-features`、`--list-tools`、
+  `--resume`、`--compare`（`--compare-format text/json/csv/html/markdown`、
+  `--compare-output <file>`，与 WebUI `/api/compare` 共用 `fnet_web::compare`
+  渲染器）、`--json`、`--list-features`、`--list-tools`、
   `--doctor`、`--clean-cache`、`--version`、`--no-browser`、`--host`/`--port`、
   `--mcp`、`--pcap-over-ip`。
 - 输出契约：stdout JSON 为 `{ok, job, findings, count, kinds, artifacts}`，
@@ -196,7 +198,7 @@ M2 审计命令单遍扫描把 64 MB 日志 `checkBox_61..65` 从 517 ms 降到 
 - 需要 Rust stable 与 `tshark`；依赖已提交 `rust/Cargo.lock`，可锁定构建。
 - CI（`.github/workflows/ci.yml`）：
   - `Rust workspace`：ubuntu-24.04 安装 tshark 后执行
-    `cargo test --workspace --locked`（658 项）、`cargo build --release --workspace
+    `cargo test --workspace --locked`（677 项）、`cargo build --release --workspace
     --locked` 与 `fnet` CLI 冒烟（`--list-features`、`tests/data/http_ntlm.pcap`）；
   - `cross-platform`：macOS arm64 与 Windows x86_64 原生 runner 执行 release 构建
     与 `--version`/`--list-features`/`--doctor` 冒烟；
