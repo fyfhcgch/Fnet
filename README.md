@@ -55,10 +55,11 @@ WebUI 顶栏可切换中文 / English（菜单、设置、结果表、历史、�
 可访问性标签均已翻译，抓包证据与报告正文保持中文）；大文件上传显示进度并可按
 `Esc` 取消，分析过程中可在功能边界暂停/继续，也可在“任务历史”里对比两个任务
 的结果。工具栏的“实时抓包”会枚举 `tshark -D` 的网卡，停止后可直接送入分析。
-常用快捷键：`Ctrl+K` 聚焦功能搜索，`Ctrl+Enter` 开始分析，`Esc` 关闭弹窗/取消
-拖拽；顶栏菜单、结果表头排序、时间线选桶/缩放/平移/框选与拓扑节点均支持键盘操作。
+常用快捷键：`Ctrl+K` 聚焦功能搜索，`Ctrl+Enter` 开始分析，`?` 打开快捷键帮助，
+`Esc` 关闭弹窗/取消拖拽；顶栏菜单、结果表头排序、时间线选桶/缩放/平移/框选与拓扑节点均支持键盘操作。
 WebUI 响应统一带 `X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options`、
-`Permissions-Policy` 安全头；`/api/*` 与首页 `Cache-Control: no-store`，静态资源
+`Permissions-Policy` 安全头；客户端支持时静态资源与 ≥1 KiB JSON API 自动 gzip 压缩
+（`Vary: Accept-Encoding` 与按编码区分的 ETag，流式/小响应/错误不压缩）；`/api/*` 与首页 `Cache-Control: no-store`，静态资源
 使用 `no-cache` + ETag（未变更返回 304）。回环绑定仅接受
 `localhost`/`127.0.0.1`/`[::1]` 的 Host，并拒绝跨站 Origin 的写请求，防止
 DNS rebinding 读取首页 token 与 CSRF；非回环绑定或本机反代自定义域名可用
@@ -109,7 +110,7 @@ fnet -C capture.pcapng --features checkBox_30 --rules rules.yar
 fnet --resume <job-id>
 fnet --compare <base-job-id> <target-job-id> --json
 
-# MCP stdio 服务器：把功能列表/分析/findings/帧上下文/跟随流/报告/对比/续跑/历史/文本解码/统计/拓扑/标注暴露为 14 个 MCP 工具（JSON-RPC 2.0）
+# MCP stdio 服务器：把功能列表/分析/findings/帧上下文/跟随流/报告/对比/续跑/历史/文本解码/统计/日志/拓扑/标注暴露为 15 个 MCP 工具（JSON-RPC 2.0）
 fnet --mcp
 # 预载默认抓包或日志，analyze 工具可省略 pcap_path
 fnet --mcp capture.pcapng
@@ -160,6 +161,7 @@ fnet --clean-cache
 | 日志区     | 级别过滤、关键字过滤、分页窗口（每页最多 1000 行，加载更早/回到最新/新日志提示）、全量复制与导出、进度与取消；日志中的帧号可点击定位数据包 |
 | 产出区     | 任务结束后列出报告与导出文件，可单文件下载或打包下载；分析结果类文件（findings/log_*.csv 等）不出现在产出列表，详细发现在分析结果与统计图表查看 |
 | 报告导出   | 自动生成 `report.txt` / `report.md` / `report.html`，可自选章节，HTML 可直接打印为 PDF；历史报告弹窗可复制或下载 HTML/Markdown |
+| 快捷键帮助 | 帮助菜单或按 `?` 打开快捷键面板，分组列出全局、分析结果、时间线、文本工具与菜单/列表快捷键 |
 
 顶栏提供全局功能搜索，“最近使用”快捷入口显示在功能列表上方：搜索会匹配
 功能名称、说明、分类与 handler，最近使用的复选框会保存在浏览器本地，便于
@@ -295,16 +297,16 @@ Fnet/
 
 ```bash
 cd rust
-cargo test --workspace --locked   # 630 项单元/集成/契约/快照测试
+cargo test --workspace --locked   # 643 项单元/集成/契约/快照测试
 cargo build --release --workspace --locked  # 产物：rust/target/release/fnet
 cd ..
 node --check rust/webui/static/app.js
 ```
 
-Rust 测试共 630 项：核心基础设施 166 项（含解析器健壮性 9 项与管道安全 4 项）、
+Rust 测试共 643 项：核心基础设施 166 项（含解析器健壮性 9 项与管道安全 4 项）、
 功能处理器与协议/加解密单元测试 319 项 + 日志健壮性 2 项、快照/样例断言 13 项
-（oracle 3、shards 6、w1f 4）、WebUI 100 项（单元 53 + API 契约 10 + MCP 契约 9 +
-跟随流契约 2 + Host/Origin 3 + 管道安全 3 + 响应加固 3 + 静态契约 17）、CLI 27 项
+（oracle 3、shards 6、w1f 4）、WebUI 113 项（单元 57 + API 契约 10 + MCP 契约 11 +
+压缩契约 6 + 跟随流契约 2 + Host/Origin 3 + 管道安全 3 + 响应加固 3 + 静态契约 18）、CLI 27 项
 （单元 10 + 契约 14 + smoke 2 + shards 1）、fnet-bench 3 项。CI 在 ubuntu-24.04 上安装 `tshark` 后
 运行 `cargo test --workspace --locked`、release 构建与 CLI 冒烟；macOS arm64 与
 Windows x86_64 runner 做 release 构建与 CLI 冒烟；Docker job 构建并冒烟镜像。
