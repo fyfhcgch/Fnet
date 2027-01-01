@@ -20,9 +20,9 @@ use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use axum::body::{Body, HttpBody};
+use axum::body::{Body, Bytes, HttpBody};
 use axum::extract::{DefaultBodyLimit, OriginalUri, Path as AxumPath, Query, State};
 use axum::http::header::{
     ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_ENCODING, CONTENT_LENGTH,
@@ -84,6 +84,7 @@ pub struct AppState {
     pub initial_features: Vec<String>,
     pub shutdown: Arc<tokio::sync::Notify>,
     host_policy: HostPolicy,
+    static_cache: Arc<StaticAssetCache>,
 }
 
 /// Host allow-list policy enforced by the WebUI middleware.
@@ -304,6 +305,7 @@ impl AppState {
             initial_features: Vec::new(),
             shutdown: Arc::new(tokio::sync::Notify::new()),
             host_policy: HostPolicy::loopback(),
+            static_cache: Arc::new(StaticAssetCache::default()),
         }
     }
 
@@ -2210,9 +2212,12 @@ async fn index(State(state): State<AppState>, headers: HeaderMap) -> Response {
 }
 
 async fn favicon(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    match fs::read(state.static_dir.join("favicon.ico")) {
-        Ok(bytes) => cached_asset_response(&headers, bytes, "image/x-icon"),
-        Err(_) => error_response(StatusCode::NOT_FOUND, "未找到"),
+    let Some(target) = resolve_static_target(&state.static_dir, "favicon.ico") else {
+        return error_response(StatusCode::NOT_FOUND, "未找到");
+    };
+    match serve_static_asset(&state.static_cache, &headers, &target, "image/x-icon") {
+        Some(response) => response,
+        None => error_response(StatusCode::NOT_FOUND, "未找到"),
     }
 }
 
@@ -2263,6 +2268,356 @@ fn etag_matches(header: Option<&HeaderValue>, etag: &str) -> bool {
     })
 }
 
+const STATIC_CACHE_MAX_ENTRIES: usize = 32;
+const STATIC_CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AssetMeta {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+}
+
+impl AssetMeta {
+    fn from_metadata(metadata: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Self {
+                len: metadata.len(),
+                modified: metadata.modified().ok(),
+                dev: metadata.dev(),
+                ino: metadata.ino(),
+                ctime: metadata.ctime(),
+                ctime_nsec: metadata.ctime_nsec(),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Self {
+                len: metadata.len(),
+                modified: metadata.modified().ok(),
+            }
+        }
+    }
+}
+
+struct AssetEncoding {
+    bytes: Bytes,
+    etag: String,
+}
+
+#[derive(Clone)]
+enum GzipState {
+    NotComputed,
+    NotBeneficial,
+    Ready(Arc<AssetEncoding>),
+}
+
+impl GzipState {
+    fn byte_len(&self) -> usize {
+        match self {
+            GzipState::Ready(encoding) => encoding.bytes.len(),
+            GzipState::NotComputed | GzipState::NotBeneficial => 0,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct CachedAsset {
+    meta: AssetMeta,
+    compressible: bool,
+    identity: Arc<AssetEncoding>,
+    gzip: GzipState,
+    last_used: u64,
+}
+
+impl CachedAsset {
+    fn byte_size(&self) -> usize {
+        self.identity.bytes.len().saturating_add(self.gzip.byte_len())
+    }
+}
+
+struct StaticAssetCacheState {
+    entries: HashMap<PathBuf, CachedAsset>,
+    total_bytes: usize,
+    clock: u64,
+}
+
+/// Bounded in-memory cache for static assets.
+///
+/// Entries are validated against file metadata on every request and only
+/// re-read/re-compressed when the file changes. Lock critical sections only
+/// touch metadata and `Bytes` handles; file reads and gzip compression run
+/// outside the lock.
+struct StaticAssetCache {
+    state: Mutex<StaticAssetCacheState>,
+    max_entries: usize,
+    max_bytes: usize,
+}
+
+impl Default for StaticAssetCache {
+    fn default() -> Self {
+        Self::new(STATIC_CACHE_MAX_ENTRIES, STATIC_CACHE_MAX_BYTES)
+    }
+}
+
+impl StaticAssetCache {
+    fn new(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            state: Mutex::new(StaticAssetCacheState {
+                entries: HashMap::new(),
+                total_bytes: 0,
+                clock: 0,
+            }),
+            max_entries,
+            max_bytes,
+        }
+    }
+
+    fn lookup(&self, path: &Path, meta: &AssetMeta) -> Option<CachedAsset> {
+        let mut state = self.state.lock();
+        state.clock = state.clock.wrapping_add(1);
+        let now = state.clock;
+        let entry = state.entries.get_mut(path)?;
+        if entry.meta != *meta {
+            return None;
+        }
+        entry.last_used = now;
+        Some(entry.clone())
+    }
+
+    fn insert(&self, path: PathBuf, mut asset: CachedAsset) {
+        let incoming = asset.byte_size();
+        let mut state = self.state.lock();
+        if let Some(removed) = state.entries.remove(&path) {
+            state.total_bytes = state.total_bytes.saturating_sub(removed.byte_size());
+        }
+        if self.max_entries == 0 || self.max_bytes == 0 || incoming > self.max_bytes {
+            return;
+        }
+        while !state.entries.is_empty()
+            && (state.entries.len() + 1 > self.max_entries
+                || state.total_bytes.saturating_add(incoming) > self.max_bytes)
+        {
+            let Some(oldest) = state
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(path, _)| path.clone())
+            else {
+                break;
+            };
+            if let Some(removed) = state.entries.remove(&oldest) {
+                state.total_bytes = state.total_bytes.saturating_sub(removed.byte_size());
+            }
+        }
+        state.clock = state.clock.wrapping_add(1);
+        asset.last_used = state.clock;
+        state.total_bytes = state.total_bytes.saturating_add(incoming);
+        state.entries.insert(path, asset);
+    }
+
+    fn set_gzip(&self, path: &Path, meta: &AssetMeta, gzip: GzipState) {
+        let mut state = self.state.lock();
+        let Some(existing) = state.entries.get(path) else {
+            return;
+        };
+        if existing.meta != *meta {
+            return;
+        }
+        let old_gzip_bytes = existing.gzip.byte_len();
+        let new_gzip_bytes = gzip.byte_len();
+        if state
+            .total_bytes
+            .saturating_sub(old_gzip_bytes)
+            .saturating_add(new_gzip_bytes)
+            > self.max_bytes
+        {
+            loop {
+                let needed = state
+                    .total_bytes
+                    .saturating_sub(old_gzip_bytes)
+                    .saturating_add(new_gzip_bytes);
+                if needed <= self.max_bytes {
+                    break;
+                }
+                let Some(oldest) = state
+                    .entries
+                    .iter()
+                    .filter(|(candidate, _)| candidate.as_path() != path)
+                    .min_by_key(|(_, entry)| entry.last_used)
+                    .map(|(candidate, _)| candidate.clone())
+                else {
+                    break;
+                };
+                if let Some(removed) = state.entries.remove(&oldest) {
+                    state.total_bytes = state.total_bytes.saturating_sub(removed.byte_size());
+                }
+            }
+        }
+        let new_total = state
+            .total_bytes
+            .saturating_sub(old_gzip_bytes)
+            .saturating_add(new_gzip_bytes);
+        if new_total > self.max_bytes {
+            return;
+        }
+        let Some(entry) = state.entries.get_mut(path) else {
+            return;
+        };
+        if entry.meta != *meta {
+            return;
+        }
+        entry.gzip = gzip;
+        state.total_bytes = new_total;
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.state.lock().entries.len()
+    }
+
+    #[cfg(test)]
+    fn total_bytes(&self) -> usize {
+        self.state.lock().total_bytes
+    }
+}
+
+fn gzip_state_for(bytes: &[u8], identity_etag: &str, compressible: bool) -> GzipState {
+    if !compressible {
+        return GzipState::NotBeneficial;
+    }
+    match gzip_bytes(bytes) {
+        Some(compressed) if compressed.len() < bytes.len() => {
+            GzipState::Ready(Arc::new(AssetEncoding {
+                bytes: Bytes::from(compressed),
+                etag: etag_for_gzip(identity_etag),
+            }))
+        }
+        _ => GzipState::NotBeneficial,
+    }
+}
+
+fn read_stable_file(path: &Path) -> Option<(Vec<u8>, AssetMeta, bool)> {
+    for _ in 0..3 {
+        let before = fs::metadata(path).ok()?;
+        if !before.is_file() {
+            return None;
+        }
+        let before_meta = AssetMeta::from_metadata(&before);
+        let bytes = fs::read(path).ok()?;
+        let after = fs::metadata(path).ok()?;
+        if !after.is_file() {
+            return None;
+        }
+        let meta = AssetMeta::from_metadata(&after);
+        if meta == before_meta {
+            return Some((bytes, meta, true));
+        }
+    }
+    let before = fs::metadata(path).ok()?;
+    if !before.is_file() {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    let after = fs::metadata(path).ok()?;
+    if !after.is_file() {
+        return None;
+    }
+    Some((bytes, AssetMeta::from_metadata(&after), false))
+}
+
+fn resolve_static_target(static_dir: &Path, relative: &str) -> Option<PathBuf> {
+    let base = static_dir.canonicalize().ok()?;
+    let target = base.join(relative).canonicalize().ok()?;
+    target.starts_with(&base).then_some(target)
+}
+
+fn serve_static_asset(
+    cache: &StaticAssetCache,
+    request_headers: &HeaderMap,
+    target: &Path,
+    content_type: &str,
+) -> Option<Response> {
+    let metadata = fs::metadata(target).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    let meta = AssetMeta::from_metadata(&metadata);
+    let compressible = is_compressible_content_type(content_type);
+    let wants_gzip = compressible && accepts_gzip(request_headers);
+    let mut asset = match cache.lookup(target, &meta) {
+        Some(asset) => asset,
+        None => {
+            let (bytes, meta, stable) = read_stable_file(target)?;
+            let identity_etag = etag_for(&bytes);
+            let identity = Arc::new(AssetEncoding {
+                bytes: Bytes::from(bytes),
+                etag: identity_etag.clone(),
+            });
+            let gzip = if wants_gzip {
+                gzip_state_for(&identity.bytes, &identity_etag, compressible)
+            } else if compressible {
+                GzipState::NotComputed
+            } else {
+                GzipState::NotBeneficial
+            };
+            let asset = CachedAsset {
+                meta,
+                compressible,
+                identity,
+                gzip,
+                last_used: 0,
+            };
+            if stable {
+                cache.insert(target.to_path_buf(), asset.clone());
+            }
+            asset
+        }
+    };
+    if wants_gzip && asset.compressible && matches!(asset.gzip, GzipState::NotComputed) {
+        let gzip = gzip_state_for(
+            &asset.identity.bytes,
+            &asset.identity.etag,
+            asset.compressible,
+        );
+        cache.set_gzip(target, &asset.meta, gzip.clone());
+        asset.gzip = gzip;
+    }
+    let selected_gzip = if wants_gzip && asset.compressible {
+        match &asset.gzip {
+            GzipState::Ready(gzip) => Some(gzip.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    match selected_gzip {
+        Some(gzip) => Some(cached_asset_response(
+            request_headers,
+            content_type,
+            compressible,
+            true,
+            &gzip,
+        )),
+        None => Some(cached_asset_response(
+            request_headers,
+            content_type,
+            compressible,
+            false,
+            &asset.identity,
+        )),
+    }
+}
+
 /// Serve a static asset with `Cache-Control: no-cache` plus a strong ETag so
 /// browsers always revalidate (hot updates apply immediately) while unchanged
 /// files are answered with `304 Not Modified`.
@@ -2272,28 +2627,19 @@ fn etag_matches(header: Option<&HeaderValue>, etag: &str) -> bool {
 /// `-gzip` ETag plus `Vary: Accept-Encoding` so caches never mix encodings.
 fn cached_asset_response(
     request_headers: &HeaderMap,
-    bytes: Vec<u8>,
     content_type: &str,
+    compressible: bool,
+    encoded: bool,
+    body: &AssetEncoding,
 ) -> Response {
-    let compressible = is_compressible_content_type(content_type);
-    let identity_etag = etag_for(&bytes);
-    let compressed = if compressible && accepts_gzip(request_headers) {
-        gzip_bytes(&bytes).filter(|body| body.len() < bytes.len())
-    } else {
-        None
-    };
-    let encoded = compressed.is_some();
-    let (body, etag) = match compressed {
-        Some(compressed) => (compressed, etag_for_gzip(&identity_etag)),
-        None => (bytes, identity_etag),
-    };
-    if etag_matches(request_headers.get(IF_NONE_MATCH), &etag) {
+    let etag = body.etag.as_str();
+    if etag_matches(request_headers.get(IF_NONE_MATCH), etag) {
         let mut response = StatusCode::NOT_MODIFIED.into_response();
         let headers = response.headers_mut();
         headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
         headers.insert(
             ETAG,
-            HeaderValue::from_str(&etag).unwrap_or_else(|_| HeaderValue::from_static("\"0\"")),
+            HeaderValue::from_str(etag).unwrap_or_else(|_| HeaderValue::from_static("\"0\"")),
         );
         if compressible {
             add_vary_accept_encoding(headers);
@@ -2301,15 +2647,15 @@ fn cached_asset_response(
         apply_security_headers(headers);
         return response;
     }
-    let body_len = body.len();
+    let body_len = body.bytes.len();
     let mut response = (
         StatusCode::OK,
         [
             (CONTENT_TYPE, content_type.to_string()),
             (CACHE_CONTROL, "no-cache".to_string()),
-            (ETAG, etag),
+            (ETAG, etag.to_string()),
         ],
-        body,
+        body.bytes.clone(),
     )
         .into_response();
     let headers = response.headers_mut();
@@ -2330,20 +2676,17 @@ async fn static_file(
     AxumPath(relative): AxumPath<String>,
 ) -> Response {
     let decoded = percent_decode(&relative);
-    let base = match state.static_dir.canonicalize() {
-        Ok(base) => base,
-        Err(_) => return error_response(StatusCode::NOT_FOUND, "未找到"),
-    };
-    let target = match base.join(&decoded).canonicalize() {
-        Ok(target) => target,
-        Err(_) => return error_response(StatusCode::NOT_FOUND, "未找到"),
-    };
-    if !target.starts_with(&base) || !target.is_file() {
+    let Some(target) = resolve_static_target(&state.static_dir, &decoded) else {
         return error_response(StatusCode::NOT_FOUND, "未找到");
-    }
-    match fs::read(&target) {
-        Ok(bytes) => cached_asset_response(&headers, bytes, content_type_for(&target)),
-        Err(_) => error_response(StatusCode::NOT_FOUND, "未找到"),
+    };
+    match serve_static_asset(
+        &state.static_cache,
+        &headers,
+        &target,
+        content_type_for(&target),
+    ) {
+        Some(response) => response,
+        None => error_response(StatusCode::NOT_FOUND, "未找到"),
     }
 }
 
@@ -9525,5 +9868,418 @@ esac
             ])))
             .unwrap();
         assert_eq!(large_json_candidate(&streaming), None);
+    }
+
+    fn gunzip_bytes(bytes: &[u8]) -> Vec<u8> {
+        let mut decoder = flate2::read::GzDecoder::new(bytes);
+        let mut out = Vec::new();
+        decoder.read_to_end(&mut out).unwrap();
+        out
+    }
+
+    fn test_meta(len: u64, stamp: i64) -> AssetMeta {
+        #[cfg(unix)]
+        {
+            AssetMeta {
+                len,
+                modified: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(stamp as u64)),
+                dev: 1,
+                ino: 1,
+                ctime: stamp,
+                ctime_nsec: 0,
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            AssetMeta {
+                len,
+                modified: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(stamp as u64)),
+            }
+        }
+    }
+
+    fn test_asset(meta: AssetMeta, bytes: &[u8], gzip: Option<&[u8]>) -> CachedAsset {
+        let identity_etag = etag_for(bytes);
+        let identity = Arc::new(AssetEncoding {
+            bytes: Bytes::from(bytes.to_vec()),
+            etag: identity_etag.clone(),
+        });
+        let gzip = match gzip {
+            Some(compressed) => GzipState::Ready(Arc::new(AssetEncoding {
+                bytes: Bytes::from(compressed.to_vec()),
+                etag: etag_for_gzip(&identity_etag),
+            })),
+            None => GzipState::NotComputed,
+        };
+        CachedAsset {
+            meta,
+            compressible: true,
+            identity,
+            gzip,
+            last_used: 0,
+        }
+    }
+
+    fn gzip_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+        headers
+    }
+
+    #[tokio::test]
+    async fn static_asset_cache_hits_reuse_bytes_and_invalidate_on_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("cached.js");
+        let raw = b"const fnetCachedAsset = true;\n".repeat(256);
+        fs::write(&target, &raw).unwrap();
+        let target = target.canonicalize().unwrap();
+        let cache = StaticAssetCache::default();
+        let content_type = "text/javascript; charset=utf-8";
+
+        let first_response =
+            serve_static_asset(&cache, &gzip_headers(), &target, content_type).expect("first");
+        assert_eq!(first_response.status(), StatusCode::OK);
+        assert_eq!(
+            first_response.headers().get(CONTENT_ENCODING).unwrap(),
+            "gzip"
+        );
+        let first_etag = first_response
+            .headers()
+            .get(ETAG)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        let first_body = body_bytes(first_response).await;
+        assert_eq!(gunzip_bytes(&first_body), raw);
+
+        let meta = AssetMeta::from_metadata(&fs::metadata(&target).unwrap());
+        let cached_first = cache.lookup(&target, &meta).expect("cache entry");
+        assert_eq!(cached_first.identity.bytes.as_ref(), raw.as_slice());
+        assert_eq!(cached_first.identity.etag, etag_for(&raw));
+        let gzip_first = match &cached_first.gzip {
+            GzipState::Ready(gzip) => gzip.clone(),
+            _ => panic!("gzip representation should be cached"),
+        };
+        assert_eq!(
+            gzip_first.etag,
+            etag_for_gzip(&cached_first.identity.etag)
+        );
+        assert_eq!(gzip_first.etag, first_etag);
+        assert_eq!(gzip_first.bytes.as_ref(), first_body.as_slice());
+
+        let second_response =
+            serve_static_asset(&cache, &gzip_headers(), &target, content_type).expect("second");
+        assert_eq!(
+            second_response
+                .headers()
+                .get(ETAG)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            first_etag
+        );
+        assert_eq!(body_bytes(second_response).await, first_body);
+        let cached_second = cache.lookup(&target, &meta).unwrap();
+        assert!(Arc::ptr_eq(
+            &cached_first.identity,
+            &cached_second.identity
+        ));
+        match (&cached_first.gzip, &cached_second.gzip) {
+            (GzipState::Ready(a), GzipState::Ready(b)) => assert!(Arc::ptr_eq(a, b)),
+            _ => panic!("gzip representation should stay cached"),
+        }
+
+        let identity_response =
+            serve_static_asset(&cache, &HeaderMap::new(), &target, content_type)
+                .expect("identity response");
+        assert_eq!(identity_response.status(), StatusCode::OK);
+        assert!(identity_response.headers().get(CONTENT_ENCODING).is_none());
+        assert_eq!(
+            identity_response
+                .headers()
+                .get(ETAG)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            cached_first.identity.etag
+        );
+        assert_eq!(body_bytes(identity_response).await, raw);
+
+        let mut revalidate = gzip_headers();
+        revalidate.insert(IF_NONE_MATCH, HeaderValue::from_str(&first_etag).unwrap());
+        let not_modified = serve_static_asset(&cache, &revalidate, &target, content_type)
+            .expect("revalidate");
+        assert_eq!(not_modified.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(
+            not_modified.headers().get(ETAG).unwrap().to_str().unwrap(),
+            first_etag
+        );
+        assert!(not_modified.headers().get(VARY).is_some());
+        assert!(body_bytes(not_modified).await.is_empty());
+
+        let file = fs::OpenOptions::new().write(true).open(&target).unwrap();
+        file.set_modified(SystemTime::now() + Duration::from_secs(5))
+            .unwrap();
+        drop(file);
+        let touched_meta = AssetMeta::from_metadata(&fs::metadata(&target).unwrap());
+        assert_ne!(touched_meta, meta);
+        assert!(cache.lookup(&target, &touched_meta).is_none());
+        let touched_response =
+            serve_static_asset(&cache, &gzip_headers(), &target, content_type)
+                .expect("touched response");
+        assert_eq!(
+            touched_response
+                .headers()
+                .get(ETAG)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            first_etag
+        );
+        assert_eq!(
+            gunzip_bytes(&body_bytes(touched_response).await),
+            raw,
+            "mtime-only change keeps content"
+        );
+        let cached_after_touch = cache.lookup(&target, &touched_meta).unwrap();
+        assert!(!Arc::ptr_eq(
+            &cached_first.identity,
+            &cached_after_touch.identity
+        ));
+
+        let raw2 = b"const fnetCachedAsset = 'updated';\n".repeat(300);
+        fs::write(&target, &raw2).unwrap();
+        let updated_response =
+            serve_static_asset(&cache, &gzip_headers(), &target, content_type)
+                .expect("updated response");
+        let updated_etag = updated_response
+            .headers()
+            .get(ETAG)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(updated_etag, first_etag);
+        assert_eq!(
+            gunzip_bytes(&body_bytes(updated_response).await),
+            raw2
+        );
+        let updated_identity =
+            serve_static_asset(&cache, &HeaderMap::new(), &target, content_type)
+                .expect("updated identity");
+        assert_eq!(
+            updated_identity
+                .headers()
+                .get(ETAG)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            etag_for(&raw2)
+        );
+        assert_eq!(body_bytes(updated_identity).await, raw2);
+
+        let mut stale = gzip_headers();
+        stale.insert(IF_NONE_MATCH, HeaderValue::from_str(&first_etag).unwrap());
+        let stale_response = serve_static_asset(&cache, &stale, &target, content_type)
+            .expect("stale revalidation");
+        assert_eq!(stale_response.status(), StatusCode::OK);
+        assert_eq!(
+            stale_response
+                .headers()
+                .get(ETAG)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            updated_etag
+        );
+        assert_eq!(gunzip_bytes(&body_bytes(stale_response).await), raw2);
+    }
+
+    #[tokio::test]
+    async fn static_asset_cache_populates_gzip_lazily_and_reuses_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("lazy.js");
+        let raw = b"console.log('lazy gzip');\n".repeat(256);
+        fs::write(&target, &raw).unwrap();
+        let target = target.canonicalize().unwrap();
+        let cache = StaticAssetCache::default();
+        let content_type = "text/javascript; charset=utf-8";
+
+        let identity_response =
+            serve_static_asset(&cache, &HeaderMap::new(), &target, content_type)
+                .expect("identity response");
+        assert!(identity_response.headers().get(CONTENT_ENCODING).is_none());
+        assert_eq!(body_bytes(identity_response).await, raw);
+        let meta = AssetMeta::from_metadata(&fs::metadata(&target).unwrap());
+        let cached = cache.lookup(&target, &meta).unwrap();
+        assert!(matches!(cached.gzip, GzipState::NotComputed));
+
+        let compressed_response =
+            serve_static_asset(&cache, &gzip_headers(), &target, content_type)
+                .expect("gzip response");
+        assert_eq!(
+            compressed_response.headers().get(CONTENT_ENCODING).unwrap(),
+            "gzip"
+        );
+        let compressed_body = body_bytes(compressed_response).await;
+        assert_eq!(gunzip_bytes(&compressed_body), raw);
+        let cached = cache.lookup(&target, &meta).unwrap();
+        let gzip_arc = match cached.gzip {
+            GzipState::Ready(gzip) => gzip,
+            _ => panic!("gzip representation should be cached after first gzip request"),
+        };
+        assert_eq!(gzip_arc.bytes.as_ref(), compressed_body.as_slice());
+
+        let again = serve_static_asset(&cache, &gzip_headers(), &target, content_type)
+            .expect("gzip response again");
+        assert_eq!(again.headers().get(CONTENT_ENCODING).unwrap(), "gzip");
+        assert_eq!(body_bytes(again).await, compressed_body);
+        let cached_again = cache.lookup(&target, &meta).unwrap();
+        match cached_again.gzip {
+            GzipState::Ready(gzip) => assert!(Arc::ptr_eq(&gzip_arc, &gzip)),
+            _ => panic!("gzip representation should remain cached"),
+        }
+    }
+
+    #[test]
+    fn static_cache_evicts_lru_entries_and_enforces_byte_cap() {
+        let cache = StaticAssetCache::new(2, 1024);
+        let p1 = PathBuf::from("a");
+        let p2 = PathBuf::from("b");
+        let p3 = PathBuf::from("c");
+        let m1 = test_meta(3, 1);
+        let m2 = test_meta(3, 2);
+        let m3 = test_meta(3, 3);
+        cache.insert(p1.clone(), test_asset(m1.clone(), b"aaa", None));
+        cache.insert(p2.clone(), test_asset(m2.clone(), b"bbb", None));
+        assert_eq!(cache.len(), 2);
+        assert_eq!(cache.total_bytes(), 6);
+
+        assert!(cache.lookup(&p1, &m1).is_some());
+        cache.insert(p3.clone(), test_asset(m3.clone(), b"ccc", None));
+        assert_eq!(cache.len(), 2);
+        assert!(cache.lookup(&p1, &m1).is_some());
+        assert!(cache.lookup(&p2, &m2).is_none());
+        assert!(cache.lookup(&p3, &m3).is_some());
+        assert_eq!(cache.total_bytes(), 6);
+
+        let huge = vec![b'x'; 1025];
+        let m4 = test_meta(huge.len() as u64, 4);
+        cache.insert(PathBuf::from("huge"), test_asset(m4.clone(), &huge, None));
+        assert_eq!(cache.len(), 2);
+        assert!(cache.total_bytes() <= 1024);
+        assert!(cache.lookup(&PathBuf::from("huge"), &m4).is_none());
+
+        let byte_cache = StaticAssetCache::new(10, 10);
+        let p1 = PathBuf::from("byte-a");
+        let p2 = PathBuf::from("byte-b");
+        let p3 = PathBuf::from("byte-c");
+        let p4 = PathBuf::from("byte-d");
+        let m1 = test_meta(6, 1);
+        let m2 = test_meta(6, 2);
+        let m3 = test_meta(4, 3);
+        let m4 = test_meta(1, 4);
+        byte_cache.insert(p1.clone(), test_asset(m1.clone(), b"aaaaaa", None));
+        byte_cache.insert(p2.clone(), test_asset(m2.clone(), b"bbbbbb", None));
+        assert_eq!(byte_cache.len(), 1);
+        assert!(byte_cache.lookup(&p1, &m1).is_none());
+        assert_eq!(byte_cache.total_bytes(), 6);
+        byte_cache.insert(p3.clone(), test_asset(m3.clone(), b"cccc", None));
+        assert_eq!(byte_cache.len(), 2);
+        assert_eq!(byte_cache.total_bytes(), 10);
+        byte_cache.insert(p4.clone(), test_asset(m4.clone(), b"d", None));
+        assert_eq!(byte_cache.len(), 2);
+        assert!(byte_cache.total_bytes() <= 10);
+        assert!(byte_cache.lookup(&p2, &m2).is_none());
+        assert!(byte_cache.lookup(&p3, &m3).is_some());
+        assert!(byte_cache.lookup(&p4, &m4).is_some());
+    }
+
+    #[test]
+    fn static_cache_default_limits_cap_entries() {
+        let cache = StaticAssetCache::default();
+        assert_eq!(cache.max_entries, STATIC_CACHE_MAX_ENTRIES);
+        assert_eq!(cache.max_bytes, STATIC_CACHE_MAX_BYTES);
+        for i in 0..(STATIC_CACHE_MAX_ENTRIES as u64 + 8) {
+            let path = PathBuf::from(format!("asset-{i}"));
+            let meta = test_meta(1, i as i64);
+            cache.insert(path, test_asset(meta, b"x", None));
+        }
+        assert_eq!(cache.len(), STATIC_CACHE_MAX_ENTRIES);
+        assert!(cache.total_bytes() <= STATIC_CACHE_MAX_BYTES);
+    }
+
+    #[test]
+    fn static_cache_set_gzip_respects_byte_cap_and_metadata() {
+        let cache = StaticAssetCache::new(4, 10);
+        let p1 = PathBuf::from("gzip-a");
+        let p2 = PathBuf::from("gzip-b");
+        let m1 = test_meta(4, 1);
+        let m2 = test_meta(4, 2);
+        cache.insert(p1.clone(), test_asset(m1.clone(), b"aaaa", None));
+        cache.insert(p2.clone(), test_asset(m2.clone(), b"bbbb", None));
+        assert_eq!(cache.total_bytes(), 8);
+
+        let gzip = GzipState::Ready(Arc::new(AssetEncoding {
+            bytes: Bytes::from_static(b"gggg"),
+            etag: "\"gzip\"".to_string(),
+        }));
+        cache.set_gzip(&p1, &test_meta(4, 99), gzip.clone());
+        assert!(matches!(
+            cache.lookup(&p1, &m1).unwrap().gzip,
+            GzipState::NotComputed
+        ));
+
+        cache.set_gzip(&p1, &m1, gzip.clone());
+        assert!(cache.lookup(&p2, &m2).is_none());
+        assert!(cache.lookup(&p1, &m1).is_some());
+        assert_eq!(cache.total_bytes(), 8);
+        assert!(matches!(
+            cache.lookup(&p1, &m1).unwrap().gzip,
+            GzipState::Ready(_)
+        ));
+
+        let too_large = GzipState::Ready(Arc::new(AssetEncoding {
+            bytes: Bytes::from_static(b"ggggggg"),
+            etag: "\"gzip-large\"".to_string(),
+        }));
+        cache.set_gzip(&p1, &m1, too_large);
+        assert_eq!(cache.total_bytes(), 8);
+        match cache.lookup(&p1, &m1).unwrap().gzip {
+            GzipState::Ready(existing) => assert_eq!(existing.bytes.as_ref(), b"gggg"),
+            _ => panic!("oversized gzip must not replace cached gzip"),
+        }
+    }
+
+    #[test]
+    fn static_cache_is_thread_safe_and_keeps_accounting_consistent() {
+        let cache = StaticAssetCache::new(8, 4096);
+        std::thread::scope(|scope| {
+            for thread_id in 0..8u64 {
+                let cache = &cache;
+                scope.spawn(move || {
+                    for i in 0..200u64 {
+                        let path = PathBuf::from(format!("asset-{thread_id}-{i}"));
+                        let meta = test_meta(16, (thread_id * 1000 + i) as i64);
+                        let size = ((thread_id + i) % 32 + 1) as usize;
+                        let bytes = vec![b'x'; size];
+                        cache.insert(path.clone(), test_asset(meta.clone(), &bytes, None));
+                        let _ = cache.lookup(&path, &meta);
+                        let gzip = GzipState::Ready(Arc::new(AssetEncoding {
+                            bytes: Bytes::from(vec![b'g'; 3]),
+                            etag: "\"gzip-test\"".to_string(),
+                        }));
+                        cache.set_gzip(&path, &meta, gzip);
+                        let _ = cache.lookup(&path, &test_meta(16, 999_999));
+                    }
+                });
+            }
+        });
+        let state = cache.state.lock();
+        assert!(state.entries.len() <= cache.max_entries);
+        assert!(state.total_bytes <= cache.max_bytes);
+        let sum: usize = state.entries.values().map(CachedAsset::byte_size).sum();
+        assert_eq!(state.total_bytes, sum, "cache byte accounting drifted");
     }
 }
