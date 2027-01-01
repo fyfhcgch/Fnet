@@ -5579,3 +5579,118 @@ fn run_diagnostics_panel_dom_render_i18n_and_responsive_contract() {
         assert!(en.contains(key), "missing en diagnostics key {key}");
     }
 }
+
+#[test]
+fn scene_presets_sidebar_dom_apply_and_i18n_contract() {
+    let presets_tag = tag_with_id(INDEX_HTML, "feature-presets");
+    assert!(
+        attr_value(presets_tag, "class").is_some_and(|value| value.contains("feature-presets")),
+        "feature-presets should use the feature-presets class"
+    );
+    assert_eq!(attr_value(presets_tag, "role"), Some("group"));
+    assert_eq!(
+        attr_value(presets_tag, "data-i18n-aria-label"),
+        Some("presets_label")
+    );
+    let presets_pos = INDEX_HTML.find("id=\"feature-presets\"").expect("feature-presets");
+    let recent_pos = INDEX_HTML.find("id=\"recent-features\"").expect("recent-features");
+    let features_pos = INDEX_HTML.find("id=\"features\"").expect("features");
+    assert!(presets_pos < recent_pos, "presets should sit above recent features");
+    assert!(recent_pos < features_pos, "recent features should sit above the feature list");
+
+    for marker in [
+        "function presetTitle(",
+        "function presetDescription(",
+        "function matchingPreset(",
+        "function refreshPresetState(",
+        "function renderPresets(",
+        "function expandPresetCategories(",
+        "function applyPreset(",
+        "state.presets = meta.presets || []",
+        "renderPresets();",
+        "refreshPresetState();",
+        "chip.setAttribute(\"data-preset-id\", preset.id)",
+        "chip.setAttribute(\"aria-pressed\"",
+        "chip.setAttribute(\"aria-label\"",
+        "chip.title = description",
+        "chip.dataset.presetId === active.id",
+        "box.checked = wanted.has(box.value);",
+        "expandPresetCategories(features);",
+        "rememberFeatures(features);",
+        "t(\"presets_applied\")",
+        "已应用场景预设",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "app.js is missing scene preset contract marker {marker}"
+        );
+    }
+    let refresh_language = slice_between(
+        APP_JS,
+        "function refreshLanguageDependentUI() {",
+        "function updateTsharkBadge",
+    );
+    assert!(refresh_language.contains("renderPresets();"));
+    let refresh_selected = slice_between(
+        APP_JS,
+        "function refreshSelected() {",
+        "/* --------------------------------------------------- feature finder */",
+    );
+    assert!(refresh_selected.contains("refreshPresetState();"));
+    let apply = slice_between(APP_JS, "function applyPreset(id) {", "function selectedFeatures() {");
+    assert!(apply.contains("box.checked = wanted.has(box.value);"));
+    assert!(apply.contains("expandPresetCategories(features);"));
+    assert!(apply.contains("rememberFeatures(features);"));
+    assert!(apply.contains("t(\"presets_applied\")"));
+
+    for marker in [
+        ".feature-presets {",
+        ".feature-presets.hidden { display: none; }",
+        ".preset-label {",
+        ".preset-chip {",
+        ".preset-chip:hover {",
+        ".preset-chip:active {",
+        ".preset-chip.active {",
+        ".preset-chip:focus-visible {",
+        ".preset-name {",
+        ".preset-count {",
+    ] {
+        assert!(
+            STYLE_CSS.contains(marker),
+            "style.css is missing scene preset contract marker {marker}"
+        );
+    }
+    let presets_css = slice_between(STYLE_CSS, ".feature-presets {", ".preset-label {");
+    assert!(presets_css.contains("flex-wrap: wrap;"));
+    assert!(presets_css.contains("min-width: 0;"));
+    assert!(presets_css.contains("max-width: 100%;"));
+    let chip_css = slice_between(STYLE_CSS, ".preset-chip {", ".preset-chip:hover {");
+    assert!(chip_css.contains("max-width: 100%;"));
+    assert!(chip_css.contains("border-radius: var(--radius-full);"));
+    let name_css = slice_between(STYLE_CSS, ".preset-name {", ".preset-count {");
+    assert!(name_css.contains("min-width: 0;"));
+    assert!(name_css.contains("text-overflow: ellipsis;"));
+    assert!(name_css.contains("white-space: nowrap;"));
+    let mobile = slice_between(
+        STYLE_CSS,
+        "@media (max-width: 560px)",
+        "@media (prefers-reduced-motion: reduce)",
+    );
+    assert!(mobile.contains(".feature-presets { padding: 7px; gap: 5px; }"));
+    assert!(mobile.contains(".preset-chip { min-height: 28px;"));
+
+    let zh_section = i18n_section(APP_JS, "zh");
+    let en_section = i18n_section(APP_JS, "en");
+    let zh = dictionary_keys(zh_section);
+    let en = dictionary_keys(en_section);
+    for key in ["presets_label", "presets_applied"] {
+        assert!(zh.contains(key), "missing zh key {key}");
+        assert!(en.contains(key), "missing en key {key}");
+    }
+    assert!(zh_section.contains("presets_label: \"场景预设\""));
+    assert!(en_section.contains("presets_label: \"Scene presets\""));
+    assert!(zh_section.contains("presets_applied: \"已应用场景预设：{name}（{count} 项）\""));
+    assert!(
+        en_section.contains("presets_applied: \"Applied scene preset: {name} ({count} items)\"")
+    );
+}

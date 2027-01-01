@@ -124,6 +124,10 @@ struct Args {
     #[arg(long = "all")]
     all: bool,
 
+    /// 场景预设 ID（web/creds/c2/ics/logs/full）；与 --features 同用时取并集（预设在前）
+    #[arg(long, default_value = "")]
+    preset: String,
+
     /// 传给分析功能的额外参数，可重复
     #[arg(long = "param", value_name = "KEY=VALUE", action = clap::ArgAction::Append)]
     param: Vec<String>,
@@ -187,6 +191,10 @@ struct Args {
     /// 列出全部功能后退出
     #[arg(long = "list-features")]
     list_features: bool,
+
+    /// 列出场景预设后退出
+    #[arg(long = "list-presets")]
+    list_presets: bool,
 
     /// 列出依赖的外部工具后退出
     #[arg(long = "list-tools")]
@@ -333,22 +341,11 @@ fn collect_params(args: &Args) -> Map<String, Value> {
     params
 }
 
-fn select_features(
+fn parse_feature_tokens(
     spec: &str,
-    run_all: bool,
-    kind: &str,
+    selected: &mut Vec<String>,
     registry: &fnet_core::handler::HandlerRegistry,
-) -> Result<Vec<String>, String> {
-    if run_all {
-        return Ok(FEATURES.iter().map(|f| f.checkbox.to_string()).collect());
-    }
-    if spec.is_empty() {
-        return Ok(registry::default_features_for(kind)
-            .into_iter()
-            .map(str::to_string)
-            .collect());
-    }
-    let mut selected: Vec<String> = Vec::new();
+) -> Result<(), String> {
     for token in spec.split(',').map(str::trim).filter(|t| !t.is_empty()) {
         let feature = registry::by_checkbox(token).or_else(|| registry::by_handler(token));
         match feature {
@@ -367,7 +364,62 @@ fn select_features(
             }
         }
     }
+    Ok(())
+}
+
+fn unknown_preset_error(id: &str) -> String {
+    let available: Vec<&str> = registry::PRESETS.iter().map(|preset| preset.id).collect();
+    format!(
+        "未知预设: {id}（可用预设: {}；用 --list-presets 查看）",
+        available.join("、")
+    )
+}
+
+fn select_features_with_preset(
+    spec: &str,
+    preset: &str,
+    run_all: bool,
+    kind: &str,
+    registry: &fnet_core::handler::HandlerRegistry,
+) -> Result<Vec<String>, String> {
+    let preset_id = preset.trim();
+    let preset_selected = if preset_id.is_empty() {
+        None
+    } else {
+        match registry::preset_features(preset_id) {
+            Some(features) => Some(features),
+            None => return Err(unknown_preset_error(preset_id)),
+        }
+    };
+    if run_all {
+        return Ok(FEATURES.iter().map(|f| f.checkbox.to_string()).collect());
+    }
+    if let Some(features) = preset_selected {
+        let mut selected: Vec<String> = features.iter().map(|id| id.to_string()).collect();
+        if !spec.is_empty() {
+            parse_feature_tokens(spec, &mut selected, registry)?;
+        }
+        return Ok(selected);
+    }
+    if spec.is_empty() {
+        return Ok(registry::default_features_for(kind)
+            .into_iter()
+            .map(str::to_string)
+            .collect());
+    }
+    let mut selected: Vec<String> = Vec::new();
+    parse_feature_tokens(spec, &mut selected, registry)?;
     Ok(selected)
+}
+
+#[cfg(test)]
+fn select_features(
+    spec: &str,
+    run_all: bool,
+    kind: &str,
+    registry: &fnet_core::handler::HandlerRegistry,
+) -> Result<Vec<String>, String> {
+    select_features_with_preset(spec, "", run_all, kind, registry)
 }
 
 fn list_features() {
@@ -526,6 +578,37 @@ fn list_features_json() -> Value {
             "pcap": registry::default_features_for("pcap"),
             "log": registry::default_features_for("log"),
         },
+    })
+}
+
+fn list_presets_text() -> String {
+    let mut out = String::new();
+    out.push_str("场景预设（--preset <ID>）：\n");
+    out.push_str(&format!("{:<8} {:<6} {}", "预设", "功能数", "标题 / 英文标题"));
+    out.push('\n');
+    out.push_str(&"-".repeat(96));
+    for preset in registry::PRESETS {
+        out.push_str(&format!(
+            "\n{:<8} {:<6} {} / {}",
+            preset.id,
+            preset.features.len(),
+            preset.title,
+            preset.title_en
+        ));
+        out.push_str(&format!("\n{:<8} 说明: {}", "", preset.description));
+        out.push_str(&format!("\n{:<8} 功能: {}", "", preset.features.join(", ")));
+    }
+    out.push_str("\n\n用 --preset <ID> 应用场景预设；与 --features 同用时取并集（预设在前）");
+    out
+}
+
+fn list_presets_json() -> Value {
+    let presets: Vec<Value> = registry::PRESETS.iter().map(registry::preset_dict).collect();
+    json!({
+        "ok": true,
+        "version": VERSION,
+        "count": presets.len(),
+        "presets": presets,
     })
 }
 
@@ -871,8 +954,9 @@ fn run_headless(args: &Args, runtime: &Runtime) -> i32 {
         errln!("不支持的输入文件类型: {suffix}");
         return 2;
     };
-    let checkboxes = match select_features(
+    let checkboxes = match select_features_with_preset(
         &args.features,
+        &args.preset,
         args.all,
         kind,
         runtime.jobs.handlers(),
@@ -1106,8 +1190,14 @@ fn serve(args: &Args, runtime: &Runtime) -> i32 {
         }
     }
     let mut initial_features: Vec<String> = Vec::new();
-    if !args.features.is_empty() || args.all {
-        match select_features(&args.features, args.all, "pcap", runtime.jobs.handlers()) {
+    if !args.features.is_empty() || args.all || !args.preset.is_empty() {
+        match select_features_with_preset(
+            &args.features,
+            &args.preset,
+            args.all,
+            "pcap",
+            runtime.jobs.handlers(),
+        ) {
             Ok(selected) => initial_features = selected,
             Err(message) => {
                 errln!("{message}");
@@ -1158,8 +1248,14 @@ fn run_mcp(args: &Args, runtime: &Runtime) -> i32 {
         }
     }
     let mut default_features: Option<Vec<String>> = None;
-    if !args.features.is_empty() || args.all {
-        match select_features(&args.features, args.all, input_kind, runtime.jobs.handlers()) {
+    if !args.features.is_empty() || args.all || !args.preset.is_empty() {
+        match select_features_with_preset(
+            &args.features,
+            &args.preset,
+            args.all,
+            input_kind,
+            runtime.jobs.handlers(),
+        ) {
             Ok(selected) => default_features = Some(selected),
             Err(message) => {
                 errln!("{message}");
@@ -1178,8 +1274,9 @@ fn run_mcp(args: &Args, runtime: &Runtime) -> i32 {
 
 fn run_pcap_over_ip(args: &Args, runtime: &Runtime) -> i32 {
     install_interrupt_handler();
-    let checkboxes = match select_features(
+    let checkboxes = match select_features_with_preset(
         &args.features,
+        &args.preset,
         args.all,
         "pcap",
         runtime.jobs.handlers(),
@@ -1214,6 +1311,14 @@ fn main() {
 
     if args.version {
         outln!("Fnet {VERSION}");
+        return;
+    }
+    if args.list_presets {
+        if args.json {
+            print_json(&list_presets_json());
+        } else {
+            outln!("{}", list_presets_text());
+        }
         return;
     }
     if args.list_features {
@@ -1348,6 +1453,120 @@ mod tests {
         );
         assert!(select_features("nope", false, "pcap", &registry).is_err());
         assert!(select_features("nope.handler", false, "pcap", &registry).is_err());
+    }
+
+    #[test]
+    fn preset_args_parse_and_default_empty() {
+        let defaults = parse_cli_args(&[]);
+        assert!(defaults.preset.is_empty());
+        assert!(!defaults.list_presets);
+        let args = parse_cli_args(&["--preset", "web", "--list-presets", "--json"]);
+        assert_eq!(args.preset, "web");
+        assert!(args.list_presets);
+        assert!(args.json);
+        let human = parse_cli_args(&["--list-presets"]);
+        assert!(human.list_presets);
+        assert!(!human.json);
+    }
+
+    #[test]
+    fn select_features_applies_presets_and_unions_features() {
+        let registry = handler_registry();
+        for preset in registry::PRESETS {
+            let expanded =
+                select_features_with_preset("", preset.id, false, "pcap", &registry).unwrap();
+            let expected: Vec<String> =
+                preset.features.iter().map(|id| id.to_string()).collect();
+            assert_eq!(expanded, expected, "{}", preset.id);
+        }
+        let logs = select_features_with_preset("", "logs", false, "pcap", &registry).unwrap();
+        assert_eq!(
+            logs,
+            vec![
+                "checkBox_61",
+                "checkBox_62",
+                "checkBox_63",
+                "checkBox_64",
+                "checkBox_65"
+            ]
+        );
+        let union = select_features_with_preset(
+            "http.extract,webshell.decrypt,checkBox_15",
+            "web",
+            false,
+            "pcap",
+            &registry,
+        )
+        .unwrap();
+        let mut expected: Vec<String> = registry::preset_features("web")
+            .unwrap()
+            .iter()
+            .map(|id| id.to_string())
+            .collect();
+        expected.push("webshell.decrypt".into());
+        expected.push("checkBox_15".into());
+        assert_eq!(union, expected);
+
+        let all = select_features_with_preset("", "logs", true, "pcap", &registry).unwrap();
+        assert_eq!(all.len(), 57);
+        let all_with_features =
+            select_features_with_preset("checkBox_15", "web", true, "pcap", &registry).unwrap();
+        assert_eq!(all_with_features.len(), 57);
+    }
+
+    #[test]
+    fn unknown_preset_reports_available_ids() {
+        let registry = handler_registry();
+        for spec in ["", "checkBox_15"] {
+            let err = select_features_with_preset(spec, "nope", false, "pcap", &registry)
+                .unwrap_err();
+            assert!(err.contains("未知预设: nope"), "{err}");
+            assert!(err.contains("--list-presets"), "{err}");
+            for id in ["web", "creds", "c2", "ics", "logs", "full"] {
+                assert!(err.contains(id), "{err}");
+            }
+        }
+        let err =
+            select_features_with_preset("", "nope", true, "pcap", &registry).unwrap_err();
+        assert!(err.contains("未知预设: nope"), "{err}");
+    }
+
+    #[test]
+    fn list_presets_json_and_text_shape() {
+        let payload = list_presets_json();
+        assert_eq!(payload["ok"], json!(true));
+        assert_eq!(payload["version"], json!(VERSION));
+        assert_eq!(payload["count"], json!(6));
+        let presets = payload["presets"].as_array().expect("presets");
+        assert_eq!(presets.len(), 6);
+        let expected_ids = ["web", "creds", "c2", "ics", "logs", "full"];
+        for (item, expected_id) in presets.iter().zip(expected_ids) {
+            let preset = registry::preset(expected_id).expect("registry preset");
+            assert_eq!(item["id"], json!(expected_id));
+            assert_eq!(item["title"], json!(preset.title));
+            assert_eq!(item["title_en"], json!(preset.title_en));
+            assert_eq!(item["description"], json!(preset.description));
+            assert_eq!(item["description_en"], json!(preset.description_en));
+            assert_eq!(item["features"], json!(preset.features));
+            assert_eq!(item["count"], json!(preset.features.len()));
+        }
+        let full = presets
+            .iter()
+            .find(|item| item["id"] == json!("full"))
+            .expect("full preset");
+        assert_eq!(full["count"], json!(57));
+        assert_eq!(full["features"].as_array().unwrap().len(), 57);
+
+        let text = list_presets_text();
+        assert!(text.contains("场景预设"), "{text}");
+        assert!(text.contains("--preset <ID>"), "{text}");
+        for preset in registry::PRESETS {
+            assert!(text.contains(preset.id), "{text}");
+            assert!(text.contains(preset.title), "{text}");
+            assert!(text.contains(preset.title_en), "{text}");
+            assert!(text.contains(preset.description), "{text}");
+            assert!(text.contains(preset.features[0]), "{text}");
+        }
     }
 
     #[test]
