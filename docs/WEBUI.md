@@ -51,9 +51,14 @@ fnet access.log --features checkBox_61,checkBox_64
   Enter/Space 排序并维护 `aria-sort`，全选支持 `indeterminate`；时间线支持
   `+`/`-`/`0`/方向键/Esc 与拖拽框选，拓扑节点可键盘下钻；全局快捷键
   `Ctrl+K` 搜索、`Ctrl+Enter` 开始分析、`Esc` 关闭弹窗/取消拖拽。
-- **前端性能与状态保持**：日志过滤正则/高亮器单次编译 + DocumentFragment
-  批量渲染；findings 过滤/排序缓存并按虚拟滚动只渲染可视行；切换标签页保留
+- **前端性能与状态保持**：日志过滤正则/高亮器单次编译，日志区分页窗口（每页
+  最多 1000 行）+ 分批渲染 + 新日志/阅读位置保护，支持加载更早/回到最新与全量
+  复制/导出；findings 过滤/排序缓存并按虚拟滚动只渲染可视行；切换标签页保留
   筛选、页码、选择与滚动位置；大 Flag 场景 Flag 汇总条内部滚动。
+- **安全头与缓存**：所有响应带 `X-Content-Type-Options`、`Referrer-Policy`、
+  `X-Frame-Options`、`Permissions-Policy`；`/api/*` 与首页 `Cache-Control:
+  no-store`；`/static/*` 与 `/favicon.ico` 使用 `no-cache` + ETag（`If-None-Match`
+  返回 304）；CSP 含 `frame-ancestors 'none'`。
 - **上传进度与取消**：大文件上传使用 `XMLHttpRequest.upload.onprogress`
   显示百分比，按 `Esc` 或再次选择文件可中止，服务端会清理未完成的临时文件。
 - **暂停 / 继续**：运行中可点击“暂停”，任务在当前功能结束后停在功能边界并

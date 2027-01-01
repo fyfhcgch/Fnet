@@ -58,13 +58,16 @@ Fnet 是纯 Rust 实现的 CTF/流量取证工具（`rust/` Cargo workspace）�
 - `/api/health` 公开；其余 `/api/*` 要求 `X-Fnet-Token` 或 `?token=`。
 - 覆盖任务/历史/批量/上传下载/findings/报告/帧上下文/标注/规则/对比/拓扑/
   破解/解码/实时抓包/菜单动作等接口，错误格式 `{"ok": false, "error": "..."}`。
+- 响应安全头：`X-Content-Type-Options`/`Referrer-Policy`/`X-Frame-Options`/
+  `Permissions-Policy` 中间件；`/api/*` 与首页 `no-store`；静态资源 `no-cache` +
+  ETag/304。
 - `--mcp` 提供 MCP stdio 8 个工具；`--pcap-over-ip` 监听端口接收 pcap 字节流并
   落盘后自动创建分析任务。
 
 ## 测试、CI 与容器
 
-- `cd rust && cargo test --workspace --locked`：509 项测试（core 133、features 311、
-  web 47、cli 18），夹具位于 `tests/data/`。
+- `cd rust && cargo test --workspace --locked`：513 项测试（core 133、features 311、
+  web 51、cli 18），夹具位于 `tests/data/`。
 - CI：ubuntu-24.04 安装 `tshark` 后运行 `cargo test --workspace --locked`、release
   构建、CLI 冒烟；macOS arm64 / Windows x86_64 job 做 release 构建与 CLI 冒烟；
   Docker job 构建镜像并冒烟 `/api/health`；标签/手动触发发布 GHCR 镜像；

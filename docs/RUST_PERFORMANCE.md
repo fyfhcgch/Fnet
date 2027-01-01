@@ -28,11 +28,11 @@
 
 | 输入 | 大小 | 功能 | 中位耗时 | 峰值 RSS | findings |
 | --- | ---: | --- | ---: | ---: | ---: |
-| `bench-10mb.pcap` | 10 MB | `checkBox_10` | 194 ms | 132 MB | 210 |
-| `bench-10mb.pcap` | 10 MB | `checkBox_10,checkBox_30` | 195 ms | 132 MB | 210 |
-| `bench-100mb.pcap` | 100 MB | `checkBox_10` | 214 ms | 131 MB | 210 |
-| `bench-100mb.pcap` | 100 MB | `checkBox_10,checkBox_30` | 214 ms | 131 MB | 210 |
-| `bench-64mb.log` | 64 MB | `checkBox_61,checkBox_62,checkBox_63,checkBox_64` | 616 ms | 229 MB | 32 |
+| `bench-10mb.pcap` | 10 MB | `checkBox_10` | 199 ms | 131 MB | 210 |
+| `bench-10mb.pcap` | 10 MB | `checkBox_10,checkBox_30` | 193 ms | 132 MB | 210 |
+| `bench-100mb.pcap` | 100 MB | `checkBox_10` | 220 ms | 131 MB | 210 |
+| `bench-100mb.pcap` | 100 MB | `checkBox_10,checkBox_30` | 213 ms | 132 MB | 210 |
+| `bench-64mb.log` | 64 MB | `checkBox_61,checkBox_62,checkBox_63,checkBox_64` | 611 ms | 223 MB | 32 |
 
 说明：
 
@@ -44,7 +44,7 @@
   接近。纯日志功能使用内置解析器，不依赖 tshark。
 - 旧版迁移基线（同一台机器）：10 MB 组合 462 ms / 161.2 MB、100 MB 组合
   1.56 s / 317.6 MB、64 MB 日志 1.70 s / 308.1 MB；日志热点优化（#22）后
-  64 MB 日志降到 616 ms / 229 MB。
+  64 MB 日志降到 611 ms / 223 MB（最终 master 复测）。
 
 ## C 波优化前后对比
 
@@ -71,6 +71,17 @@ master 实测为准。
 | UDP 预检细化（#20） | 100 MB UDP 抓包 `checkBox_10,checkBox_30` | 1295 ms | 214 ms | ~6.0x |
 | UDP 预检细化（#20） | 10 MB UDP 抓包 `checkBox_10,checkBox_30` | 315 ms | 195 ms | ~1.6x |
 | 日志热点优化（#22） | 64 MB 日志 `checkBox_61..64`（CLI 总耗时 / 峰值 RSS） | 976 ms / 251 MB | 616 ms / 229 MB | 1.58x |
+
+### WebUI 日志渲染（G1，合成 30000 行，Chrome headless）
+
+| 场景 | 基线 | 新实现（分页窗口 + 分批渲染） |
+| --- | --- | --- |
+| 初始渲染 30000 行 | 1 个长任务 1551 ms，DOM 6000 行 | 0 长任务，459 ms，DOM 1000 行 |
+| 过滤变更（level=warn，匹配 6000） | 同步阻塞 104 ms，DOM 4000 行 | 同步 8.8 ms，总 41.8 ms，DOM 1000 行 |
+| 流式 5×5000 行 | 5 个长任务合计 972 ms，DOM 6000 行 | 0 长任务，DOM 1000 行 |
+
+说明：基线为 master 旧版 app.js；测试 harness 未 mock 的端点产生 1 条 404，真实
+服务端到端冒烟（http_ntlm.pcap）为 console 0 error / failed requests 0。
 
 补充说明：
 

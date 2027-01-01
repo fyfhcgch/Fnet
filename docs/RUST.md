@@ -4,7 +4,7 @@ Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet`），覆盖
 **57 个复选框功能**、9 个 `protocols.*` 协议处理器与 7 个额外处理器（共 73 个
 已注册 handler），以及 WebUI HTTP API、MCP stdio、PCAP-over-IP 与实时抓包。
 
-> 功能覆盖与输出契约由 `cargo test --workspace --locked` 的 509 项单元/集成/
+> 功能覆盖与输出契约由 `cargo test --workspace --locked` 的 513 项单元/集成/
 > 契约/快照测试与 `tests/data` 样例夹具校验；仓库只包含 Rust 实现、WebUI 前端
 > 静态资源与抓包夹具。
 
@@ -14,7 +14,7 @@ Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet`），覆盖
 
 ```bash
 cd rust
-cargo test --workspace --locked        # 509 项单元/集成/契约/快照测试
+cargo test --workspace --locked        # 513 项单元/集成/契约/快照测试
 cargo build --release --workspace --locked  # 产物：rust/target/release/fnet
 cd ..
 
@@ -99,9 +99,9 @@ x86_64，24 线程，tshark 5.0.1，独立 `FNET_HOME`，`tshark_cache=0`，3 �
 
 | 输入 | 功能 | 耗时 | 峰值 RSS | findings |
 | --- | --- | ---: | ---: | ---: |
-| 10 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 194 ms / 195 ms | 132 MB | 210 |
-| 100 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 214 ms / 214 ms | 131 MB | 210 |
-| 64 MB 日志 | `checkBox_61..64` | 616 ms | 229 MB | 32 |
+| 10 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 199 ms / 193 ms | 131 / 132 MB | 210 |
+| 100 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 220 ms / 213 ms | 131 / 132 MB | 210 |
+| 64 MB 日志 | `checkBox_61..64` | 611 ms | 223 MB | 32 |
 
 ## WebUI API、MCP、PCAP-over-IP 与任务控制
 
@@ -133,6 +133,11 @@ x86_64，24 线程，tshark 5.0.1，独立 `FNET_HOME`，`tshark_cache=0`，3 �
 - PCAP-over-IP：`fnet --pcap-over-ip PORT` 校验 pcap/pcapng 流、流式落盘
   `<FNET_HOME>/cache/pcap-over-ip/`（512 MiB 上限，失败/截断清理）并自动创建
   分析任务。
+- 安全与缓存：所有 HTTP 响应带 `X-Content-Type-Options: nosniff`、
+  `Referrer-Policy: no-referrer`、`X-Frame-Options: DENY`、`Permissions-Policy`；
+  `/api/*`、`/`、`/index.html` 为 `Cache-Control: no-store`，`/static/*` 与
+  `/favicon.ico` 使用 `no-cache` + ETag（`If-None-Match` 返回 304）；CSP 增加
+  `frame-ancestors 'none'`。
 
 ### WebUI 前端
 
@@ -141,7 +146,9 @@ x86_64，24 线程，tshark 5.0.1，独立 `FNET_HOME`，`tshark_cache=0`，3 �
 （证据/日志/报告正文保持中文），顶栏 disclosure 菜单、弹窗/移动抽屉焦点陷阱与
 焦点归还、结果表头键盘排序与 `aria-sort`、时间线键盘/拖拽缩放框选、拓扑键盘
 下钻；findings 过滤/排序缓存与虚拟滚动（1500 条仅渲染约 15 行 DOM），切换
-标签页保留筛选/页码/选择/滚动位置；日志过滤正则单次编译与批量 DOM 渲染。
+标签页保留筛选/页码/选择/滚动位置；日志过滤正则单次编译与批量 DOM 渲染，
+  日志区采用分页窗口（每页最多 1000 行）+ 分批渲染 + 新日志/阅读位置保护，
+  支持加载更早、回到最新与全量复制/导出。
 
 ## 已知差异与限制
 
@@ -164,7 +171,7 @@ x86_64，24 线程，tshark 5.0.1，独立 `FNET_HOME`，`tshark_cache=0`，3 �
 - 需要 Rust stable 与 `tshark`；依赖已提交 `rust/Cargo.lock`，可锁定构建。
 - CI（`.github/workflows/ci.yml`）：
   - `Rust workspace`：ubuntu-24.04 安装 tshark 后执行
-    `cargo test --workspace --locked`（509 项）、`cargo build --release --workspace
+    `cargo test --workspace --locked`（513 项）、`cargo build --release --workspace
     --locked` 与 `fnet` CLI 冒烟（`--list-features`、`tests/data/http_ntlm.pcap`）；
   - `cross-platform`：macOS arm64 与 Windows x86_64 原生 runner 执行 release 构建
     与 `--version`/`--list-features`/`--doctor` 冒烟；
