@@ -219,3 +219,287 @@ fn follow_stream_controls_and_i18n_are_present() {
         assert!(en.contains(key), "missing en key {key}");
     }
 }
+
+fn html_tags(html: &str) -> Vec<&str> {
+    let mut tags = Vec::new();
+    let bytes = html.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        i += 1;
+        let mut quote = 0u8;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if quote != 0 {
+                if b == quote {
+                    quote = 0;
+                }
+            } else if b == b'"' || b == b'\'' {
+                quote = b;
+            } else if b == b'>' {
+                i += 1;
+                break;
+            }
+            i += 1;
+        }
+        let tag = &html[start..i];
+        if !tag.starts_with("<!") && !tag.starts_with("</") {
+            tags.push(tag);
+        }
+    }
+    tags
+}
+
+fn attr_value<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let needle = format!("{name}=\"");
+    let start = tag.find(&needle)? + needle.len();
+    let end = tag[start..].find('"')? + start;
+    Some(&tag[start..end])
+}
+
+fn tag_with_id<'a>(html: &'a str, id: &str) -> &'a str {
+    html_tags(html)
+        .into_iter()
+        .find(|tag| attr_value(tag, "id") == Some(id))
+        .unwrap_or_else(|| panic!("index.html has no element with id={id}"))
+}
+
+fn tag_with_class<'a>(html: &'a str, class: &str) -> &'a str {
+    html_tags(html)
+        .into_iter()
+        .find(|tag| attr_value(tag, "class") == Some(class))
+        .unwrap_or_else(|| panic!("index.html has no element with class={class}"))
+}
+
+fn has_cjk(value: &str) -> bool {
+    value
+        .chars()
+        .any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch))
+}
+
+#[test]
+fn translatable_static_attributes_have_i18n_hooks() {
+    let mut missing = Vec::new();
+    for tag in html_tags(INDEX_HTML) {
+        for attr in ["aria-label", "title", "placeholder"] {
+            let Some(value) = attr_value(tag, attr) else {
+                continue;
+            };
+            if !has_cjk(value) {
+                continue;
+            }
+            let hook = format!("data-i18n-{attr}=\"");
+            if !tag.contains(&hook) {
+                let preview: String = tag.chars().take(120).collect();
+                missing.push(format!("{attr}=\"{value}\" in {preview}"));
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "Chinese static attributes must carry a data-i18n-* hook: {missing:#?}"
+    );
+}
+
+#[test]
+fn new_i18n_keys_and_accessible_labels_are_paired() {
+    let zh = dictionary_keys(i18n_section(APP_JS, "zh"));
+    let en = dictionary_keys(i18n_section(APP_JS, "en"));
+    for key in [
+        "path_label",
+        "pager_label",
+        "findings_search_label",
+        "findings_kind_label",
+        "findings_level_label",
+        "frame_jump_label",
+        "log_search_label",
+        "decode_input_label",
+        "modal_title",
+        "ws_password_ph",
+        "ws_filter_ph",
+        "winrm_ntlm_ph",
+        "sql_success_ph",
+        "live_filter_ph",
+    ] {
+        assert!(zh.contains(key), "missing zh key {key}");
+        assert!(en.contains(key), "missing en key {key}");
+    }
+    for key in html_i18n_keys(INDEX_HTML) {
+        assert!(zh.contains(&key), "data-i18n key {key} missing from zh dictionary");
+        assert!(en.contains(&key), "data-i18n key {key} missing from en dictionary");
+    }
+    for (id, key) in [
+        ("pcap-path", "path_label"),
+        ("log-search", "log_search_label"),
+        ("findings-search", "findings_search_label"),
+        ("findings-kind", "findings_kind_label"),
+        ("findings-level", "findings_level_label"),
+        ("findings-frame-jump", "frame_jump_label"),
+        ("decode-input", "decode_input_label"),
+        ("findings-pager", "pager_label"),
+        ("findings-columns", "columns"),
+    ] {
+        assert_eq!(
+            attr_value(tag_with_id(INDEX_HTML, id), "data-i18n-aria-label"),
+            Some(key),
+            "#{id} should translate its aria-label with key {key}"
+        );
+    }
+    for (id, key) in [
+        ("webshell_password", "ws_password_ph"),
+        ("webshell_filter", "ws_filter_ph"),
+        ("winrm_ntlm", "winrm_ntlm_ph"),
+        ("sql_success", "sql_success_ph"),
+        ("live-filter", "live_filter_ph"),
+    ] {
+        assert_eq!(
+            attr_value(tag_with_id(INDEX_HTML, id), "data-i18n-placeholder"),
+            Some(key),
+            "#{id} placeholder should be translated with key {key}"
+        );
+    }
+    assert_eq!(
+        attr_value(tag_with_id(INDEX_HTML, "log-load-earlier"), "data-i18n"),
+        Some("log_load_earlier")
+    );
+    assert_eq!(
+        attr_value(tag_with_id(INDEX_HTML, "log-latest"), "data-i18n"),
+        Some("log_jump_latest")
+    );
+    assert_eq!(
+        attr_value(tag_with_id(INDEX_HTML, "log-load-earlier"), "type"),
+        Some("button")
+    );
+    for (id, key) in [
+        ("viz-timeline", "viz_timeline_empty"),
+        ("viz-topology", "viz_topology_empty"),
+        ("viz-protocols", "viz_no_data"),
+        ("viz-talkers", "viz_no_data"),
+        ("decode-output", "decode_output_empty"),
+    ] {
+        let marker = format!("id=\"{id}\"");
+        let start = INDEX_HTML.find(&marker).unwrap_or_else(|| panic!("missing {marker}"));
+        let rest = &INDEX_HTML[start..];
+        let end = rest.find("</div>").unwrap_or(rest.len());
+        assert!(
+            rest[..end].contains(&format!("data-i18n=\"{key}\"")),
+            "#{id} initial empty text should use data-i18n={key}"
+        );
+    }
+    assert!(
+        APP_JS.contains("t(\"modal_title\")"),
+        "hidden modal title should be reset through modal_title on language switch"
+    );
+    assert!(
+        APP_JS.contains("refreshLogLanguage"),
+        "log frame links must be re-rendered when the language changes"
+    );
+    assert!(
+        !APP_JS.contains("t(\"decode_failed\"))}："),
+        "decode error punctuation must follow the active language"
+    );
+    assert!(
+        !APP_JS.contains("t(\"packet_stream_failed\"))}："),
+        "follow-stream error punctuation must follow the active language"
+    );
+}
+
+#[test]
+fn accessibility_contract_for_landmarks_live_regions_and_dialogs() {
+    assert!(INDEX_HTML.contains("<html lang=\"zh-CN\""));
+    assert!(INDEX_HTML.contains("class=\"skip-link\" href=\"#main-content\""));
+    assert!(INDEX_HTML.contains("id=\"main-content\""));
+    assert!(INDEX_HTML.contains("<h1 class=\"sr-only\" data-i18n=\"app_title\">"));
+
+    let job_state = tag_with_id(INDEX_HTML, "job-state");
+    assert_eq!(attr_value(job_state, "role"), Some("status"));
+    assert_eq!(attr_value(job_state, "aria-live"), Some("polite"));
+    assert_eq!(attr_value(job_state, "aria-atomic"), Some("true"));
+
+    let toast = tag_with_id(INDEX_HTML, "toast");
+    assert_eq!(attr_value(toast, "role"), Some("status"));
+    assert_eq!(attr_value(toast, "aria-live"), Some("polite"));
+    assert_eq!(attr_value(toast, "aria-atomic"), Some("true"));
+    assert_eq!(
+        attr_value(tag_with_id(INDEX_HTML, "findings-visible"), "aria-live"),
+        Some("polite")
+    );
+
+    let pager = tag_with_id(INDEX_HTML, "findings-pager");
+    assert_eq!(attr_value(pager, "role"), Some("navigation"));
+    assert_eq!(
+        attr_value(tag_with_id(INDEX_HTML, "findings-columns"), "role"),
+        Some("group")
+    );
+
+    for id in ["log", "findings", "artifacts", "batch", "history"] {
+        assert_eq!(
+            attr_value(tag_with_id(INDEX_HTML, id), "role"),
+            Some("region"),
+            "#{id} should be a labelled region"
+        );
+    }
+    for class in ["about", "viz-grid"] {
+        assert_eq!(
+            attr_value(tag_with_class(INDEX_HTML, class), "role"),
+            Some("region"),
+            ".{class} should be a labelled region"
+        );
+    }
+    for id in ["modal", "packet-modal", "live-modal"] {
+        let tag = tag_with_id(INDEX_HTML, id);
+        assert_eq!(attr_value(tag, "role"), Some("dialog"), "#{id} role");
+        assert_eq!(attr_value(tag, "aria-modal"), Some("true"), "#{id} aria-modal");
+        assert!(attr_value(tag, "aria-labelledby").is_some(), "#{id} aria-labelledby");
+    }
+    for id in ["findings-csv", "download-zip"] {
+        let tag = tag_with_id(INDEX_HTML, id);
+        assert_eq!(attr_value(tag, "aria-disabled"), Some("true"), "#{id} aria-disabled");
+        assert!(attr_value(tag, "href").is_none(), "#{id} must not be focusable while disabled");
+    }
+    assert_eq!(
+        attr_value(tag_with_id(INDEX_HTML, "search-kbd"), "aria-hidden"),
+        Some("true")
+    );
+    assert!(INDEX_HTML.contains("<kbd class=\"btn-kbd\" aria-hidden=\"true\">"));
+
+    for marker in [
+        "trapFocus(",
+        "syncBackgroundInert",
+        "modalReturnFocus",
+        "restorePagerFocus",
+        "captureFindingsFocus",
+        "restoreFindingsFocus",
+        "setLinkDisabled",
+        "data-pager-action=",
+        "scope=\"col\"",
+        "node.setAttribute(\"aria-live\", kind === \"error\" ? \"assertive\" : \"polite\")",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "app.js is missing accessibility contract marker {marker}"
+        );
+    }
+    assert!(APP_JS.contains("role=\"group\" aria-label="));
+    assert!(STYLE_CSS.contains(".findings-pager:empty"));
+}
+
+#[test]
+fn css_keeps_focus_styles_reduced_motion_and_five_themes() {
+    assert!(STYLE_CSS.contains(":focus-visible"));
+    assert!(STYLE_CSS.contains("@media (prefers-reduced-motion: reduce)"));
+    assert!(STYLE_CSS.contains(".skip-link"));
+    assert!(STYLE_CSS.contains(".sr-only"));
+    assert!(STYLE_CSS.contains("html[data-mode=\"light\"]"));
+    for key in ["dark", "light", "pink0", "pink1", "pink2blue"] {
+        let marker = format!("{key}: {{\n      bg:");
+        assert!(
+            APP_JS.contains(&marker),
+            "THEME_PALETTES is missing theme {key}"
+        );
+    }
+}
