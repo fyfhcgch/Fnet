@@ -1692,7 +1692,8 @@ select:focus-visible, textarea:focus-visible { outline: none; }
 }
 
 /* -------------------------------------------------------------- text tools */
-.text-tools { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+#tab-text { overflow-y: auto; gap: 10px; }
+.text-tools { display: flex; flex-direction: column; min-height: 0; flex: 1 0 auto; }
 #decode-input {
   width: 100%;
   min-height: 150px;
@@ -1725,6 +1726,90 @@ select:focus-visible, textarea:focus-visible { outline: none; }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+
+/* 纯前端编码 / 哈希 / JSON 工具卡片 */
+.text-utility {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 12px 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-xs);
+}
+.text-utility .panel-head { padding-bottom: 0; }
+.text-tool-tabs, .text-tool-ops {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 3px;
+  min-width: 0;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  background: var(--log);
+}
+.text-tool-ops[hidden], .text-tool-op[hidden] { display: none !important; }
+button.ghost.text-tool-tab, button.ghost.text-tool-op {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+button.ghost.text-tool-tab:hover, button.ghost.text-tool-op:hover {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+button.ghost.text-tool-tab[aria-pressed="true"],
+button.ghost.text-tool-op[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: var(--accent-soft-2);
+  color: var(--accent);
+  font-weight: 650;
+}
+.text-tool-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.text-tool-ops { flex: 1 1 auto; }
+.text-tool-controls > .primary { flex: 0 0 auto; }
+.text-tool-label { font-size: 11px; color: var(--muted); font-weight: 500; }
+.text-tool-input, .text-tool-output {
+  width: 100%;
+  min-width: 0;
+  min-height: 96px;
+  resize: vertical;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+  border-radius: 10px;
+}
+.text-tool-input { min-height: 110px; }
+.text-tool-output { background: var(--log); }
+.text-tool-output[data-state="error"] {
+  border-color: color-mix(in srgb, var(--danger) 62%, var(--border));
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.text-tool-output-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.text-tool-hint { margin: 0; line-height: 1.6; overflow-wrap: anywhere; }
+button.ghost:disabled:hover {
+  border-color: var(--control-border);
+  background: color-mix(in srgb, var(--surface-2) 72%, transparent);
+  color: var(--text);
 }
 
 /* 结果详情弹窗的“一键解码”面板 */
@@ -2405,6 +2490,12 @@ button.ghost.stream-format-btn[aria-pressed="true"] {
   .stream-formats { width: 100%; }
   .stream-formats button { flex: 1 1 auto; }
   .stream-pre { max-height: 40vh; }
+  .text-utility { padding: 10px; }
+  .text-tool-tabs { flex-wrap: wrap; }
+  button.ghost.text-tool-tab { flex: 1 1 calc(25% - 4px); min-width: 0; padding-inline: 6px; }
+  button.ghost.text-tool-op { flex: 1 1 auto; }
+  .text-tool-controls > .primary { flex: 1 1 100%; }
+  .text-tool-input, .text-tool-output { min-height: 84px; }
   .statusbar { gap: 8px; padding: 0 8px; font-size: 10px; }
   .status-version { display: none; }
   #status-job { max-width: 34vw; }

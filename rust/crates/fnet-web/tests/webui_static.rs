@@ -1145,6 +1145,404 @@ fn history_report_modal_copy_and_download_contract() {
 }
 
 #[test]
+fn text_tools_dom_and_existing_decode_controls_contract() {
+    for id in [
+        "tab-text",
+        "decode-btn",
+        "copy-decode",
+        "decode-input",
+        "decode-output",
+        "text-utility",
+        "text-tool-tabs",
+        "text-tool-ops",
+        "text-tool-run",
+        "text-tool-input",
+        "text-tool-output",
+        "text-tool-copy",
+        "text-tool-swap",
+        "text-tool-clear",
+        "text-tool-hint",
+        "text-tool-status",
+    ] {
+        assert!(
+            INDEX_HTML.contains(&format!("id=\"{id}\"")),
+            "index.html is missing #{id}"
+        );
+    }
+
+    let tabs = tag_with_id(INDEX_HTML, "text-tool-tabs");
+    assert_eq!(attr_value(tabs, "role"), Some("group"));
+    assert_eq!(
+        attr_value(tabs, "data-i18n-aria-label"),
+        Some("text_tool_tabs_label")
+    );
+    for tool in ["base64", "url", "hex", "rot13", "json", "sha1", "sha256"] {
+        let id = format!("text-tool-tab-{tool}");
+        let tag = tag_with_id(INDEX_HTML, &id);
+        assert_eq!(attr_value(tag, "type"), Some("button"), "#{id} type");
+        assert_eq!(
+            attr_value(tag, "data-text-tool"),
+            Some(tool),
+            "#{id} data-text-tool"
+        );
+        assert!(
+            attr_value(tag, "aria-pressed").is_some(),
+            "#{id} should expose aria-pressed"
+        );
+        let key = format!("text_tool_{tool}");
+        assert_eq!(
+            attr_value(tag, "data-i18n"),
+            Some(key.as_str()),
+            "#{id} should translate its label with {key}"
+        );
+    }
+    assert_eq!(
+        attr_value(tag_with_id(INDEX_HTML, "text-tool-tab-base64"), "aria-pressed"),
+        Some("true"),
+        "Base64 should be the default text tool"
+    );
+
+    let ops = tag_with_id(INDEX_HTML, "text-tool-ops");
+    assert_eq!(attr_value(ops, "role"), Some("group"));
+    assert_eq!(
+        attr_value(ops, "data-i18n-aria-label"),
+        Some("text_tool_ops_label")
+    );
+    for op in ["encode", "decode", "format", "minify"] {
+        let tag = html_tags(INDEX_HTML)
+            .into_iter()
+            .find(|tag| attr_value(tag, "data-text-op") == Some(op))
+            .unwrap_or_else(|| panic!("missing text-tool op button {op}"));
+        assert_eq!(attr_value(tag, "type"), Some("button"), "op {op} type");
+        assert!(
+            attr_value(tag, "aria-pressed").is_some(),
+            "op {op} should expose aria-pressed"
+        );
+        assert!(
+            attr_value(tag, "data-i18n").is_some(),
+            "op {op} should translate its label"
+        );
+    }
+
+    let utility = tag_with_id(INDEX_HTML, "text-utility");
+    assert_eq!(attr_value(utility, "role"), Some("region"));
+    assert_eq!(
+        attr_value(utility, "data-i18n-aria-label"),
+        Some("text_utility_label")
+    );
+
+    for (id, key) in [
+        ("text-tool-input", "text_tool_input_label"),
+        ("text-tool-output", "text_tool_output_label"),
+    ] {
+        let tag = tag_with_id(INDEX_HTML, id);
+        assert!(tag.starts_with("<textarea"), "#{id} should be a textarea");
+        assert_eq!(
+            attr_value(tag, "data-i18n-aria-label"),
+            Some(key),
+            "#{id} aria-label should be translated with {key}"
+        );
+        assert!(
+            attr_value(tag, "data-i18n-placeholder").is_some(),
+            "#{id} placeholder should have an i18n hook"
+        );
+    }
+    let output = tag_with_id(INDEX_HTML, "text-tool-output");
+    assert!(
+        output.contains(" readonly"),
+        "#text-tool-output must be readonly"
+    );
+    assert_eq!(
+        attr_value(output, "aria-describedby"),
+        Some("text-tool-hint")
+    );
+
+    let copy = tag_with_id(INDEX_HTML, "text-tool-copy");
+    let swap = tag_with_id(INDEX_HTML, "text-tool-swap");
+    assert!(
+        copy.contains(" disabled"),
+        "#text-tool-copy should start disabled until a result exists"
+    );
+    assert!(
+        swap.contains(" disabled"),
+        "#text-tool-swap should start disabled until a result exists"
+    );
+    assert_eq!(attr_value(copy, "type"), Some("button"));
+    assert_eq!(attr_value(swap, "type"), Some("button"));
+    assert_eq!(
+        attr_value(tag_with_id(INDEX_HTML, "text-tool-clear"), "type"),
+        Some("button")
+    );
+    let run = tag_with_id(INDEX_HTML, "text-tool-run");
+    assert_eq!(attr_value(run, "type"), Some("button"));
+    assert_eq!(
+        attr_value(run, "data-i18n"),
+        Some("text_tool_action_encode")
+    );
+    let status = tag_with_id(INDEX_HTML, "text-tool-status");
+    assert_eq!(attr_value(status, "role"), Some("status"));
+    assert_eq!(attr_value(status, "aria-live"), Some("polite"));
+    assert_eq!(attr_value(status, "aria-atomic"), Some("true"));
+
+    // The original one-click decode tool stays in place above the utility card.
+    assert_eq!(
+        attr_value(tag_with_id(INDEX_HTML, "decode-btn"), "data-i18n"),
+        Some("decode_run")
+    );
+    assert_eq!(
+        attr_value(tag_with_id(INDEX_HTML, "copy-decode"), "data-i18n"),
+        Some("decode_copy")
+    );
+    assert_eq!(
+        attr_value(tag_with_id(INDEX_HTML, "decode-input"), "data-i18n-aria-label"),
+        Some("decode_input_label")
+    );
+    let decode_start = INDEX_HTML
+        .find("id=\"decode-output\"")
+        .expect("missing #decode-output");
+    assert!(
+        INDEX_HTML[decode_start..].contains("data-i18n=\"decode_output_empty\""),
+        "#decode-output initial empty text should stay localized"
+    );
+}
+
+#[test]
+fn text_tools_js_encoding_hash_and_ui_contract() {
+    for marker in [
+        "const TEXT_TOOLS = [\"base64\", \"url\", \"hex\", \"rot13\", \"json\", \"sha1\", \"sha256\"];",
+        "const TEXT_TOOL_OPS = {",
+        "class TextToolError extends Error {",
+        "function formatMessage(key, params = {}) {",
+        "function textToolErrorMessage(error) {",
+        "function utf8Encode(text) {",
+        "function utf8Decode(bytes, errorKey) {",
+        "new TextEncoder()",
+        "new TextDecoder(\"utf-8\", { fatal: true })",
+        "function base64Encode(text) {",
+        "function base64Decode(text) {",
+        "raw + \"=\".repeat(4 - (raw.length % 4))",
+        "function urlEncode(text) {",
+        "function urlDecode(text) {",
+        "encodeURIComponent(String(text))",
+        "decodeURIComponent(value)",
+        "text_tool_err_url_percent",
+        "function hexEncode(text) {",
+        "function hexDecode(text) {",
+        "token.replace(/^0[xX]/, \"\")",
+        "text_tool_err_hex_odd",
+        "function rot13(text) {",
+        "base + ((code - base + 13) % 26)",
+        "function scanJsonError(text) {",
+        "function jsonParseError(text, error) {",
+        "function jsonTransform(text, op) {",
+        "JSON.stringify(value, null, 2)",
+        "JSON.stringify(value)",
+        "text_tool_err_json",
+        "async function hashText(text, algorithm) {",
+        "subtle.digest(algorithm, utf8Encode(text))",
+        "text_tool_err_hash_unavailable",
+        "text_tool_err_hash_failed",
+        "function renderTextToolOutput() {",
+        "function syncTextToolUI() {",
+        "function setTextToolBusy(busy) {",
+        "function selectTextTool(tool) {",
+        "function selectTextToolOp(op) {",
+        "async function runTextTool() {",
+        "function swapTextTool() {",
+        "async function copyTextTool() {",
+        "function clearTextTool() {",
+        "function bindTextTools() {",
+        "bindTextTools();",
+        "syncTextToolUI();",
+        "navigator.clipboard.writeText(state.textToolResult)",
+        "run.disabled = !!state.textToolBusy",
+        "run.setAttribute(\"aria-busy\", \"true\")",
+        "run.removeAttribute(\"aria-busy\")",
+        "out.dataset.state = \"error\"",
+        "out.dataset.state = \"ok\"",
+        "event.stopPropagation();",
+        "text_tool_copy_empty",
+        "text_tool_copied",
+        "text_tool_copy_failed",
+        // Existing decode tool and the finding modal decode panel stay intact.
+        "async function runDecode() {",
+        "/api/decode",
+        "function decodePanelHtml(hits) {",
+        "async function runFindingDecode(index) {",
+        "async function copyFindingDecode(index) {",
+        "handleDecodeAction(button)",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "app.js is missing text tool marker {marker}"
+        );
+    }
+}
+
+#[test]
+fn text_tools_i18n_keys_are_paired_and_cover_errors() {
+    let zh = dictionary_keys(i18n_section(APP_JS, "zh"));
+    let en = dictionary_keys(i18n_section(APP_JS, "en"));
+    for key in [
+        "text_utility_title",
+        "text_utility_label",
+        "text_tool_tabs_label",
+        "text_tool_ops_label",
+        "text_tool_base64",
+        "text_tool_url",
+        "text_tool_hex",
+        "text_tool_rot13",
+        "text_tool_json",
+        "text_tool_sha1",
+        "text_tool_sha256",
+        "text_tool_op_encode",
+        "text_tool_op_decode",
+        "text_tool_op_format",
+        "text_tool_op_minify",
+        "text_tool_action_encode",
+        "text_tool_action_decode",
+        "text_tool_action_format",
+        "text_tool_action_minify",
+        "text_tool_action_rot13",
+        "text_tool_action_hash",
+        "text_tool_running",
+        "text_tool_input_label",
+        "text_tool_input_ph",
+        "text_tool_output_label",
+        "text_tool_output_ph",
+        "text_tool_copy",
+        "text_tool_swap",
+        "text_tool_clear",
+        "text_tool_copied",
+        "text_tool_copy_failed",
+        "text_tool_copy_empty",
+        "text_tool_done",
+        "text_tool_hint_base64",
+        "text_tool_hint_url",
+        "text_tool_hint_hex",
+        "text_tool_hint_rot13",
+        "text_tool_hint_json",
+        "text_tool_hint_sha1",
+        "text_tool_hint_sha256",
+        "text_tool_err_empty",
+        "text_tool_err_generic",
+        "text_tool_err_base64_chars",
+        "text_tool_err_base64_padding",
+        "text_tool_err_base64_length",
+        "text_tool_err_base64_utf8",
+        "text_tool_err_url_percent",
+        "text_tool_err_url_utf8",
+        "text_tool_err_url_encode",
+        "text_tool_err_hex_empty",
+        "text_tool_err_hex_chars",
+        "text_tool_err_hex_odd",
+        "text_tool_err_hex_utf8",
+        "text_tool_err_json",
+        "text_tool_json_err_end",
+        "text_tool_json_err_unexpected",
+        "text_tool_json_err_prop_name",
+        "text_tool_json_err_colon",
+        "text_tool_json_err_comma_obj",
+        "text_tool_json_err_comma_arr",
+        "text_tool_json_err_string",
+        "text_tool_json_err_escape",
+        "text_tool_json_err_control",
+        "text_tool_json_err_number",
+        "text_tool_json_err_trailing",
+        "text_tool_json_err_generic",
+        "text_tool_err_hash_unavailable",
+        "text_tool_err_hash_failed",
+    ] {
+        assert!(zh.contains(key), "missing zh key {key}");
+        assert!(en.contains(key), "missing en key {key}");
+    }
+    let zh_section = i18n_section(APP_JS, "zh");
+    let en_section = i18n_section(APP_JS, "en");
+    assert!(
+        zh_section.contains("text_tool_hint_rot13: \"ROT13 为对称替换，仅处理 ASCII 字母 A–Z / a–z，其他字符原样保留。\"")
+            && en_section.contains("text_tool_hint_rot13: \"ROT13 is symmetric and only shifts ASCII letters A–Z / a–z; other characters are left unchanged.\""),
+        "ROT13 hint must explain the ASCII-only scope in both languages"
+    );
+    assert!(
+        zh_section.contains("text_tool_hint_url: \"编码使用 encodeURIComponent（空格编码为 %20）；解码遇到非法百分号会报错，+ 不会转为空格。\"")
+            && en_section.contains("text_tool_hint_url: \"Encoding uses encodeURIComponent (spaces become %20); decoding rejects invalid percent escapes and leaves + as-is.\""),
+        "URL hint must explain percent errors and + handling in both languages"
+    );
+    assert!(
+        zh_section.contains("text_tool_hint_hex: \"编码输出连续小写十六进制；解码忽略空白、逗号、冒号与 0x 前缀。\"")
+            && en_section.contains("text_tool_hint_hex: \"Encoding emits contiguous lowercase hex; decoding ignores whitespace, commas, colons and 0x prefixes.\""),
+        "Hex hint must document tolerance rules in both languages"
+    );
+    assert!(
+        zh_section.contains("text_tool_err_json: \"JSON 解析失败：{reason}（第 {line} 行第 {column} 列，位置 {index}）\"")
+            && en_section.contains("text_tool_err_json: \"JSON parse failed: {reason} (line {line}, column {column}, position {index})\""),
+        "JSON error must include reason and position in both languages"
+    );
+    assert!(
+        zh_section.contains("text_tool_err_hash_unavailable: \"当前环境不支持 Web Crypto，无法计算哈希（需在 HTTPS 或 localhost 下使用）\"")
+            && en_section.contains("text_tool_err_hash_unavailable: \"Web Crypto is unavailable, so hashing cannot run (requires HTTPS or localhost)\""),
+        "hash unavailable hint must exist in both languages"
+    );
+    assert!(
+        zh_section.contains("text_tool_err_base64_chars: \"Base64 解码失败：")
+            && en_section.contains("text_tool_err_base64_chars: \"Base64 decode failed: "),
+        "base64 invalid input error must be localized"
+    );
+}
+
+#[test]
+fn text_tools_css_layout_focus_and_mobile_contract() {
+    for marker in [
+        "#tab-text { overflow-y: auto; gap: 10px; }",
+        ".text-tools { display: flex; flex-direction: column; min-height: 0; flex: 1 0 auto; }",
+        ".text-utility {",
+        "flex: 0 0 auto;",
+        ".text-tool-tabs, .text-tool-ops {",
+        "flex-wrap: wrap;",
+        "min-width: 0;",
+        ".text-tool-ops[hidden], .text-tool-op[hidden] { display: none !important; }",
+        "button.ghost.text-tool-tab, button.ghost.text-tool-op {",
+        "button.ghost.text-tool-tab[aria-pressed=\"true\"],",
+        "button.ghost.text-tool-op[aria-pressed=\"true\"] {",
+        ".text-tool-controls {",
+        ".text-tool-input, .text-tool-output {",
+        "width: 100%;",
+        ".text-tool-output[data-state=\"error\"] {",
+        ".text-tool-output-head {",
+        ".text-tool-hint { margin: 0; line-height: 1.6; overflow-wrap: anywhere; }",
+        "button.ghost:disabled:hover {",
+    ] {
+        assert!(
+            STYLE_CSS.contains(marker),
+            "style.css is missing text tool marker {marker}"
+        );
+    }
+    let mobile_start = STYLE_CSS
+        .find("@media (max-width: 560px)")
+        .expect("missing mobile breakpoint");
+    let mobile_end = STYLE_CSS[mobile_start..]
+        .find("@media (prefers-reduced-motion: reduce)")
+        .expect("missing reduced motion breakpoint")
+        + mobile_start;
+    let mobile = &STYLE_CSS[mobile_start..mobile_end];
+    for marker in [
+        ".text-utility { padding: 10px; }",
+        ".text-tool-tabs { flex-wrap: wrap; }",
+        "button.ghost.text-tool-tab { flex: 1 1 calc(25% - 4px); min-width: 0; padding-inline: 6px; }",
+        "button.ghost.text-tool-op { flex: 1 1 auto; }",
+        ".text-tool-controls > .primary { flex: 1 1 100%; }",
+        ".text-tool-input, .text-tool-output { min-height: 84px; }",
+    ] {
+        assert!(
+            mobile.contains(marker),
+            "style.css mobile breakpoint is missing text tool marker {marker}"
+        );
+    }
+    assert!(STYLE_CSS.contains("button:focus-visible"));
+    assert!(STYLE_CSS.contains("textarea:focus-visible"));
+}
+
+#[test]
 fn drilldown_modal_copy_csv_json_and_i18n_contract() {
     for marker in [
         "function drilldownPackets(data)",
