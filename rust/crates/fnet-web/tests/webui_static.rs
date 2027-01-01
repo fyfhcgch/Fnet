@@ -652,6 +652,205 @@ fn compare_export_controls_i18n_and_modal_a11y_contract() {
 }
 
 #[test]
+fn compare_swap_filters_i18n_and_responsive_contract() {
+    for marker in [
+        "let activeCompare = null;",
+        "const COMPARE_FILTERS = [",
+        "const COMPARE_GROUPS = [",
+        "buildCompareSummaryHeader",
+        "compareGroupsHtml",
+        "syncCompareSwapState",
+        "applyCompareFilter",
+        "setCompareBusy",
+        "renderCompareResult",
+        "refreshCompareLanguage",
+        "closeCompareDialogState",
+        "runCompare",
+        "handleCompareSwap",
+        "handleCompareSelectChange",
+        "id=\"compare-swap\"",
+        "compare-swap-btn",
+        "compare-swap-row",
+        "compare-swap-hint",
+        "compare-results",
+        "compare-summary-text",
+        "compare-filter-bar",
+        "compare-filter-btn",
+        "compare-groups",
+        "compare-group",
+        "compare-match-count",
+        "compare-empty",
+        "data-compare-filter=\"${entry.key}\"",
+        "aria-controls=\"compare-groups\"",
+        "aria-controls=\"compare-results\"",
+        "aria-pressed=\"${entry.key === \"all\" ? \"true\" : \"false\"}\"",
+        "button.setAttribute(\"aria-pressed\",",
+        "data-i18n=\"compare_swap\"",
+        "data-i18n-aria-label=\"compare_swap\"",
+        "data-i18n-title=\"compare_swap\"",
+        "data-i18n=\"compare_swap_hint\"",
+        "data-i18n=\"${entry.i18n}\"",
+        "data-i18n=\"${group.labelKey}\"",
+        "role=\"status\"",
+        "aria-live=\"polite\"",
+        "swap.disabled = busy || !valid;",
+        "swap.setAttribute(\"aria-busy\", \"true\")",
+        "swap.removeAttribute(\"aria-busy\")",
+        "swap.focus({ preventScroll: true })",
+        "activeCompare.focusField",
+        "field.disabled = Boolean(busy);",
+        "field.focus({ preventScroll: true })",
+        "ctx.filter = \"all\";",
+        "activeCompare.filter = \"all\";",
+        "applyCompareFilter(\"all\")",
+        "refreshCompareLanguage();",
+        "closeCompareDialogState();",
+        "handleCompareSwap",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "app.js is missing compare UX marker {marker}"
+        );
+    }
+    let swap_fn = slice_between(
+        APP_JS,
+        "function handleCompareSwap() {",
+        "function handleCompareSelectChange() {",
+    );
+    assert!(swap_fn.contains("baseSel.value = target;"));
+    assert!(swap_fn.contains("targetSel.value = base;"));
+    assert!(swap_fn.contains("runCompare(target, base,"));
+    assert!(swap_fn.contains("if (!base || !target || base === target)"));
+    assert!(swap_fn.contains("toast("));
+    assert!(swap_fn.contains("syncCompareSwapState();"));
+    assert!(
+        swap_fn.contains("swap.disabled || ctx.busy"),
+        "swap should ignore clicks while a compare request is in flight"
+    );
+    let run_fn = slice_between(
+        APP_JS,
+        "async function runCompare(base, target, options = {}) {",
+        "function handleCompareSwap() {",
+    );
+    assert!(run_fn.contains("setCompareBusy(true);"));
+    assert!(run_fn.contains("setCompareBusy(false);"));
+    assert!(run_fn.contains("ctx.closed || seq !== ctx.requestSeq"));
+    assert!(run_fn.contains("ctx.filter = \"all\";"));
+    assert!(run_fn.contains("options.restoreFocus"));
+    assert!(run_fn.contains("swap.focus({ preventScroll: true })"));
+    let filter_fn = slice_between(
+        APP_JS,
+        "function applyCompareFilter(filter) {",
+        "function setCompareBusy(",
+    );
+    assert!(filter_fn.contains("button.setAttribute(\"aria-pressed\","));
+    assert!(filter_fn.contains("section.hidden = next !== \"all\""));
+    assert!(filter_fn.contains("compare_match_count"));
+    assert!(filter_fn.contains("empty.hidden = shown > 0;"));
+    assert!(
+        !filter_fn.contains("api(") && !filter_fn.contains("fetch("),
+        "client-side compare filtering must not issue a backend request"
+    );
+    let open_fn = slice_between(
+        APP_JS,
+        "async function openCompareDialog() {",
+        "async function openRulesDialog() {",
+    );
+    assert!(open_fn.contains("let jobs = state.history || [];"));
+    assert!(open_fn.contains("compare-swap"));
+    assert!(open_fn.contains("compare-filter-btn"));
+    assert!(open_fn.contains("compare-export-btn"));
+    let close_fn = slice_between(
+        APP_JS,
+        "function closeCompareDialogState() {",
+        "async function runCompare(",
+    );
+    assert!(close_fn.contains("activeCompare.closed = true;"));
+    assert!(close_fn.contains("activeCompare.requestSeq += 1;"));
+    assert!(close_fn.contains("activeCompare.filter = \"all\";"));
+    assert!(close_fn.contains("ok.disabled = false;"));
+    assert!(close_fn.contains("swap.removeAttribute(\"aria-busy\")"));
+    assert!(close_fn.contains("results.removeAttribute(\"aria-busy\")"));
+    assert!(
+        APP_JS.matches("closeCompareDialogState();").count() >= 2,
+        "modal open/close should both reset the compare dialog state"
+    );
+    let zh = dictionary_keys(i18n_section(APP_JS, "zh"));
+    let en = dictionary_keys(i18n_section(APP_JS, "en"));
+    for key in [
+        "compare_title",
+        "compare_result_title",
+        "compare_swap",
+        "compare_swap_hint",
+        "compare_filter_label",
+        "compare_filter_all",
+        "compare_filter_added",
+        "compare_filter_removed",
+        "compare_filter_common",
+        "compare_match_count",
+        "compare_empty_all",
+        "compare_empty_added",
+        "compare_empty_removed",
+        "compare_empty_common",
+        "compare_summary_label",
+    ] {
+        assert!(zh.contains(key), "missing zh key {key}");
+        assert!(en.contains(key), "missing en key {key}");
+    }
+    let zh_section = i18n_section(APP_JS, "zh");
+    let en_section = i18n_section(APP_JS, "en");
+    assert!(zh_section.contains("compare_swap: \"互换基准/目标\""));
+    assert!(en_section.contains("compare_swap: \"Swap baseline/target\""));
+    assert!(zh_section.contains("compare_filter_all: \"全部\""));
+    assert!(zh_section.contains("compare_filter_added: \"仅新增\""));
+    assert!(zh_section.contains("compare_filter_removed: \"仅消失\""));
+    assert!(zh_section.contains("compare_filter_common: \"共有\""));
+    assert!(en_section.contains("compare_filter_all: \"All\""));
+    assert!(en_section.contains("compare_filter_added: \"Added only\""));
+    assert!(en_section.contains("compare_filter_removed: \"Removed only\""));
+    assert!(en_section.contains("compare_filter_common: \"Common\""));
+    for marker in [
+        ".compare-swap-row",
+        ".compare-swap-btn",
+        ".compare-swap-btn[aria-busy=\"true\"]",
+        ".compare-swap-hint",
+        ".compare-results",
+        ".compare-filter-bar",
+        "button.ghost.compare-filter-btn",
+        "button.ghost.compare-filter-btn[aria-pressed=\"true\"]",
+        "button.ghost.compare-filter-btn:focus-visible",
+        "button.ghost.compare-swap-btn:focus-visible",
+        ".compare-group",
+        ".compare-group[data-compare-group=\"added\"]",
+        ".compare-group[data-compare-group=\"removed\"]",
+        ".compare-item",
+        ".compare-kind",
+        ".compare-empty",
+        ".compare-results[hidden]",
+        ".compare-export-btn[hidden]",
+        "var(--accent2)",
+        "var(--danger)",
+        "var(--line-soft)",
+        "flex: 1 1 calc(50% - 4px)",
+    ] {
+        assert!(
+            STYLE_CSS.contains(marker),
+            "style.css is missing compare UX marker {marker}"
+        );
+    }
+    assert!(STYLE_CSS.contains(
+        "  .compare-swap-row { flex-direction: column; align-items: stretch; }"
+    ));
+    assert!(STYLE_CSS.contains(
+        "  .compare-swap-btn { width: 100%; min-height: 34px; height: auto; }"
+    ));
+    assert!(STYLE_CSS.contains(
+        "  button.ghost.compare-filter-btn {\n    flex: 1 1 calc(50% - 4px);"
+    ));
+    assert!(STYLE_CSS.contains("  .compare-item { flex-wrap: wrap; }"));
+}
+
+#[test]
 fn timeline_keyboard_drilldown_aria_and_i18n_contract() {
     let live = tag_with_id(INDEX_HTML, "viz-timeline-live");
     assert_eq!(attr_value(live, "role"), Some("status"));
