@@ -340,6 +340,124 @@ async fn report_html_sections_inline_and_download_paths() {
 }
 
 #[tokio::test]
+async fn security_headers_and_cache_policy_on_static_api_reports_and_downloads() {
+    let (dir, state) = test_state();
+    let router = build_router(state);
+    let log = write_log(dir.path(), "headers.log", SAMPLE_LOG);
+    let job_id = analyze(&router, &log, &["checkBox_61"]).await;
+
+    let (status, headers, _) = get_no_token(&router, "/api/health").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_security_headers(&headers);
+    assert_no_store(&headers);
+
+    let (status, headers, _) = get_no_token(&router, "/api/meta").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_security_headers(&headers);
+    assert_no_store(&headers);
+    assert!(header(&headers, "content-type").contains("application/json"));
+
+    let (status, headers, _) = get(&router, "/api/meta").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_security_headers(&headers);
+    assert_no_store(&headers);
+
+    let (status, headers, _) = get(&router, "/api/findings?job=0123456789abcdef").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_security_headers(&headers);
+    assert_no_store(&headers);
+
+    let (status, headers, _) = get(&router, &format!("/api/findings?job={job_id}&format=csv")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_security_headers(&headers);
+    assert_no_store(&headers);
+    assert!(header(&headers, "content-type").contains("text/csv"));
+    assert!(header(&headers, "content-disposition").starts_with("attachment;"));
+
+    let (status, headers, _) =
+        get(&router, &format!("/api/report?job={job_id}&format=html")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_security_headers(&headers);
+    assert_no_store(&headers);
+    assert!(header(&headers, "content-type").contains("text/html"));
+    assert!(header(&headers, "content-disposition").starts_with("attachment;"));
+    let csp = header(&headers, "content-security-policy");
+    assert!(csp.contains("default-src 'none'"), "{csp}");
+    assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
+
+    let (status, headers, _) = get(
+        &router,
+        &format!("/api/report?job={job_id}&format=html&inline=1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_security_headers(&headers);
+    assert_no_store(&headers);
+    assert!(header(&headers, "content-disposition").starts_with("inline;"));
+
+    let (status, headers, _) =
+        get(&router, &format!("/api/report?job={job_id}&format=md")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_security_headers(&headers);
+    assert_no_store(&headers);
+    assert!(header(&headers, "content-type").contains("text/markdown"));
+
+    let (status, headers, _) = get(&router, &format!("/api/download?job={job_id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_security_headers(&headers);
+    assert_no_store(&headers);
+    assert_eq!(header(&headers, "content-type"), "application/octet-stream");
+    assert!(header(&headers, "content-disposition").starts_with("attachment;"));
+
+    let (status, headers, _) =
+        get(&router, &format!("/api/download?job={job_id}&path=report.txt")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_security_headers(&headers);
+    assert_no_store(&headers);
+
+    let (status, headers, _) = get_no_token(&router, &format!("/api/download?job={job_id}")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_security_headers(&headers);
+    assert_no_store(&headers);
+
+    let (status, headers, bytes) = get_no_token(&router, "/").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_security_headers(&headers);
+    assert_no_store(&headers);
+    let csp = header(&headers, "content-security-policy");
+    assert!(csp.contains("script-src 'self' 'nonce-"), "{csp}");
+    assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
+    assert!(String::from_utf8_lossy(&bytes).contains(TOKEN));
+
+    let (status, headers, _) = get_no_token(&router, "/static/app.js").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_security_headers(&headers);
+    assert_eq!(header(&headers, "cache-control"), "no-cache");
+    let etag = header(&headers, "etag").to_string();
+    assert!(etag.starts_with('"') && etag.ends_with('"'), "{etag}");
+    let (status, headers, bytes) = send(
+        &router,
+        "GET",
+        "/static/app.js",
+        None,
+        &[("If-None-Match", &etag)],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert!(bytes.is_empty());
+    assert_eq!(header(&headers, "etag"), etag);
+    assert_eq!(header(&headers, "cache-control"), "no-cache");
+    assert_security_headers(&headers);
+
+    let (status, headers, _) = get_no_token(&router, "/favicon.ico").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_security_headers(&headers);
+    assert_eq!(header(&headers, "cache-control"), "no-cache");
+    assert!(header(&headers, "etag").starts_with('"'));
+}
+
+#[tokio::test]
 async fn rules_endpoints_upload_query_clear_and_errors() {
     let (dir, state) = test_state();
     let router = build_router(state.clone());

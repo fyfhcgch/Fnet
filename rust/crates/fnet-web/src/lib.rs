@@ -23,8 +23,11 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::{OriginalUri, Path as AxumPath, Query, State};
-use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE};
-use axum::http::{HeaderMap, HeaderName, StatusCode};
+use axum::http::header::{
+    CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, ETAG, IF_NONE_MATCH,
+};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
@@ -42,6 +45,7 @@ use fnet_core::{APP_DISPLAY_NAME, VERSION};
 use fnet_features::handler_registry;
 use fnet_features::smb3::{self, FieldsSource};
 use futures_util::StreamExt;
+use md5::{Digest, Md5};
 use parking_lot::Mutex;
 use rand::RngCore;
 use regex::Regex;
@@ -188,19 +192,48 @@ fn token_ok(state: &AppState, headers: &HeaderMap, query: &HashMap<String, Strin
     token_matches(&supplied, &state.token)
 }
 
+fn apply_security_headers(headers: &mut HeaderMap) {
+    headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    headers.insert(
+        "permissions-policy",
+        HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
+    );
+}
+
+/// Middleware that enforces baseline security headers on every response
+/// (including errors, 404/405 and future routes) and prevents browsers or
+/// proxies from caching API results and the token-bearing index page.
+async fn security_headers(req: axum::extract::Request, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    let mut response = next.run(req).await;
+    let headers = response.headers_mut();
+    apply_security_headers(headers);
+    if !headers.contains_key(CACHE_CONTROL)
+        && (path.starts_with("/api/") || path == "/" || path == "/index.html")
+    {
+        headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    response
+}
+
 fn json_response_with(status: StatusCode, value: &Value) -> Response {
     let body = serde_json::to_string(value).unwrap_or_else(|_| "{}".to_string());
-    (
+    let mut response = (
         status,
         [
             (CONTENT_TYPE, "application/json; charset=utf-8".to_string()),
             (CACHE_CONTROL, "no-store".to_string()),
-            (HeaderName::from_static("x-content-type-options"), "nosniff".to_string()),
-            (HeaderName::from_static("referrer-policy"), "no-referrer".to_string()),
         ],
         body,
     )
-        .into_response()
+        .into_response();
+    apply_security_headers(response.headers_mut());
+    response
 }
 
 fn json_reply(value: Value) -> Response {
@@ -212,17 +245,17 @@ fn error_response(status: StatusCode, message: &str) -> Response {
 }
 
 fn json_bytes_reply(bytes: Vec<u8>) -> Response {
-    (
+    let mut response = (
         StatusCode::OK,
         [
             (CONTENT_TYPE, "application/json; charset=utf-8".to_string()),
             (CACHE_CONTROL, "no-store".to_string()),
-            (HeaderName::from_static("x-content-type-options"), "nosniff".to_string()),
-            (HeaderName::from_static("referrer-policy"), "no-referrer".to_string()),
         ],
         bytes,
     )
-        .into_response()
+        .into_response();
+    apply_security_headers(response.headers_mut());
+    response
 }
 
 async fn run_blocking<F>(task: F) -> Response
@@ -1736,30 +1769,25 @@ async fn index(State(state): State<AppState>) -> Response {
         .replace("__VERSION__", VERSION)
         .replace("__APP__", APP_DISPLAY_NAME);
     let csp = format!(
-        "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'nonce-{nonce}'; img-src 'self' data:; connect-src 'self'"
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'nonce-{nonce}'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'"
     );
-    (
+    let mut response = (
         StatusCode::OK,
         [
             (CONTENT_TYPE, "text/html; charset=utf-8".to_string()),
             (CACHE_CONTROL, "no-store".to_string()),
             (HeaderName::from_static("content-security-policy"), csp),
-            (HeaderName::from_static("x-content-type-options"), "nosniff".to_string()),
-            (HeaderName::from_static("referrer-policy"), "no-referrer".to_string()),
         ],
         html,
     )
-        .into_response()
+        .into_response();
+    apply_security_headers(response.headers_mut());
+    response
 }
 
-async fn favicon(State(state): State<AppState>) -> Response {
+async fn favicon(State(state): State<AppState>, headers: HeaderMap) -> Response {
     match fs::read(state.static_dir.join("favicon.ico")) {
-        Ok(bytes) => (
-            StatusCode::OK,
-            [(CONTENT_TYPE, "image/x-icon".to_string())],
-            bytes,
-        )
-            .into_response(),
+        Ok(bytes) => cached_asset_response(&headers, bytes, "image/x-icon"),
         Err(_) => error_response(StatusCode::NOT_FOUND, "未找到"),
     }
 }
@@ -1790,8 +1818,57 @@ fn content_type_for(path: &Path) -> &'static str {
     }
 }
 
+fn etag_for(bytes: &[u8]) -> String {
+    format!("\"{}\"", hex::encode(Md5::digest(bytes)))
+}
+
+fn etag_matches(header: Option<&HeaderValue>, etag: &str) -> bool {
+    let Some(value) = header.and_then(|value| value.to_str().ok()) else {
+        return false;
+    };
+    value.split(',').any(|candidate| {
+        let candidate = candidate.trim();
+        candidate == "*" || candidate == etag || candidate.strip_prefix("W/") == Some(etag)
+    })
+}
+
+/// Serve a static asset with `Cache-Control: no-cache` plus a strong ETag so
+/// browsers always revalidate (hot updates apply immediately) while unchanged
+/// files are answered with `304 Not Modified`.
+fn cached_asset_response(
+    request_headers: &HeaderMap,
+    bytes: Vec<u8>,
+    content_type: &str,
+) -> Response {
+    let etag = etag_for(&bytes);
+    if etag_matches(request_headers.get(IF_NONE_MATCH), &etag) {
+        let mut response = StatusCode::NOT_MODIFIED.into_response();
+        let headers = response.headers_mut();
+        headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        headers.insert(
+            ETAG,
+            HeaderValue::from_str(&etag).unwrap_or_else(|_| HeaderValue::from_static("\"0\"")),
+        );
+        apply_security_headers(headers);
+        return response;
+    }
+    let mut response = (
+        StatusCode::OK,
+        [
+            (CONTENT_TYPE, content_type.to_string()),
+            (CACHE_CONTROL, "no-cache".to_string()),
+            (ETAG, etag),
+        ],
+        bytes,
+    )
+        .into_response();
+    apply_security_headers(response.headers_mut());
+    response
+}
+
 async fn static_file(
     State(state): State<AppState>,
+    headers: HeaderMap,
     AxumPath(relative): AxumPath<String>,
 ) -> Response {
     let decoded = percent_decode(&relative);
@@ -1807,16 +1884,7 @@ async fn static_file(
         return error_response(StatusCode::NOT_FOUND, "未找到");
     }
     match fs::read(&target) {
-        Ok(bytes) => (
-            StatusCode::OK,
-            [
-                (CONTENT_TYPE, content_type_for(&target).to_string()),
-                (CACHE_CONTROL, "public, max-age=300".to_string()),
-                (HeaderName::from_static("x-content-type-options"), "nosniff".to_string()),
-            ],
-            bytes,
-        )
-            .into_response(),
+        Ok(bytes) => cached_asset_response(&headers, bytes, content_type_for(&target)),
         Err(_) => error_response(StatusCode::NOT_FOUND, "未找到"),
     }
 }
@@ -2048,7 +2116,7 @@ async fn log_endpoint(
 fn file_download_response(bytes: Vec<u8>, filename: &str, content_type: &str, inline: bool) -> Response {
     let disposition = if inline { "inline" } else { "attachment" };
     let encoded = percent_encode(filename);
-    (
+    let mut response = (
         StatusCode::OK,
         [
             (CONTENT_TYPE, content_type.to_string()),
@@ -2057,12 +2125,12 @@ fn file_download_response(bytes: Vec<u8>, filename: &str, content_type: &str, in
                 format!("{disposition}; filename*=UTF-8''{encoded}"),
             ),
             (CACHE_CONTROL, "no-store".to_string()),
-            (HeaderName::from_static("x-content-type-options"), "nosniff".to_string()),
-            (HeaderName::from_static("referrer-policy"), "no-referrer".to_string()),
         ],
         bytes,
     )
-        .into_response()
+        .into_response();
+    apply_security_headers(response.headers_mut());
+    response
 }
 
 /// Stream a file to the client in 64 KiB chunks so large downloads never
@@ -2112,15 +2180,8 @@ fn stream_file_response(path: PathBuf, filename: &str, content_type: &str, inlin
             .unwrap(),
     );
     headers.insert(CONTENT_LENGTH, length.to_string().parse().unwrap());
-    headers.insert(CACHE_CONTROL, "no-store".parse().unwrap());
-    headers.insert(
-        HeaderName::from_static("x-content-type-options"),
-        "nosniff".parse().unwrap(),
-    );
-    headers.insert(
-        HeaderName::from_static("referrer-policy"),
-        "no-referrer".parse().unwrap(),
-    );
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    apply_security_headers(headers);
     response
 }
 
@@ -2280,7 +2341,7 @@ async fn report_endpoint(
         if rendered.content_type.starts_with("text/html") {
             response.headers_mut().insert(
                 "content-security-policy",
-                "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+                "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'"
                     .parse()
                     .unwrap(),
             );
@@ -2460,7 +2521,7 @@ async fn batch_report(
         if content_type.starts_with("text/html") {
             response.headers_mut().insert(
                 "content-security-policy",
-                "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+                "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'"
                     .parse()
                     .unwrap(),
             );
@@ -5029,6 +5090,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/replay", post(replay_endpoint))
         .fallback(fallback)
         .method_not_allowed_fallback(fallback)
+        .layer(middleware::from_fn(security_headers))
         .with_state(state)
 }
 
@@ -5278,6 +5340,250 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    fn assert_security_headers(headers: &HeaderMap) {
+        assert_eq!(
+            headers.get("x-content-type-options").unwrap().to_str().unwrap(),
+            "nosniff"
+        );
+        assert_eq!(
+            headers.get("referrer-policy").unwrap().to_str().unwrap(),
+            "no-referrer"
+        );
+        assert_eq!(
+            headers.get("x-frame-options").unwrap().to_str().unwrap(),
+            "DENY"
+        );
+        assert_eq!(
+            headers.get("permissions-policy").unwrap().to_str().unwrap(),
+            "camera=(), microphone=(), geolocation=()"
+        );
+    }
+
+    #[tokio::test]
+    async fn security_headers_and_cache_policy_cover_index_api_and_static() {
+        let (_dir, state) = test_state();
+        let router = build_router(state);
+
+        let response = router
+            .clone()
+            .oneshot(Request::builder().uri("/api/health").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_security_headers(response.headers());
+        assert_eq!(
+            response.headers().get(CACHE_CONTROL).unwrap().to_str().unwrap(),
+            "no-store"
+        );
+
+        let response = router
+            .clone()
+            .oneshot(Request::builder().uri("/api/meta").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_security_headers(response.headers());
+        assert_eq!(
+            response.headers().get(CACHE_CONTROL).unwrap().to_str().unwrap(),
+            "no-store"
+        );
+        assert!(response
+            .headers()
+            .get(CONTENT_TYPE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("application/json"));
+
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/meta")
+                    .header("X-Fnet-Token", "test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_security_headers(response.headers());
+        assert_eq!(
+            response.headers().get(CACHE_CONTROL).unwrap().to_str().unwrap(),
+            "no-store"
+        );
+
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/nope?token=test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_security_headers(response.headers());
+        assert_eq!(
+            response.headers().get(CACHE_CONTROL).unwrap().to_str().unwrap(),
+            "no-store"
+        );
+
+        let response = router
+            .clone()
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_security_headers(response.headers());
+        assert_eq!(
+            response.headers().get(CACHE_CONTROL).unwrap().to_str().unwrap(),
+            "no-store"
+        );
+        let csp = response
+            .headers()
+            .get("content-security-policy")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
+        assert!(csp.contains("script-src 'self' 'nonce-"), "{csp}");
+
+        let response = router
+            .clone()
+            .oneshot(Request::builder().uri("/static/app.js").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_security_headers(response.headers());
+        assert_eq!(
+            response.headers().get(CACHE_CONTROL).unwrap().to_str().unwrap(),
+            "no-cache"
+        );
+        let etag = response
+            .headers()
+            .get(ETAG)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(etag.starts_with('"') && etag.ends_with('"'), "{etag}");
+
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/static/app.js")
+                    .header("If-None-Match", &etag)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+        assert_security_headers(response.headers());
+        assert_eq!(
+            response.headers().get(CACHE_CONTROL).unwrap().to_str().unwrap(),
+            "no-cache"
+        );
+        assert_eq!(
+            response.headers().get(ETAG).unwrap().to_str().unwrap(),
+            etag
+        );
+        assert!(body_bytes(response).await.is_empty());
+
+        let response = router
+            .clone()
+            .oneshot(Request::builder().uri("/static/style.css").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let style_etag = response
+            .headers()
+            .get(ETAG)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        let weak = format!("W/{style_etag}");
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/static/style.css")
+                    .header("If-None-Match", &weak)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/static/style.css")
+                    .header("If-None-Match", "\"stale\"")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let response = router
+            .clone()
+            .oneshot(Request::builder().uri("/favicon.ico").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_security_headers(response.headers());
+        assert_eq!(
+            response.headers().get(CACHE_CONTROL).unwrap().to_str().unwrap(),
+            "no-cache"
+        );
+        assert!(response.headers().get(ETAG).is_some());
+
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/static/..%2f..%2fCargo.toml")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_security_headers(response.headers());
+        assert_eq!(
+            response.headers().get(CACHE_CONTROL).unwrap().to_str().unwrap(),
+            "no-store"
+        );
+
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/health")
+                    .header("X-Fnet-Token", "test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_security_headers(response.headers());
+        assert_eq!(
+            response.headers().get(CACHE_CONTROL).unwrap().to_str().unwrap(),
+            "no-store"
+        );
     }
 
     #[tokio::test]

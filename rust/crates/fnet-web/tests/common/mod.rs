@@ -162,6 +162,20 @@ pub fn header<'a>(headers: &'a HeaderMap, name: &str) -> &'a str {
         .unwrap_or("")
 }
 
+pub fn assert_security_headers(headers: &HeaderMap) {
+    assert_eq!(header(headers, "x-content-type-options"), "nosniff");
+    assert_eq!(header(headers, "referrer-policy"), "no-referrer");
+    assert_eq!(header(headers, "x-frame-options"), "DENY");
+    assert_eq!(
+        header(headers, "permissions-policy"),
+        "camera=(), microphone=(), geolocation=()"
+    );
+}
+
+pub fn assert_no_store(headers: &HeaderMap) {
+    assert_eq!(header(headers, "cache-control"), "no-store");
+}
+
 pub fn write_log(dir: &Path, name: &str, content: &str) -> PathBuf {
     let path = dir.join(name);
     std::fs::write(&path, content).unwrap();
