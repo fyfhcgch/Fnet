@@ -1,10 +1,10 @@
 //! MCP (Model Context Protocol) stdio server — line-delimited JSON-RPC 2.0.
 //!
-//! Mirrors ``fnet/mcp_server.py``: ten tools (``list_features``,
+//! Mirrors ``fnet/mcp_server.py``: thirteen tools (``list_features``,
 //! ``analyze``, ``get_findings``, ``get_packet``, ``follow_stream``,
 //! ``compare_jobs``, ``get_report``, ``resume_job``, ``list_jobs``,
-//! ``decode``).  stdout only carries protocol messages; diagnostics go to
-//! stderr.
+//! ``decode``, ``get_topology``, ``get_annotations``, ``set_annotation``).
+//! stdout only carries protocol messages; diagnostics go to stderr.
 
 use std::fs;
 use std::io::{BufRead, Write};
@@ -251,6 +251,44 @@ pub fn tool_definitions() -> Vec<Value> {
                 "required": ["text"],
             },
         }),
+        json!({
+            "name": "get_topology",
+            "description": "返回一个任务（缺省为最近一次任务）的端点拓扑数据（nodes/links/text，字段与 GET /api/topology 一致）。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "job_id": {"type": "string", "description": "任务 id；缺省为最近一次任务"},
+                },
+            },
+        }),
+        json!({
+            "name": "get_annotations",
+            "description": "读取一个任务（缺省为最近一次任务）的人工标注（按结果 seq 索引，字段与 GET /api/annotations 一致）。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "job_id": {"type": "string", "description": "任务 id；缺省为最近一次任务"},
+                },
+            },
+        }),
+        json!({
+            "name": "set_annotation",
+            "description": "设置或清除一个任务（缺省为最近一次任务）中某条结果的标注（对应 POST /api/annotations）：status 支持 confirmed/false_positive/starred，status 与 note 均为空时清除。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "job_id": {"type": "string", "description": "任务 id；缺省为最近一次任务"},
+                    "seq": {"type": "integer", "description": "结果序号（正整数）"},
+                    "status": {
+                        "type": "string",
+                        "enum": ["confirmed", "false_positive", "starred", ""],
+                        "description": "标注状态（confirmed/false_positive/starred；留空清除）",
+                    },
+                    "note": {"type": "string", "description": "备注文本（可选，最多 2000 字符）"},
+                },
+                "required": ["seq"],
+            },
+        }),
     ]
 }
 
@@ -338,7 +376,7 @@ impl McpServer {
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": {"tools": {"listChanged": false}},
                     "serverInfo": {"name": "fnet", "version": VERSION},
-                    "instructions": "Fnet 流量分析：先 list_features 选择功能，再用 analyze 分析流量包，get_findings/get_packet/follow_stream/get_report 查看结果，compare_jobs 对比任务，resume_job 续跑暂停/中断任务，list_jobs 查看任务历史，decode 解码文本（Base64/Hex/URL/Gzip 等）。",
+                    "instructions": "Fnet 流量分析：先 list_features 选择功能，再用 analyze 分析流量包，get_findings/get_packet/follow_stream/get_report 查看结果，compare_jobs 对比任务，resume_job 续跑暂停/中断任务，list_jobs 查看任务历史，decode 解码文本（Base64/Hex/URL/Gzip 等），get_topology 查看端点拓扑，get_annotations/set_annotation 读写人工标注。",
                 }),
             ));
         }
@@ -396,6 +434,9 @@ impl McpServer {
             "resume_job" => self.tool_resume_job(&arguments),
             "list_jobs" => self.tool_list_jobs(&arguments),
             "decode" => self.tool_decode(&arguments),
+            "get_topology" => self.tool_get_topology(&arguments),
+            "get_annotations" => self.tool_get_annotations(&arguments),
+            "set_annotation" => self.tool_set_annotation(&arguments),
             _ => return Err(format!("未知工具: {name}")),
         };
         let text = serde_json::to_string_pretty(&result).unwrap_or_else(|_| "{}".into());
@@ -1095,6 +1136,63 @@ impl McpServer {
         match services::decode_text_with_mode(&text, mode.as_deref()) {
             Ok(result) => result,
             Err(error) => json!({"ok": false, "error": error}),
+        }
+    }
+
+    fn tool_get_topology(&self, arguments: &Map<String, Value>) -> Value {
+        let job_id = self.resolve_job_id(arguments);
+        if job_id.is_empty() {
+            return json!({"ok": false, "error": "没有可用任务（先调用 analyze）"});
+        }
+        let Some(pcap) = self.jobs.pcap_for(&job_id).filter(|path| !path.is_empty()) else {
+            return json!({"ok": false, "error": "任务不存在或流量包已被删除"});
+        };
+        let result = services::network_topology(&pcap, &self.toolbox);
+        if result.get("ok").and_then(Value::as_bool) != Some(true) {
+            let message = result
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("拓扑统计失败");
+            return json!({"ok": false, "error": message});
+        }
+        json!({
+            "ok": true,
+            "job": job_id,
+            "nodes": result.get("nodes").cloned().unwrap_or_else(|| json!([])),
+            "links": result.get("links").cloned().unwrap_or_else(|| json!([])),
+            "text": result.get("text").and_then(Value::as_str).unwrap_or(""),
+        })
+    }
+
+    fn tool_get_annotations(&self, arguments: &Map<String, Value>) -> Value {
+        let job_id = self.resolve_job_id(arguments);
+        if job_id.is_empty() {
+            return json!({"ok": false, "error": "没有可用任务（先调用 analyze）"});
+        }
+        let Some(notes) = webapi::load_annotations(&self.jobs, &job_id) else {
+            return json!({"ok": false, "error": "任务不存在"});
+        };
+        json!({"ok": true, "job": job_id, "annotations": Value::Object(notes)})
+    }
+
+    fn tool_set_annotation(&self, arguments: &Map<String, Value>) -> Value {
+        let job_id = self.resolve_job_id(arguments);
+        if job_id.is_empty() {
+            return json!({"ok": false, "error": "没有可用任务（先调用 analyze）"});
+        }
+        let Some(seq) = arguments.get("seq").filter(|value| !value.is_null()) else {
+            return json!({"ok": false, "error": "缺少 seq 参数"});
+        };
+        let status = value_text(arguments.get("status"));
+        let note = match arguments.get("note") {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(text)) => text.clone(),
+            Some(_) => return json!({"ok": false, "error": "note 必须是字符串"}),
+        };
+        match webapi::set_annotation(&self.jobs, &job_id, Some(seq), &status, &note) {
+            Ok(Some(result)) => result,
+            Ok(None) => json!({"ok": false, "error": "任务不存在"}),
+            Err(message) => json!({"ok": false, "error": message}),
         }
     }
 }

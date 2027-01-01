@@ -7304,7 +7304,10 @@ mod tests {
                 "get_report",
                 "resume_job",
                 "list_jobs",
-                "decode"
+                "decode",
+                "get_topology",
+                "get_annotations",
+                "set_annotation"
             ]
         );
         let response = server
