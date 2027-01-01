@@ -3336,8 +3336,11 @@ async fn compare_endpoint(
         .map(|value| value.trim().to_lowercase())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "json".into());
-    if !matches!(format.as_str(), "json" | "csv" | "html") {
-        return error_response(StatusCode::BAD_REQUEST, "format 仅支持 json、csv 或 html");
+    if !matches!(format.as_str(), "json" | "csv" | "html" | "markdown") {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "format 仅支持 json、csv、html 或 markdown",
+        );
     }
     let base = query.get("base").cloned().unwrap_or_default();
     let target = query.get("target").cloned().unwrap_or_default();
@@ -3373,6 +3376,16 @@ async fn compare_endpoint(
                     HeaderValue::from_static(COMPARE_HTML_CSP),
                 );
                 response
+            }
+            "markdown" => {
+                let content = compare_markdown(&result);
+                let filename = format!("fnet-compare-{base}-{target}.md");
+                file_download_response(
+                    content.into_bytes(),
+                    &filename,
+                    "text/markdown; charset=utf-8",
+                    false,
+                )
             }
             _ => json_reply(compare_json(&result)),
         }
