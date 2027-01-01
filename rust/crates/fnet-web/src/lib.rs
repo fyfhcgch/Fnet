@@ -42,7 +42,7 @@ use axum::Router;
 use chrono::Local;
 use fnet_core::config::Config;
 use fnet_core::findings::{self, MAX_FINDINGS};
-use fnet_core::job::{JobError, JobManager};
+use fnet_core::job::{JobError, JobManager, MaintenanceError};
 use fnet_core::logger::level_tag;
 use fnet_core::paths;
 use fnet_core::registry::{self, CATEGORIES, FEATURES};
@@ -2172,6 +2172,75 @@ fn smb_hints_for_job(
 
 async fn health() -> Response {
     json_reply(json!({"ok": true, "version": VERSION}))
+}
+
+async fn maintenance_usage(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(resp) = require_token(&state, &headers, &query) {
+        return resp;
+    }
+    let state = state.clone();
+    run_blocking(move || {
+        let usage = state.jobs.maintenance_usage();
+        let mut payload = usage.as_object().cloned().unwrap_or_default();
+        payload.insert("ok".into(), Value::Bool(true));
+        payload.insert("usage".into(), usage);
+        json_reply(Value::Object(payload))
+    })
+    .await
+}
+
+async fn maintenance_clean(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    body: Body,
+) -> Response {
+    if let Some(resp) = require_token(&state, &headers, &query) {
+        return resp;
+    }
+    let data = match read_json_body(&headers, body).await {
+        Ok(data) => data,
+        Err(resp) => return resp,
+    };
+    let Some(targets_value) = data.get("targets") else {
+        return error_response(StatusCode::BAD_REQUEST, "targets 必须是非空数组");
+    };
+    let Some(items) = targets_value.as_array() else {
+        return error_response(StatusCode::BAD_REQUEST, "targets 必须是非空数组");
+    };
+    if items.is_empty() {
+        return error_response(StatusCode::BAD_REQUEST, "targets 不能为空");
+    }
+    let mut targets = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(target) = item.as_str() else {
+            return error_response(StatusCode::BAD_REQUEST, "targets 必须是字符串数组");
+        };
+        targets.push(target.to_string());
+    }
+    let state = state.clone();
+    run_blocking(move || match state.jobs.clean_maintenance(&targets) {
+        Ok(result) => json_reply(json!({
+            "ok": true,
+            "cleaned": {
+                "targets": result.targets,
+                "bytes_freed": result.bytes_freed,
+                "jobs_deleted": result.jobs_deleted,
+            },
+            "usage": result.usage,
+        })),
+        Err(MaintenanceError::Invalid(message)) => {
+            error_response(StatusCode::BAD_REQUEST, &message)
+        }
+        Err(MaintenanceError::Conflict(message)) => {
+            error_response(StatusCode::CONFLICT, &message)
+        }
+    })
+    .await
 }
 
 async fn index(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -5995,6 +6064,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/favicon.ico", get(favicon))
         .route("/static/{*path}", get(static_file))
         .route("/api/health", get(health))
+        .route("/api/maintenance", get(maintenance_usage))
+        .route("/api/maintenance/clean", post(maintenance_clean))
         .route("/api/meta", get(meta))
         .route("/api/config", get(config_get).post(config_set))
         .route("/api/jobs", get(jobs_list))
@@ -10304,5 +10375,386 @@ esac
         assert!(state.total_bytes <= cache.max_bytes);
         let sum: usize = state.entries.values().map(CachedAsset::byte_size).sum();
         assert_eq!(state.total_bytes, sum, "cache byte accounting drifted");
+    }
+
+    fn test_state_with_cache(dir: &Path) -> AppState {
+        isolate_home();
+        let config = Arc::new(Config::new(Some(dir.join("config.ini"))));
+        let toolbox = ToolBox::new(config.clone());
+        let jobs = JobManager::with_handlers(
+            config.clone(),
+            toolbox.clone(),
+            Arc::new(handler_registry()),
+        )
+        .with_cache_dir(dir.join("cache"));
+        AppState::new(config, toolbox, jobs).with_token("test-token")
+    }
+
+    fn write_maintenance_file(path: &Path, size: usize) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, vec![b'm'; size]).unwrap();
+    }
+
+    fn write_maintenance_job(cache: &Path, id: &str, status: &str, extra: &[(&str, usize)]) -> PathBuf {
+        let dir = cache.join("jobs").join(id);
+        fs::create_dir_all(&dir).unwrap();
+        let payload = json!({
+            "id": id,
+            "pcap": format!("/tmp/{id}.pcap"),
+            "pcap_name": format!("{id}.pcap"),
+            "kind": "pcap",
+            "features": ["checkBox_10"],
+            "feature_titles": ["checkBox_10"],
+            "params": {},
+            "status": status,
+            "progress": 100,
+            "created": "2026-01-02T03:04:05",
+            "started": "2026-01-02T03:04:05",
+            "finished": "2026-01-02T03:04:06",
+            "succeeded": 1,
+            "failed": 0,
+            "completed": ["checkBox_10"],
+            "feature_status": {"checkBox_10": "done"},
+            "shards": 1,
+            "report": "",
+            "report_markdown": "",
+            "report_html": "",
+            "findings": "",
+            "findings_csv": "",
+            "findings_count": 0
+        });
+        fs::write(dir.join("job.json"), serde_json::to_string_pretty(&payload).unwrap()).unwrap();
+        for (name, size) in extra {
+            fs::write(dir.join(name), vec![b'j'; *size]).unwrap();
+        }
+        dir
+    }
+
+    #[tokio::test]
+    async fn maintenance_usage_endpoint_reports_disk_usage_and_requires_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state_with_cache(dir.path());
+        let router = build_router(state.clone());
+
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/maintenance")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let body = body_json(response).await;
+        assert_eq!(body["ok"], false);
+        assert!(body["error"].as_str().unwrap().contains("无效的访问令牌"));
+
+        let (status, empty) = get_json(&router, "/api/maintenance").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(empty["ok"], true);
+        assert_eq!(empty["total_bytes"], 0);
+        assert_eq!(empty["tshark_cache"]["bytes"], 0);
+        assert_eq!(empty["tshark_cache"]["files"], 0);
+        assert_eq!(empty["jobs"]["count"], 0);
+        assert_eq!(empty["jobs"]["active"], 0);
+        assert_eq!(empty["jobs"]["deletable"], 0);
+        assert_eq!(empty["uploads"]["files"], 0);
+        assert_eq!(empty["usage"]["total_bytes"], 0);
+
+        let cache = dir.path().join("cache");
+        write_maintenance_file(&cache.join("tshark").join("a.tsv"), 10);
+        write_maintenance_file(&cache.join("tshark").join("sub").join("b.tsv"), 20);
+        write_maintenance_file(&cache.join("uploads").join("upload.pcap"), 5);
+        write_maintenance_file(&cache.join("uploads").join("upload.log"), 7);
+        write_maintenance_job(&cache, "aaaaaaaaaaaaaaaa", "done", &[("report.txt", 30)]);
+        write_maintenance_job(&cache, "bbbbbbbbbbbbbbbb", "error", &[]);
+        write_maintenance_job(&cache, "cccccccccccccccc", "cancelled", &[]);
+        write_maintenance_job(&cache, "dddddddddddddddd", "paused", &[]);
+        write_maintenance_job(&cache, "eeeeeeeeeeeeeeee", "running", &[]);
+        write_maintenance_job(&cache, "ffffffffffffffff", "queued", &[]);
+        write_maintenance_job(&cache, "1111111111111111", "interrupted", &[]);
+
+        let (status, body) = get_json(&router, "/api/maintenance").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["tshark_cache"]["bytes"], 30);
+        assert_eq!(body["tshark_cache"]["files"], 2);
+        assert_eq!(
+            body["tshark_cache"]["path"].as_str().unwrap(),
+            cache.join("tshark").to_string_lossy()
+        );
+        assert_eq!(body["uploads"]["bytes"], 12);
+        assert_eq!(body["uploads"]["files"], 2);
+        assert_eq!(body["jobs"]["count"], 7);
+        assert_eq!(body["jobs"]["active"], 4);
+        assert_eq!(body["jobs"]["deletable"], 3);
+        let total = body["total_bytes"].as_u64().unwrap();
+        let jobs_bytes = body["jobs"]["bytes"].as_u64().unwrap();
+        assert!(jobs_bytes > 30);
+        assert_eq!(total, 30 + jobs_bytes + 12);
+        assert_eq!(body["usage"]["total_bytes"], total);
+        assert_eq!(body["usage"]["jobs"]["deletable"], 3);
+
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/maintenance?token=test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn maintenance_clean_validates_targets_and_cleans_safely() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state_with_cache(dir.path());
+        let router = build_router(state);
+        let cache = dir.path().join("cache");
+        write_maintenance_file(&cache.join("tshark").join("a.tsv"), 10);
+        write_maintenance_file(&cache.join("tshark").join("sub").join("b.tsv"), 20);
+        write_maintenance_file(&cache.join("keys").join("key.pem"), 4);
+        write_maintenance_file(&cache.join("rules").join("rules.yar"), 6);
+        write_maintenance_file(&cache.join("uploads").join("keep.pcap"), 8);
+        let done = write_maintenance_job(
+            &cache,
+            "aaaaaaaaaaaaaaaa",
+            "done",
+            &[("annotations.json", 12), ("report.txt", 18)],
+        );
+        let error = write_maintenance_job(&cache, "bbbbbbbbbbbbbbbb", "error", &[]);
+        let cancelled = write_maintenance_job(&cache, "cccccccccccccccc", "cancelled", &[]);
+        let paused = write_maintenance_job(&cache, "dddddddddddddddd", "paused", &[]);
+        let running = write_maintenance_job(&cache, "eeeeeeeeeeeeeeee", "running", &[]);
+
+        let response = request_with(
+            &router,
+            "POST",
+            "/api/maintenance/clean",
+            &[
+                ("X-Fnet-Token", "test-token"),
+                ("Content-Type", "application/json"),
+            ],
+            "{bad json",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = body_json(response).await;
+        assert_eq!(body["ok"], false);
+        assert!(body["error"].as_str().unwrap().contains("JSON 解析失败"));
+
+        for payload in [
+            json!({}),
+            json!({"targets": []}),
+            json!({"targets": "tshark_cache"}),
+            json!({"targets": ["tshark_cache", 1]}),
+            json!({"targets": ["nope"]}),
+            json!({"targets": [""]}),
+        ] {
+            let (status, body) = post_json(&router, "/api/maintenance/clean", payload.clone()).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
+            assert_eq!(body["ok"], false, "{payload}");
+            let error = body["error"].as_str().unwrap();
+            assert!(error.chars().any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch)), "{error}");
+        }
+
+        let (status, body) = post_json(
+            &router,
+            "/api/maintenance/clean",
+            json!({"targets": ["tshark_cache"]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["ok"], false);
+        assert!(body["error"].as_str().unwrap().contains("无法清理 tshark 缓存"));
+        assert!(cache.join("tshark").join("a.tsv").is_file());
+
+        let before = get_json(&router, "/api/maintenance").await.1;
+        let expected_jobs_freed = 12 + 18 + 8; // annotations + report in done dir, plus job.json sizes vary
+        assert!(expected_jobs_freed > 0);
+        let (status, body) = post_json(
+            &router,
+            "/api/maintenance/clean",
+            json!({"targets": ["completed_jobs"]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["cleaned"]["targets"], json!(["completed_jobs"]));
+        assert_eq!(body["cleaned"]["jobs_deleted"], 3);
+        let freed = body["cleaned"]["bytes_freed"].as_u64().unwrap();
+        assert!(freed >= expected_jobs_freed);
+        assert_eq!(
+            body["usage"]["total_bytes"].as_u64().unwrap(),
+            before["total_bytes"].as_u64().unwrap() - freed
+        );
+        assert!(!done.exists());
+        assert!(!error.exists());
+        assert!(!cancelled.exists());
+        assert!(paused.exists());
+        assert!(running.exists());
+        assert_eq!(body["usage"]["jobs"]["deletable"], 0);
+        assert_eq!(body["usage"]["jobs"]["active"], 2);
+        assert_eq!(body["usage"]["jobs"]["count"], 2);
+        assert!(cache.join("keys").join("key.pem").is_file());
+        assert!(cache.join("rules").join("rules.yar").is_file());
+        assert!(cache.join("uploads").join("keep.pcap").is_file());
+        assert!(cache.join("tshark").join("a.tsv").is_file());
+
+        fs::remove_dir_all(&running).unwrap();
+        let (status, body) = post_json(
+            &router,
+            "/api/maintenance/clean",
+            json!({"targets": ["tshark_cache"]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["cleaned"]["targets"], json!(["tshark_cache"]));
+        assert_eq!(body["cleaned"]["bytes_freed"], 30);
+        assert_eq!(body["cleaned"]["jobs_deleted"], 0);
+        assert_eq!(body["usage"]["tshark_cache"]["bytes"], 0);
+        assert_eq!(body["usage"]["tshark_cache"]["files"], 0);
+        assert_eq!(fs::read_dir(cache.join("tshark")).unwrap().count(), 0);
+        assert!(paused.exists());
+        assert!(cache.join("keys").join("key.pem").is_file());
+        assert!(cache.join("rules").join("rules.yar").is_file());
+        assert!(cache.join("uploads").join("keep.pcap").is_file());
+    }
+
+    #[tokio::test]
+    async fn maintenance_clean_removes_live_terminal_jobs_and_keeps_live_paused_jobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state_with_cache(dir.path());
+        let cache = dir.path().join("cache");
+        let input = dir.path().join("input.log");
+        fs::write(&input, "GET / HTTP/1.1\n").unwrap();
+        let done = state
+            .jobs
+            .create(
+                &input.to_string_lossy(),
+                &["checkBox_10".into()],
+                Map::new(),
+                1,
+            )
+            .unwrap();
+        let done_id = done.lock().id.clone();
+        let done_dir = done.lock().output_dir.clone();
+        {
+            let mut guard = done.lock();
+            guard.status = "done".into();
+            guard.progress = 100;
+        }
+        let paused = state
+            .jobs
+            .create(
+                &input.to_string_lossy(),
+                &["checkBox_10".into()],
+                Map::new(),
+                1,
+            )
+            .unwrap();
+        let paused_id = paused.lock().id.clone();
+        let paused_dir = paused.lock().output_dir.clone();
+        paused.lock().status = "paused".into();
+        write_maintenance_file(&done_dir.join("annotations.json"), 20);
+
+        let router = build_router(state.clone());
+        let (status, body) = post_json(
+            &router,
+            "/api/maintenance/clean",
+            json!({"targets": ["completed_jobs"]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["cleaned"]["jobs_deleted"], 1);
+        assert!(!done_dir.exists());
+        assert!(paused_dir.exists());
+        assert!(state.jobs.get(&done_id).is_none());
+        assert!(state.jobs.get(&paused_id).is_some());
+        assert_eq!(body["usage"]["jobs"]["deletable"], 0);
+        assert_eq!(body["usage"]["jobs"]["active"], 1);
+        assert!(cache.join("jobs").join(&paused_id).is_dir());
+    }
+
+    #[tokio::test]
+    async fn maintenance_endpoints_enforce_token_and_same_origin_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state_with_cache(dir.path());
+        let router = build_router(state);
+        let cache = dir.path().join("cache");
+        write_maintenance_file(&cache.join("tshark").join("a.tsv"), 10);
+
+        let response = request_with(
+            &router,
+            "POST",
+            "/api/maintenance/clean",
+            &[("Content-Type", "application/json")],
+            r#"{"targets":["tshark_cache"]}"#,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let body = body_json(response).await;
+        assert_eq!(body["ok"], false);
+        assert!(body["error"].as_str().unwrap().contains("无效的访问令牌"));
+
+        let response = request_with(
+            &router,
+            "POST",
+            "/api/maintenance/clean",
+            &[
+                ("Host", "127.0.0.1:8765"),
+                ("Origin", "http://evil.example"),
+                ("X-Fnet-Token", "test-token"),
+                ("Content-Type", "application/json"),
+            ],
+            r#"{"targets":["tshark_cache"]}"#,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let body = body_json(response).await;
+        assert!(body["error"].as_str().unwrap().contains("跨站请求被拒绝"));
+        assert!(cache.join("tshark").join("a.tsv").is_file());
+
+        let response = request_with(
+            &router,
+            "POST",
+            "/api/maintenance/clean",
+            &[
+                ("Host", "127.0.0.1:8765"),
+                ("Sec-Fetch-Site", "cross-site"),
+                ("X-Fnet-Token", "test-token"),
+                ("Content-Type", "application/json"),
+            ],
+            r#"{"targets":["tshark_cache"]}"#,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        let response = request_with(
+            &router,
+            "POST",
+            "/api/maintenance/clean",
+            &[
+                ("Host", "127.0.0.1:8765"),
+                ("Origin", "http://127.0.0.1:8765"),
+                ("X-Fnet-Token", "test-token"),
+                ("Content-Type", "application/json"),
+            ],
+            r#"{"targets":["tshark_cache"]}"#,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["cleaned"]["bytes_freed"], 10);
+        assert_eq!(body["usage"]["tshark_cache"]["bytes"], 0);
     }
 }
