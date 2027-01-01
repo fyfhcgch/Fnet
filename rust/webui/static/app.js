@@ -316,11 +316,13 @@
       sql_compare_label: "成功条件", sql_contains: "包含", sql_not_contains: "不包含",
       sql_time_label: "时间盲注阈值（秒）", sql_char_label: "查询值为字符",
       sql_reverse_label: "颠倒索引", sql_post_only_label: "仅 POST 请求",
+      sql_post_only_title: "SQL 盲注/二分注入仅分析 POST 请求，跳过 GET 等其他方法",
       sql_log_label: "盲注日志路径",
       log_extra_label: "关联日志路径（逗号分隔）", log_window_label: "关联时间窗口（秒）",
       log_gap_label: "活动簇间隔（秒）", log_risk_label: "命令风险阈值（1–100）",
       keywords_label: "自定义关键字（分号分隔）", wordlist_label: "字典路径",
       auto_regex_label: "自动识别正则", post_only_label: "仅 POST 请求",
+      post_only_title: "关键字检测仅扫描 POST 请求，跳过其他方法",
       decode_aux_label: "编码辅助扫描",
       brand_tagline: "CTF 流量分析工具箱",
       app_title: "Fnet - CTF 流量分析工具箱",
@@ -650,12 +652,14 @@
       sql_not_contains: "Does not contain",
       sql_time_label: "Time-based threshold (s)", sql_char_label: "Query value is a character",
       sql_reverse_label: "Reverse index", sql_post_only_label: "POST requests only",
+      sql_post_only_title: "Only analyze SQL blind/binary injection in POST requests; skip GET and other methods",
       sql_log_label: "Blind SQL log path",
       log_extra_label: "Extra log paths (comma separated)",
       log_window_label: "Correlation window (s)",
       log_gap_label: "Activity cluster gap (s)", log_risk_label: "Command risk threshold (1–100)",
       keywords_label: "Custom keywords (semicolon separated)", wordlist_label: "Wordlist path",
       auto_regex_label: "Auto-detect regex", post_only_label: "POST requests only",
+      post_only_title: "Keyword scan only checks POST requests; skip other methods",
       decode_aux_label: "Encoding assist scan",
       brand_tagline: "CTF traffic analysis toolkit",
       app_title: "Fnet - CTF Traffic Analysis Toolkit",
@@ -5460,10 +5464,9 @@
 
   /* --------------------------------------------------------------- menus */
   function closeMenus(restoreFocus = false) {
-    const active = document.activeElement;
     $$(".menu.open").forEach((item) => {
       const button = item.querySelector(".menu-btn");
-      if (restoreFocus && button && item.contains(active)) button.focus();
+      if (restoreFocus && button) button.focus();
       item.classList.remove("open");
       if (button) button.setAttribute("aria-expanded", "false");
     });
@@ -6094,7 +6097,7 @@
       "shiro_remember", "shiro_key", "shiro_enctype", "winrm_auth",
       "winrm_ntlm", "winrm_password", "winrm_port", "sql_regex",
       "sql_success", "sql_compare", "sql_time_threshold", "sql_char",
-      "sql_reverse", "sql_log", "keywords", "auto_regex", "post_only",
+      "sql_reverse", "sql_post_only", "sql_log", "keywords", "auto_regex", "post_only",
       "decode_aux", "wordlist"].forEach((id) => {
       const el = $("#" + id);
       if (!el) return;
@@ -6143,19 +6146,19 @@
 
     $$(".dropdown button[data-action]").forEach((button) => {
       button.addEventListener("click", () => {
+        closeMenus(true);
         handleAction(button.dataset.action, button.dataset);
-        closeMenus();
       });
     });
     $$(".dropdown button[data-setting]").forEach((button) => {
       button.addEventListener("click", () => {
-        closeMenus();
+        closeMenus(true);
         openSettingDialog(button.dataset.setting);
       });
     });
     $$(".dropdown button[data-plugin]").forEach((button) => {
       button.addEventListener("click", () => {
-        closeMenus();
+        closeMenus(true);
         runPlugin(button.dataset.plugin);
       });
     });
@@ -6675,8 +6678,12 @@
     if (resolve) resolve(result);
     const restore = modalReturnFocus;
     modalReturnFocus = null;
-    if (restore && restore.focus && document.contains(restore)) {
+    if (restore && restore.focus && document.contains(restore)
+        && !restore.disabled && restore.getClientRects().length > 0) {
       restore.focus({ preventScroll: true });
+    } else if (restore && restore.closest) {
+      const menuButton = restore.closest(".menu")?.querySelector(".menu-btn");
+      if (menuButton) menuButton.focus({ preventScroll: true });
     }
   }
 
