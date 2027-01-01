@@ -63,8 +63,8 @@ Fnet 是纯 Rust 实现的 CTF/流量取证工具（`rust/` Cargo workspace）�
 
 ## 测试、CI 与容器
 
-- `cd rust && cargo test --workspace --locked`：491 项测试（core 126、features 303、
-  web 47、cli 15），夹具位于 `tests/data/`。
+- `cd rust && cargo test --workspace --locked`：509 项测试（core 133、features 311、
+  web 47、cli 18），夹具位于 `tests/data/`。
 - CI：ubuntu-24.04 安装 `tshark` 后运行 `cargo test --workspace --locked`、release
   构建、CLI 冒烟；macOS arm64 / Windows x86_64 job 做 release 构建与 CLI 冒烟；
   Docker job 构建镜像并冒烟 `/api/health`；标签/手动触发发布 GHCR 镜像；

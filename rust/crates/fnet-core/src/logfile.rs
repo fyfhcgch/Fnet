@@ -16,6 +16,96 @@ use parking_lot::Mutex;
 use regex::Regex;
 use serde_json::Value;
 
+/// Small, fast non-cryptographic hasher for internal lookup maps.  The
+/// initial state is seeded per process so crafted log lines cannot force
+/// deterministic collisions, while keeping hashing of long field values cheap.
+pub struct FxHasher {
+    hash: u64,
+}
+
+static FX_SEED: OnceLock<u64> = OnceLock::new();
+
+fn fx_seed() -> u64 {
+    *FX_SEED.get_or_init(|| {
+        use std::hash::{BuildHasher, Hasher};
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u64(std::process::id() as u64);
+        hasher.finish()
+    })
+}
+
+impl Default for FxHasher {
+    fn default() -> Self {
+        Self { hash: fx_seed() }
+    }
+}
+
+const FX_K: u64 = 0x517cc1b727220a95;
+
+impl FxHasher {
+    #[inline]
+    fn add(&mut self, word: u64) {
+        self.hash = (self.hash.rotate_left(5) ^ word).wrapping_mul(FX_K);
+    }
+}
+
+impl std::hash::Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.hash
+    }
+
+    #[inline]
+    fn write(&mut self, mut bytes: &[u8]) {
+        while bytes.len() >= 8 {
+            let word = u64::from_ne_bytes(bytes[..8].try_into().unwrap());
+            self.add(word);
+            bytes = &bytes[8..];
+        }
+        if bytes.len() >= 4 {
+            let word = u32::from_ne_bytes(bytes[..4].try_into().unwrap()) as u64;
+            self.add(word);
+            bytes = &bytes[4..];
+        }
+        if bytes.len() >= 2 {
+            let word = u16::from_ne_bytes(bytes[..2].try_into().unwrap()) as u64;
+            self.add(word);
+            bytes = &bytes[2..];
+        }
+        if let Some(&byte) = bytes.first() {
+            self.add(byte as u64);
+        }
+    }
+
+    #[inline]
+    fn write_u8(&mut self, value: u8) {
+        self.add(value as u64);
+    }
+
+    #[inline]
+    fn write_u16(&mut self, value: u16) {
+        self.add(value as u64);
+    }
+
+    #[inline]
+    fn write_u32(&mut self, value: u32) {
+        self.add(value as u64);
+    }
+
+    #[inline]
+    fn write_u64(&mut self, value: u64) {
+        self.add(value);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, value: usize) {
+        self.add(value as u64);
+    }
+}
+
+pub type FxHashMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FxHasher>>;
+pub type FxHashSet<K> = HashSet<K, std::hash::BuildHasherDefault<FxHasher>>;
+
 pub const PCAP_SUFFIXES: &[&str] = &[".pcap", ".pcapng", ".cap", ".dmp", ".etl"];
 pub const LOG_SUFFIXES: &[&str] = &[
     ".log", ".txt", ".out", ".jsonl", ".ndjson", ".json", ".csv", ".tsv",
@@ -236,7 +326,7 @@ impl LogFile {
 
     fn compute_fields(&self) -> Vec<String> {
         let mut seen: Vec<String> = Vec::new();
-        let mut known: HashSet<&str> = HashSet::new();
+        let mut known: FxHashSet<&str> = FxHashSet::default();
         for record in &self.records {
             for (key, _) in record.fields.iter() {
                 if known.insert(key) {
@@ -301,7 +391,7 @@ impl LogFile {
     /// Level counts in first-seen order (matches Python's dict order).
     pub fn levels_ordered(&self) -> Vec<(String, usize)> {
         let mut counts: Vec<(String, usize)> = Vec::new();
-        let mut index: HashMap<&str, usize> = HashMap::new();
+        let mut index: FxHashMap<&str, usize> = FxHashMap::default();
         for record in &self.records {
             let name = if record.level.is_empty() {
                 "info"
@@ -325,7 +415,7 @@ impl LogFile {
     /// Source counts in first-seen order (matches Python's dict order).
     pub fn sources_ordered(&self) -> Vec<(String, usize)> {
         let mut counts: Vec<(String, usize)> = Vec::new();
-        let mut index: HashMap<&str, usize> = HashMap::new();
+        let mut index: FxHashMap<&str, usize> = FxHashMap::default();
         for record in &self.records {
             let name = if !record.source.is_empty() {
                 record.source.as_str()
@@ -524,24 +614,53 @@ fn is_normalized_key(key: &str) -> bool {
 
 /// ``"Client IP"`` / ``"ClientID"`` -> ``"client_ip"`` / ``"client_id"``.
 pub fn norm_key(label: &str) -> String {
-    let mut text = String::new();
-    let mut prev_sep = false;
-    for ch in label.trim().chars() {
-        if ch.is_ascii_alphanumeric() {
-            if ch.is_ascii_uppercase() {
-                let prev = text.chars().last();
-                if matches!(prev, Some(p) if p.is_ascii_lowercase() || p.is_ascii_digit()) {
-                    text.push('_');
+    let trimmed = label.trim();
+    if trimmed.is_ascii() {
+        let mut out = String::with_capacity(trimmed.len());
+        let mut prev_sep = false;
+        let mut prev: Option<u8> = None;
+        for &byte in trimmed.as_bytes() {
+            if byte.is_ascii_alphanumeric() {
+                if byte.is_ascii_uppercase()
+                    && matches!(prev, Some(p) if p.is_ascii_lowercase() || p.is_ascii_digit())
+                {
+                    out.push('_');
                 }
+                out.push(byte.to_ascii_lowercase() as char);
+                prev = Some(byte);
+                prev_sep = false;
+            } else if !prev_sep {
+                out.push('_');
+                prev_sep = true;
+                prev = Some(b'_');
             }
-            text.push(ch);
-            prev_sep = false;
-        } else if !prev_sep {
-            text.push('_');
-            prev_sep = true;
         }
+        let trimmed_out = out.trim_matches('_');
+        if trimmed_out.len() == out.len() {
+            out
+        } else {
+            trimmed_out.to_string()
+        }
+    } else {
+        let mut text = String::new();
+        let mut prev_sep = false;
+        for ch in trimmed.chars() {
+            if ch.is_ascii_alphanumeric() {
+                if ch.is_ascii_uppercase() {
+                    let prev = text.chars().last();
+                    if matches!(prev, Some(p) if p.is_ascii_lowercase() || p.is_ascii_digit()) {
+                        text.push('_');
+                    }
+                }
+                text.push(ch);
+                prev_sep = false;
+            } else if !prev_sep {
+                text.push('_');
+                prev_sep = true;
+            }
+        }
+        text.trim_matches('_').to_lowercase()
     }
-    text.trim_matches('_').to_lowercase()
 }
 
 fn boundary_ok(text: &str, start: usize, end: usize, is_bad: impl Fn(char) -> bool) -> bool {
@@ -550,10 +669,36 @@ fn boundary_ok(text: &str, start: usize, end: usize, is_bad: impl Fn(char) -> bo
     !before.map(&is_bad).unwrap_or(false) && !after.map(&is_bad).unwrap_or(false)
 }
 
-/// Ordered, de-duplicated IP addresses found in ``text``.
-pub fn extract_ips(text: &str) -> Vec<String> {
+/// Match ``(?:\d{1,3}\.){3}\d{1,3}`` at ``start`` (ASCII digit) with the
+/// regex crate's greedy, non-backtracking-at-this-start semantics.
+fn match_ipv4_at(bytes: &[u8], start: usize) -> Option<usize> {
+    let len = bytes.len();
+    let mut pos = start;
+    for _ in 0..3 {
+        let mut digits = 0usize;
+        while pos < len && bytes[pos].is_ascii_digit() && digits < 3 {
+            pos += 1;
+            digits += 1;
+        }
+        if digits == 0 || pos >= len || bytes[pos] != b'.' {
+            return None;
+        }
+        pos += 1;
+    }
+    let mut digits = 0usize;
+    while pos < len && bytes[pos].is_ascii_digit() && digits < 3 {
+        pos += 1;
+        digits += 1;
+    }
+    if digits == 0 {
+        return None;
+    }
+    Some(pos)
+}
+
+fn extract_ips_regex(text: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
-    let mut seen: HashSet<&str> = HashSet::new();
+    let mut seen: FxHashSet<&str> = FxHashSet::default();
     if text.contains('.') {
         for mat in ipv4_re().find_iter(text) {
             let value = mat.as_str();
@@ -584,6 +729,68 @@ pub fn extract_ips(text: &str) -> Vec<String> {
     found
 }
 
+/// Ordered, de-duplicated IP addresses found in ``text``.
+pub fn extract_ips(text: &str) -> Vec<String> {
+    if !text.is_ascii() {
+        return extract_ips_regex(text);
+    }
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut found: Vec<String> = Vec::new();
+    let mut colon_count = 0usize;
+    let mut double_colon = false;
+    let mut prev_colon = false;
+    let mut i = 0usize;
+    while i < len {
+        let b = bytes[i];
+        if b == b':' {
+            colon_count += 1;
+            if prev_colon {
+                double_colon = true;
+            }
+            prev_colon = true;
+            i += 1;
+            continue;
+        }
+        prev_colon = false;
+        if b.is_ascii_digit() {
+            if let Some(end) = match_ipv4_at(bytes, i) {
+                let before_bad = i > 0 && (bytes[i - 1].is_ascii_digit() || bytes[i - 1] == b'.');
+                let after_bad = end < len && (bytes[end].is_ascii_digit() || bytes[end] == b'.');
+                if !before_bad && !after_bad {
+                    let value = &text[i..end];
+                    if value.parse::<Ipv4Addr>().is_ok()
+                        && !found.iter().any(|existing| existing.as_str() == value)
+                    {
+                        found.push(value.to_string());
+                    }
+                }
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if colon_count >= 2 && (double_colon || colon_count >= 6) {
+        for mat in ipv6_re().find_iter(text) {
+            let value = mat.as_str();
+            if value.matches(':').count() < 2 {
+                continue;
+            }
+            let bad = |ch: char| ch == ':' || ch.is_ascii_hexdigit();
+            if !boundary_ok(text, mat.start(), mat.end(), bad) {
+                continue;
+            }
+            if value.parse::<Ipv6Addr>().is_ok()
+                && !found.iter().any(|existing| existing.as_str() == value)
+            {
+                found.push(value.to_string());
+            }
+        }
+    }
+    found
+}
+
 fn level_candidates(first: u8) -> &'static [usize] {
     match first {
         b'f' => &[0, 8, 9, 13],
@@ -604,36 +811,22 @@ fn level_from_ascii(text: &str) -> Option<&'static str> {
     let bytes = text.as_bytes();
     let len = bytes.len();
     let mut best: Option<usize> = None;
-    for (index, &byte) in bytes.iter().enumerate() {
-        let lowered = byte.to_ascii_lowercase();
+    for index in 0..len {
+        if index > 0 && bytes[index - 1].is_ascii_alphanumeric() {
+            continue;
+        }
+        let lowered = bytes[index].to_ascii_lowercase();
         for &word_index in level_candidates(lowered) {
             let (word, level) = LEVEL_WORDS[word_index];
             let word_bytes = word.as_bytes();
-            if index + word_bytes.len() > len {
+            let end = index + word_bytes.len();
+            if end > len {
                 continue;
             }
-            let matches = bytes[index..index + word_bytes.len()]
-                .iter()
-                .zip(word_bytes.iter())
-                .all(|(&b, &w)| b.to_ascii_lowercase() == w);
-            if !matches {
+            if !bytes[index..end].eq_ignore_ascii_case(word_bytes) {
                 continue;
             }
-            let before_bad = index > 0
-                && {
-                    let b = bytes[index - 1].to_ascii_lowercase();
-                    b.is_ascii_lowercase() || b.is_ascii_digit()
-                };
-            if before_bad {
-                continue;
-            }
-            let after_index = index + word_bytes.len();
-            let after_bad = after_index < len
-                && {
-                    let b = bytes[after_index].to_ascii_lowercase();
-                    b.is_ascii_lowercase() || b.is_ascii_digit()
-                };
-            if after_bad {
+            if end < len && bytes[end].is_ascii_alphanumeric() {
                 continue;
             }
             if best.map(|current| word_index < current).unwrap_or(true) {
@@ -695,6 +888,26 @@ fn digits_u32(bytes: &[u8], start: usize, len: usize) -> Option<u32> {
     Some(value)
 }
 
+fn push_fixed_digits(out: &mut String, value: u32, width: usize) {
+    let mut digits = [0u8; 10];
+    let mut n = 0usize;
+    let mut current = value;
+    loop {
+        digits[n] = b'0' + (current % 10) as u8;
+        n += 1;
+        current /= 10;
+        if current == 0 {
+            break;
+        }
+    }
+    for _ in n..width {
+        out.push('0');
+    }
+    for index in (0..n).rev() {
+        out.push(digits[index] as char);
+    }
+}
+
 fn parse_time_iso_fast(text: &str) -> Option<(String, Option<f64>)> {
     let bytes = text.as_bytes();
     if bytes.len() < 19 {
@@ -716,7 +929,7 @@ fn parse_time_iso_fast(text: &str) -> Option<(String, Option<f64>)> {
     let minute = digits_u32(bytes, 14, 2)?;
     let second = digits_u32(bytes, 17, 2)?;
     let date = chrono::NaiveDate::from_ymd_opt(year as i32, month, day)?;
-    chrono::NaiveTime::from_hms_opt(hour, minute, second)?;
+    let stamp = date.and_hms_opt(hour, minute, second)?;
     let mut pos = 19usize;
     let mut nanos = 0u32;
     if pos < bytes.len() && (bytes[pos] == b'.' || bytes[pos] == b',') {
@@ -759,16 +972,19 @@ fn parse_time_iso_fast(text: &str) -> Option<(String, Option<f64>)> {
         }
     }
     let _ = pos;
-    let seconds = date
-        .and_hms_opt(hour, minute, second)
-        .unwrap()
-        .and_utc()
-        .timestamp()
-        - offset_secs;
-    let display = format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
-        year, month, day, hour, minute, second
-    );
+    let seconds = stamp.and_utc().timestamp() - offset_secs;
+    let mut display = String::with_capacity(19);
+    push_fixed_digits(&mut display, year, 4);
+    display.push('-');
+    push_fixed_digits(&mut display, month, 2);
+    display.push('-');
+    push_fixed_digits(&mut display, day, 2);
+    display.push(' ');
+    push_fixed_digits(&mut display, hour, 2);
+    display.push(':');
+    push_fixed_digits(&mut display, minute, 2);
+    display.push(':');
+    push_fixed_digits(&mut display, second, 2);
     let epoch = seconds as f64 + nanos as f64 / 1e9;
     Some((display, Some(epoch)))
 }
@@ -913,10 +1129,6 @@ fn is_ws_byte(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
 }
 
-fn char_len_at(text: &str, pos: usize) -> usize {
-    text[pos..].chars().next().map(|ch| ch.len_utf8()).unwrap_or(1)
-}
-
 fn is_ws_at(text: &str, pos: usize) -> bool {
     let b = text.as_bytes()[pos];
     if b < 0x80 {
@@ -931,10 +1143,23 @@ fn is_ws_at(text: &str, pos: usize) -> bool {
 }
 
 fn skip_ws(text: &str, pos: usize) -> usize {
-    let len = text.len();
+    let bytes = text.as_bytes();
+    let len = bytes.len();
     let mut i = pos;
-    while i < len && is_ws_at(text, i) {
-        i += char_len_at(text, i);
+    while i < len {
+        let b = bytes[i];
+        if b < 0x80 {
+            if !is_ws_byte(b) {
+                break;
+            }
+            i += 1;
+        } else {
+            let ch = text[i..].chars().next().unwrap();
+            if !ch.is_whitespace() {
+                break;
+            }
+            i += ch.len_utf8();
+        }
     }
     i
 }
@@ -966,10 +1191,7 @@ fn label_colon_at(text: &str, start: usize) -> Option<(usize, usize)> {
             continue;
         }
         if is_ws_at(text, i) {
-            let mut w = i;
-            while w < len && is_ws_at(text, w) {
-                w += char_len_at(text, w);
-            }
+            let w = skip_ws(text, i);
             if w < len && bytes[w] == b':' && trimmed_end > start {
                 return Some((w, trimmed_end));
             }
@@ -1045,24 +1267,163 @@ fn is_url_label(label: &str) -> bool {
         .any(|item| item.eq_ignore_ascii_case(label))
 }
 
+fn build_message(bare: &str) -> String {
+    let has_delim = bare
+        .as_bytes()
+        .iter()
+        .any(|&b| matches!(b, b',' | b';' | b'|'));
+    if !has_delim {
+        return bare.trim().to_string();
+    }
+    let mut message = String::new();
+    for part in bare.split(|ch| matches!(ch, ',' | ';' | '|')) {
+        let trimmed = part.trim();
+        if !trimmed.is_empty() {
+            if !message.is_empty() {
+                message.push_str(", ");
+            }
+            message.push_str(trimmed);
+        }
+    }
+    message
+}
+
+fn build_message_owned(bare: String) -> String {
+    let has_delim = bare
+        .as_bytes()
+        .iter()
+        .any(|&b| matches!(b, b',' | b';' | b'|'));
+    if !has_delim {
+        let trimmed = bare.trim();
+        if trimmed.len() == bare.len() {
+            return bare;
+        }
+        return trimmed.to_string();
+    }
+    build_message(&bare)
+}
+
+fn eq_label_first(byte: u8) -> bool {
+    byte.is_ascii_alphabetic() || byte == b'_'
+}
+
+fn eq_label_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-')
+}
+
+fn match_eq_value(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
+    let len = bytes.len();
+    if start >= len {
+        return None;
+    }
+    let first = bytes[start];
+    if first == b'"' || first == b'\'' {
+        if let Some(rel) = bytes[start + 1..].iter().position(|&b| b == first) {
+            let close = start + 1 + rel;
+            return Some((close + 1, close + 1));
+        }
+    }
+    if is_ws_byte(first) {
+        return None;
+    }
+    let mut end = start + 1;
+    while end < len && !is_ws_byte(bytes[end]) {
+        end += 1;
+    }
+    Some((end, end))
+}
+
+fn eq_fields_ascii(text: &str, fields: &mut FieldMap, spans: &mut Vec<(usize, usize)>) {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut search = 0usize;
+    while search < len {
+        let Some(rel) = text[search..].find('=') else {
+            break;
+        };
+        let eq = search + rel;
+        let lower = eq.saturating_sub(33).max(search);
+        let mut pos = eq;
+        let mut start_opt: Option<usize> = None;
+        while pos > lower {
+            pos -= 1;
+            let b = bytes[pos];
+            if !eq_label_byte(b) {
+                break;
+            }
+            if eq_label_first(b) {
+                start_opt = Some(pos);
+            }
+        }
+        let Some(start) = start_opt else {
+            search = eq + 1;
+            continue;
+        };
+        if let Some((value_end, match_end)) = match_eq_value(bytes, eq + 1) {
+            if !(start > 0 && bytes[start - 1].is_ascii_alphanumeric()) {
+                let label = text[start..eq].trim();
+                let value = text[eq + 1..value_end]
+                    .trim()
+                    .trim_matches(|ch| ch == '"' || ch == '\'');
+                if !value.is_empty() && !is_url_label(label) {
+                    let key = norm_key(label);
+                    if !key.is_empty() && !key.bytes().all(|b| b.is_ascii_digit()) {
+                        if !fields.contains_key(&key) {
+                            fields.entries.push((key, value.to_string()));
+                        }
+                        spans.push((start, match_end));
+                    }
+                }
+            }
+            search = match_end;
+        } else {
+            search = eq + 1;
+        }
+    }
+}
+
 /// Extract ``key: value`` / ``key=value`` pairs and the bare message.
 pub fn kv_fields(text: &str) -> (FieldMap, String) {
     let mut fields = FieldMap::new();
     let mut spans: Vec<(usize, usize)> = Vec::new();
-    for (start, end, label, value) in find_kv_pairs(text) {
-        if value.is_empty() || is_url_label(label) {
-            continue;
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    if let Some(last_colon) = text.rfind(':') {
+        let mut pos = 0usize;
+        while pos < len {
+            let mut found_start = None;
+            let mut i = pos;
+            while i < len {
+                let b = bytes[i];
+                if b.is_ascii_alphabetic() && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) {
+                    found_start = Some(i);
+                    break;
+                }
+                i += 1;
+            }
+            let Some(start) = found_start else { break };
+            if start >= last_colon {
+                break;
+            }
+            if let Some((value_end, label, value)) = match_kv_at(text, start) {
+                if !value.is_empty() && !is_url_label(label) {
+                    let key = norm_key(label);
+                    if !key.is_empty() && !key.bytes().all(|b| b.is_ascii_digit()) {
+                        if !fields.contains_key(&key) {
+                            fields.entries.push((key, value.to_string()));
+                        }
+                        spans.push((start, value_end));
+                    }
+                }
+                pos = if value_end > start { value_end } else { start + 1 };
+            } else {
+                pos = start + 1;
+            }
         }
-        let key = norm_key(label);
-        if key.is_empty() || key.bytes().all(|b| b.is_ascii_digit()) {
-            continue;
-        }
-        if !fields.contains_key(&key) {
-            fields.entries.push((key, value.to_string()));
-        }
-        spans.push((start, end));
     }
-    if text.contains('=') {
+    if text.is_ascii() {
+        eq_fields_ascii(text, &mut fields, &mut spans);
+    } else if text.contains('=') {
         for caps in eq_re().captures_iter(text) {
             let whole = caps.get(0).unwrap();
             let start = whole.start();
@@ -1088,60 +1449,73 @@ pub fn kv_fields(text: &str) -> (FieldMap, String) {
             }
         }
     }
-    let bare = if spans.is_empty() {
-        text.to_string()
-    } else {
-        let mut ascending = spans.clone();
-        ascending.sort_unstable();
-        let non_overlapping = ascending.windows(2).all(|pair| pair[0].1 <= pair[1].0);
-        if non_overlapping {
-            let mut out = String::with_capacity(text.len() + ascending.len());
-            let mut cursor = 0usize;
-            for (start, end) in &ascending {
-                let s = (*start).min(text.len());
-                let e = (*end).min(text.len());
-                if cursor < s {
-                    out.push_str(&text[cursor..s]);
-                }
-                if s <= e {
-                    out.push(' ');
-                }
-                cursor = e.max(cursor);
-            }
-            if cursor < text.len() {
-                out.push_str(&text[cursor..]);
-            }
-            out
-        } else {
-            let mut bare = text.to_string();
-            let mut descending = spans.clone();
-            descending.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
-            for (start, end) in &descending {
-                let len = bare.len();
-                let s = (*start).min(len);
-                let e = (*end).min(len);
-                if s <= e {
-                    let mut next = String::with_capacity(len - (e - s) + 1);
-                    next.push_str(&bare[..s]);
-                    next.push(' ');
-                    next.push_str(&bare[e..]);
-                    bare = next;
-                }
-            }
-            bare
-        }
-    };
-    let mut message = String::new();
-    for part in bare.split(|ch| matches!(ch, ',' | ';' | '|')) {
-        let trimmed = part.trim();
-        if !trimmed.is_empty() {
-            if !message.is_empty() {
-                message.push_str(", ");
-            }
-            message.push_str(trimmed);
-        }
+    if spans.is_empty() {
+        return (fields, build_message(text));
     }
-    (fields, message)
+    spans.sort_unstable();
+    let non_overlapping = spans.windows(2).all(|pair| pair[0].1 <= pair[1].0);
+    let bare = if non_overlapping {
+        let mut has_content = false;
+        let mut cursor = 0usize;
+        for (start, end) in &spans {
+            let s = (*start).min(len);
+            let e = (*end).min(len);
+            if cursor < s
+                && bytes[cursor..s].iter().any(|&b| {
+                    !(is_ws_byte(b) || matches!(b, b',' | b';' | b'|'))
+                })
+            {
+                has_content = true;
+                break;
+            }
+            cursor = e.max(cursor);
+        }
+        if !has_content
+            && cursor < len
+            && bytes[cursor..].iter().any(|&b| {
+                !(is_ws_byte(b) || matches!(b, b',' | b';' | b'|'))
+            })
+        {
+            has_content = true;
+        }
+        if !has_content {
+            return (fields, String::new());
+        }
+        let mut out = String::with_capacity(text.len() + spans.len());
+        let mut cursor = 0usize;
+        for (start, end) in &spans {
+            let s = (*start).min(len);
+            let e = (*end).min(len);
+            if cursor < s {
+                out.push_str(&text[cursor..s]);
+            }
+            if s <= e {
+                out.push(' ');
+            }
+            cursor = e.max(cursor);
+        }
+        if cursor < len {
+            out.push_str(&text[cursor..]);
+        }
+        out
+    } else {
+        let mut bare = text.to_string();
+        spans.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+        for (start, end) in &spans {
+            let bare_len = bare.len();
+            let s = (*start).min(bare_len);
+            let e = (*end).min(bare_len);
+            if s <= e {
+                let mut next = String::with_capacity(bare_len - (e - s) + 1);
+                next.push_str(&bare[..s]);
+                next.push(' ');
+                next.push_str(&bare[e..]);
+                bare = next;
+            }
+        }
+        bare
+    };
+    (fields, build_message_owned(bare))
 }
 
 fn finish(mut record: LogRecord, message: String) -> LogRecord {
@@ -1278,12 +1652,6 @@ fn slice_after_time<'a>(line: &'a str, time_end: Option<usize>) -> &'a str {
     rest.trim()
 }
 
-fn push_default(fields: &mut FieldMap, key: &str, value: &str) {
-    if !fields.contains_key(key) {
-        fields.entries.push((key.to_string(), value.to_string()));
-    }
-}
-
 fn parse_ceph(raw: String, lineno: usize) -> LogRecord {
     let line = raw.as_str();
     let (time_end, time_text, epoch) = match find_iso_match(line) {
@@ -1303,11 +1671,15 @@ fn parse_ceph(raw: String, lineno: usize) -> LogRecord {
     } else {
         bare
     };
-    if let Some(value) = fields.get("client_ip").map(str::to_string) {
-        push_default(&mut fields, "ip", &value);
+    if !fields.contains_key("ip") {
+        if let Some(value) = fields.get("client_ip") {
+            fields.entries.push(("ip".to_string(), value.to_string()));
+        }
     }
-    if let Some(value) = fields.get("client_id").map(str::to_string) {
-        push_default(&mut fields, "user", &value);
+    if !fields.contains_key("user") {
+        if let Some(value) = fields.get("client_id") {
+            fields.entries.push(("user".to_string(), value.to_string()));
+        }
     }
     let record = LogRecord {
         line: lineno,
@@ -1503,8 +1875,10 @@ fn parse_apache(raw: String, lineno: usize) -> LogRecord {
     } else {
         request.to_string()
     };
-    if let Some(value) = fields.get("ip").map(str::to_string) {
-        push_default(&mut fields, "client_ip", &value);
+    if !fields.contains_key("client_ip") {
+        if let Some(value) = fields.get("ip") {
+            fields.entries.push(("client_ip".to_string(), value.to_string()));
+        }
     }
     let record = LogRecord {
         line: lineno,
@@ -2221,5 +2595,478 @@ mod tests {
     fn extract_ips_keeps_full_ipv6_addresses() {
         let ips = extract_ips("from 1:2:3:4:5:6:7:8 to 2001:db8::1");
         assert_eq!(ips, vec!["1:2:3:4:5:6:7:8", "2001:db8::1"]);
+    }
+
+    fn reference_level_from_ascii(text: &str) -> Option<&'static str> {
+        let bytes = text.as_bytes();
+        let len = bytes.len();
+        let mut best: Option<usize> = None;
+        for (index, &byte) in bytes.iter().enumerate() {
+            let lowered = byte.to_ascii_lowercase();
+            for &word_index in level_candidates(lowered) {
+                let (word, level) = LEVEL_WORDS[word_index];
+                let word_bytes = word.as_bytes();
+                if index + word_bytes.len() > len {
+                    continue;
+                }
+                let matches = bytes[index..index + word_bytes.len()]
+                    .iter()
+                    .zip(word_bytes.iter())
+                    .all(|(&b, &w)| b.to_ascii_lowercase() == w);
+                if !matches {
+                    continue;
+                }
+                let before_bad = index > 0
+                    && {
+                        let b = bytes[index - 1].to_ascii_lowercase();
+                        b.is_ascii_lowercase() || b.is_ascii_digit()
+                    };
+                if before_bad {
+                    continue;
+                }
+                let after_index = index + word_bytes.len();
+                let after_bad = after_index < len
+                    && {
+                        let b = bytes[after_index].to_ascii_lowercase();
+                        b.is_ascii_lowercase() || b.is_ascii_digit()
+                    };
+                if after_bad {
+                    continue;
+                }
+                if best.map(|current| word_index < current).unwrap_or(true) {
+                    best = Some(word_index);
+                    if word_index == 0 {
+                        return Some(level);
+                    }
+                }
+            }
+        }
+        best.map(|index| LEVEL_WORDS[index].1)
+    }
+
+    fn reference_norm_key(label: &str) -> String {
+        let mut text = String::new();
+        let mut prev_sep = false;
+        for ch in label.trim().chars() {
+            if ch.is_ascii_alphanumeric() {
+                if ch.is_ascii_uppercase() {
+                    let prev = text.chars().last();
+                    if matches!(prev, Some(p) if p.is_ascii_lowercase() || p.is_ascii_digit()) {
+                        text.push('_');
+                    }
+                }
+                text.push(ch);
+                prev_sep = false;
+            } else if !prev_sep {
+                text.push('_');
+                prev_sep = true;
+            }
+        }
+        text.trim_matches('_').to_lowercase()
+    }
+
+    fn reference_skip_ws(text: &str, pos: usize) -> usize {
+        let len = text.len();
+        let mut i = pos;
+        while i < len && is_ws_at(text, i) {
+            i += text[i..].chars().next().map(|ch| ch.len_utf8()).unwrap_or(1);
+        }
+        i
+    }
+
+    fn reference_label_colon_at(text: &str, start: usize) -> Option<(usize, usize)> {
+        let bytes = text.as_bytes();
+        let len = bytes.len();
+        let mut i = start;
+        let mut trimmed_end = start + 1;
+        while i < len {
+            let b = bytes[i];
+            if b == b':' {
+                if trimmed_end > start && trimmed_end - start <= 33 {
+                    return Some((i, trimmed_end));
+                }
+                return None;
+            }
+            if is_label_byte(b) {
+                if b != b' ' {
+                    if (i + 1) - start > 33 {
+                        return None;
+                    }
+                    trimmed_end = i + 1;
+                }
+                i += 1;
+                continue;
+            }
+            if is_ws_at(text, i) {
+                let mut w = i;
+                while w < len && is_ws_at(text, w) {
+                    w += text[w..].chars().next().map(|ch| ch.len_utf8()).unwrap_or(1);
+                }
+                if w < len && bytes[w] == b':' && trimmed_end > start {
+                    return Some((w, trimmed_end));
+                }
+                return None;
+            }
+            return None;
+        }
+        None
+    }
+
+    fn reference_match_kv_at<'a>(text: &'a str, start: usize) -> Option<(usize, &'a str, &'a str)> {
+        let (colon, label_end) = reference_label_colon_at(text, start)?;
+        let len = text.len();
+        let bytes = text.as_bytes();
+        let value_start = reference_skip_ws(text, colon + 1);
+        if value_start >= len {
+            return None;
+        }
+        if matches!(bytes[value_start], b',' | b';' | b'|') {
+            return None;
+        }
+        let mut t = value_start;
+        while t < len && !matches!(bytes[t], b',' | b';' | b'|') {
+            t += 1;
+        }
+        if t < len {
+            if bytes[t] != b',' {
+                return None;
+            }
+            let next = reference_skip_ws(text, t + 1);
+            if next >= len
+                || !bytes[next].is_ascii_alphabetic()
+                || reference_label_colon_at(text, next).is_none()
+            {
+                return None;
+            }
+        }
+        let trimmed = text[value_start..t].trim_end();
+        let value_end = value_start + trimmed.len();
+        Some((value_end, &text[start..label_end], trimmed))
+    }
+
+    fn reference_kv_fields(text: &str) -> (FieldMap, String) {
+        let mut fields = FieldMap::new();
+        let mut spans: Vec<(usize, usize)> = Vec::new();
+        let bytes = text.as_bytes();
+        let len = bytes.len();
+        let mut pos = 0usize;
+        while pos < len {
+            let mut found_start = None;
+            let mut i = pos;
+            while i < len {
+                let b = bytes[i];
+                if b.is_ascii_alphabetic() && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) {
+                    found_start = Some(i);
+                    break;
+                }
+                i += 1;
+            }
+            let Some(start) = found_start else { break };
+            if let Some((value_end, label, value)) = reference_match_kv_at(text, start) {
+                if !value.is_empty() && !is_url_label(label) {
+                    let key = reference_norm_key(label);
+                    if !key.is_empty() && !key.bytes().all(|b| b.is_ascii_digit()) {
+                        if !fields.contains_key(&key) {
+                            fields.entries.push((key, value.to_string()));
+                        }
+                        spans.push((start, value_end));
+                    }
+                }
+                pos = if value_end > start { value_end } else { start + 1 };
+            } else {
+                pos = start + 1;
+            }
+        }
+        if text.contains('=') {
+            for caps in eq_re().captures_iter(text) {
+                let whole = caps.get(0).unwrap();
+                let start = whole.start();
+                if start > 0 && text.as_bytes()[start - 1].is_ascii_alphanumeric() {
+                    continue;
+                }
+                let label = caps.get(1).unwrap().as_str().trim();
+                let value = caps
+                    .get(2)
+                    .unwrap()
+                    .as_str()
+                    .trim()
+                    .trim_matches(|ch| ch == '"' || ch == '\'');
+                if value.is_empty() || is_url_label(label) {
+                    continue;
+                }
+                let key = reference_norm_key(label);
+                if !key.is_empty() && !key.bytes().all(|b| b.is_ascii_digit()) {
+                    if !fields.contains_key(&key) {
+                        fields.entries.push((key, value.to_string()));
+                    }
+                    spans.push((start, whole.end()));
+                }
+            }
+        }
+        let bare = if spans.is_empty() {
+            text.to_string()
+        } else {
+            let mut ascending = spans.clone();
+            ascending.sort_unstable();
+            let non_overlapping = ascending.windows(2).all(|pair| pair[0].1 <= pair[1].0);
+            if non_overlapping {
+                let mut out = String::with_capacity(text.len() + ascending.len());
+                let mut cursor = 0usize;
+                for (start, end) in &ascending {
+                    let s = (*start).min(text.len());
+                    let e = (*end).min(text.len());
+                    if cursor < s {
+                        out.push_str(&text[cursor..s]);
+                    }
+                    if s <= e {
+                        out.push(' ');
+                    }
+                    cursor = e.max(cursor);
+                }
+                if cursor < text.len() {
+                    out.push_str(&text[cursor..]);
+                }
+                out
+            } else {
+                let mut bare = text.to_string();
+                let mut descending = spans.clone();
+                descending.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+                for (start, end) in &descending {
+                    let len = bare.len();
+                    let s = (*start).min(len);
+                    let e = (*end).min(len);
+                    if s <= e {
+                        let mut next = String::with_capacity(len - (e - s) + 1);
+                        next.push_str(&bare[..s]);
+                        next.push(' ');
+                        next.push_str(&bare[e..]);
+                        bare = next;
+                    }
+                }
+                bare
+            }
+        };
+        let mut message = String::new();
+        for part in bare.split(|ch| matches!(ch, ',' | ';' | '|')) {
+            let trimmed = part.trim();
+            if !trimmed.is_empty() {
+                if !message.is_empty() {
+                    message.push_str(", ");
+                }
+                message.push_str(trimmed);
+            }
+        }
+        (fields, message)
+    }
+
+    fn lcg_next(state: &mut u64) -> u64 {
+        *state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        *state >> 33
+    }
+
+    #[test]
+    fn manual_ipv4_matches_regex_reference_on_ascii_corpus() {
+        let samples = [
+            "from 10.0.0.1 to 10.0.0.2 and 2001:db8::1",
+            "1.2.3.4.5.6.7",
+            "1234.5.6.7",
+            "1.2.3.4567",
+            "999.1.1.1 256.1.1.1 1.2.3.4",
+            "01.2.3.4 1.02.3.4 1.2.3.04 0.0.0.0 255.255.255.255",
+            "a1.2.3.4b 1.2.3.4:80 (1.2.3.4) [1.2.3.4]",
+            "1:2:3:4:5:6:7:8 2001:db8::1 ::1 1.2.3.4",
+            "2026-01-15T09:00:01.000137+0000 ceph: 1 10.0.6.6:6800/1006",
+        ];
+        for sample in samples {
+            assert_eq!(extract_ips(sample), extract_ips_regex(sample), "sample={sample}");
+        }
+        let alphabet: Vec<char> = "0123456789.:abcdefABCDEFgxyz -_[]()".chars().collect();
+        let mut state = 0x1234_5678_9abc_def0u64;
+        for _ in 0..2000 {
+            let len = (lcg_next(&mut state) % 70) as usize;
+            let mut text = String::new();
+            for _ in 0..len {
+                let index = (lcg_next(&mut state) as usize) % alphabet.len();
+                text.push(alphabet[index]);
+            }
+            assert_eq!(
+                extract_ips(&text),
+                extract_ips_regex(&text),
+                "text={text:?}"
+            );
+        }
+        assert_eq!(
+            extract_ips("from ١1.2.3.4 and 1.2.3.4"),
+            extract_ips_regex("from ١1.2.3.4 and 1.2.3.4")
+        );
+    }
+
+    #[test]
+    fn level_ascii_matches_reference_on_corpus() {
+        let samples = [
+            "Failed password for root",
+            "ERROR something",
+            "debug trace",
+            "all good",
+            "fatal",
+            "critical crit",
+            "xerror error",
+            "timed out",
+            "timeout",
+            "unauthorized",
+            "Invalid user",
+            "WARN",
+            "err",
+            "panic: fail",
+        ];
+        for sample in samples {
+            assert_eq!(level_from_text(sample), level_from_ascii(sample).unwrap_or("").to_string());
+            assert_eq!(
+                level_from_text(sample),
+                reference_level_from_ascii(sample).unwrap_or("").to_string(),
+                "sample={sample}"
+            );
+        }
+        let alphabet: Vec<char> = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ._-"
+            .chars()
+            .collect();
+        let words = ["fatal", "error", "failed", "invalid", "warn", "debug", "timed out", "trace", "crit", "emerg"];
+        let mut state = 0xfeed_face_dead_beefu64;
+        for _ in 0..2000 {
+            let len = (lcg_next(&mut state) % 40) as usize;
+            let mut text = String::new();
+            for _ in 0..len {
+                if lcg_next(&mut state) % 7 == 0 {
+                    text.push_str(words[(lcg_next(&mut state) as usize) % words.len()]);
+                } else {
+                    let index = (lcg_next(&mut state) as usize) % alphabet.len();
+                    text.push(alphabet[index]);
+                }
+            }
+            assert_eq!(
+                level_from_ascii(&text),
+                reference_level_from_ascii(&text),
+                "text={text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn norm_key_ascii_matches_reference() {
+        let samples = [
+            "Client IP",
+            "ClientID",
+            "  @timestamp ",
+            "user-agent",
+            "a1B",
+            "AB",
+            "_A",
+            "a_A",
+            "A__B",
+            "HTTP_STATUS",
+            "x",
+            "123",
+            "a.b/c-d",
+        ];
+        for sample in samples {
+            assert_eq!(norm_key(sample), reference_norm_key(sample), "sample={sample}");
+        }
+        let alphabet: Vec<char> =
+            "abcXYZ0123 _.-/@#\t".chars().collect();
+        let mut state = 0x0bad_c0de_1234_5678u64;
+        for _ in 0..2000 {
+            let len = (lcg_next(&mut state) % 20) as usize;
+            let mut text = String::new();
+            for _ in 0..len {
+                let index = (lcg_next(&mut state) as usize) % alphabet.len();
+                text.push(alphabet[index]);
+            }
+            assert_eq!(norm_key(&text), reference_norm_key(&text), "text={text:?}");
+        }
+    }
+
+    #[test]
+    fn kv_fields_matches_reference_on_corpus() {
+        let samples = [
+            "1 2026-01-15T09:00:01.000137+0000 client.admin 1 : cluster [WRN] auth: user user1 failed to authenticate from 203.0.113.2",
+            "sshd[1003]: Failed password for invalid user admin3 from 203.0.113.4 port 40003 ssh2",
+            "web01 nginx: 10.0.4.4 - - [15/Jan/2026:09:00:04 +0000] \"GET /api/v1/item/4?q=flag%7Bbench%7D HTTP/1.1\" 200 516 \"-\" \"curl/8.0\"",
+            "web01 kernel: audit: type=1400 cmd=curl http://198.51.100.5/x.sh user=user5 flag{bench_log_5}",
+            "ceph: 1234567.890: 1 : cluster [INF] 10.0.0.1 ClientIP: 10.0.0.5, ClientId: admin, Key: Invalid key, Event: foo",
+            "a=b c=\"quoted value\" d='single quote' e=\"unterminated f=\"\" g=''",
+            "a=",
+            "a= b=c",
+            "x1=y1 X_Y=z HTTP://example.com/a:b=1",
+            "prefix_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=value",
+            "user=alice, ip=10.0.0.1; msg=hello|status=ok",
+            "key: value, other: value2, third: x",
+            "key:value1;other:value2",
+            "label with spaces : value",
+            "label\t: value",
+            "=empty",
+            "url=http://x.y/z?q=1",
+        ];
+        for sample in samples {
+            let got = kv_fields(sample);
+            let expected = reference_kv_fields(sample);
+            assert_eq!(got.0, expected.0, "fields sample={sample:?}");
+            assert_eq!(got.1, expected.1, "message sample={sample:?}");
+        }
+        let tokens = [
+            "a", "b", "key", "user", "x1", "_z", ":", "=", ",", ";", "|", " ", "  ", "\t",
+            "\"", "'", "v", "val", "http", "://", "10.0.0.1", "A", "B", ".", "-", "\u{3000}",
+        ];
+        let mut state = 0x5555_aaaa_3333_ccccu64;
+        for _ in 0..3000 {
+            let parts = (lcg_next(&mut state) % 8) as usize;
+            let mut text = String::new();
+            for _ in 0..parts {
+                let index = (lcg_next(&mut state) as usize) % tokens.len();
+                text.push_str(tokens[index]);
+            }
+            let got = kv_fields(&text);
+            let expected = reference_kv_fields(&text);
+            assert_eq!(got.0, expected.0, "fields text={text:?}");
+            assert_eq!(got.1, expected.1, "message text={text:?}");
+        }
+    }
+
+    #[test]
+    fn skip_ws_matches_reference_on_unicode() {
+        let samples = ["", "   x", "\t\n x", "\u{3000} x", "\u{00a0}\u{2003}y", "x y"];
+        for sample in samples {
+            for pos in 0..=sample.len() {
+                if sample.is_char_boundary(pos) {
+                    assert_eq!(skip_ws(sample, pos), reference_skip_ws(sample, pos), "sample={sample:?} pos={pos}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn parse_time_fast_path_matches_slow_path_many_dates() {
+        let mut state = 0x1111_2222_3333_4444u64;
+        let offsets = ["", "Z", "+00:00", "-0700", "+0530", "+01:30"];
+        for _ in 0..1500 {
+            let year = 1 + (lcg_next(&mut state) % 9999) as u32;
+            let month = (lcg_next(&mut state) % 14) as u32;
+            let day = (lcg_next(&mut state) % 33) as u32;
+            let hour = (lcg_next(&mut state) % 26) as u32;
+            let minute = (lcg_next(&mut state) % 61) as u32;
+            let second = (lcg_next(&mut state) % 61) as u32;
+            let frac = lcg_next(&mut state) % 4;
+            let offset = offsets[(lcg_next(&mut state) as usize) % offsets.len()];
+            let frac_text = match frac {
+                0 => String::new(),
+                1 => ".5".to_string(),
+                2 => format!(".{:06}", lcg_next(&mut state) % 1_000_000),
+                _ => format!(".{:03}", lcg_next(&mut state) % 1000),
+            };
+            let sample = format!(
+                "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}{frac_text}{offset}"
+            );
+            let trimmed = sample.trim().trim_matches(|ch| ch == '[' || ch == ']');
+            assert_eq!(parse_time(&sample), parse_time_slow(trimmed), "sample={sample}");
+        }
     }
 }
