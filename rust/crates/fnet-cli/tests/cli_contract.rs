@@ -1016,6 +1016,10 @@ fn mcp_stdio_cli_handles_initialize_tools_and_analyze() {
                 "job_id": "0123456789abcdef"
             }}
         }),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 14, "method": "tools/call",
+            "params": {"name": "get_stats", "arguments": {"sub": "hierarchy"}}
+        }),
     ];
     let mut child = Command::new(env!("CARGO_BIN_EXE_fnet"))
         .current_dir(repo_root())
@@ -1079,7 +1083,8 @@ fn mcp_stdio_cli_handles_initialize_tools_and_analyze() {
             "decode",
             "get_topology",
             "get_annotations",
-            "set_annotation"
+            "set_annotation",
+            "get_stats"
         ]
     );
 
@@ -1186,4 +1191,18 @@ fn mcp_stdio_cli_handles_initialize_tools_and_analyze() {
     assert_eq!(by_id(13)["result"]["isError"], true);
     assert_eq!(missing_job["ok"], false);
     assert_eq!(missing_job["error"], "任务不存在");
+
+    let stats: Value = serde_json::from_str(
+        by_id(14)["result"]["content"][0]["text"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(by_id(14)["result"]["isError"], false);
+    assert_eq!(stats, by_id(14)["result"]["structuredContent"]);
+    assert_eq!(stats["ok"], true, "{stats}");
+    assert_eq!(stats["kind"], "log");
+    assert!(stats["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["label"] == "info" && item["frames"] == 2));
 }

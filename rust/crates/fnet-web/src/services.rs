@@ -2300,6 +2300,107 @@ pub fn log_timeline_packets(
 }
 
 // ---------------------------------------------------------------------------
+// Shared stats dispatch (POST /api/action action=stats and MCP get_stats)
+// ---------------------------------------------------------------------------
+
+pub const PCAP_STATS_SUBS: &[&str] = &[
+    "ports",
+    "http_uri",
+    "ip",
+    "hierarchy",
+    "timeline",
+    "topology",
+    "protocol",
+    "timeline_packets",
+];
+pub const LOG_STATS_SUBS: &[&str] = &[
+    "timeline",
+    "hierarchy",
+    "ip",
+    "entities",
+    "topology",
+    "protocol",
+    "timeline_packets",
+];
+pub const STATS_SUBS: &[&str] = &[
+    "ports",
+    "http_uri",
+    "ip",
+    "hierarchy",
+    "timeline",
+    "topology",
+    "protocol",
+    "timeline_packets",
+    "entities",
+];
+
+pub enum StatsOutcome {
+    Payload(Value),
+    LogUnsupported,
+    UnknownSub,
+}
+
+pub fn stats_action(pcap: &str, data: &Map<String, Value>, toolbox: &ToolBox) -> StatsOutcome {
+    let sub = crate::value_text(data.get("sub"));
+    if logfile::is_log_input(pcap) {
+        let result = match sub.as_str() {
+            "timeline" => log_timeline(pcap, crate::parse_int_value(data.get("buckets"), 60)),
+            "hierarchy" => log_level_hierarchy(pcap),
+            "ip" => log_top_entities(pcap, crate::parse_int_value(data.get("limit"), 20)),
+            "entities" => {
+                let dimension = crate::value_text(data.get("dimension"));
+                let limit = crate::parse_int_value(data.get("limit"), 50);
+                let success_regex = crate::value_text(data.get("success_regex"));
+                let fail_regex = crate::value_text(data.get("fail_regex"));
+                let subnet = data.get("subnet_prefix");
+                log_entity_stats(pcap, &dimension, limit, &success_regex, subnet, &fail_regex)
+            }
+            "topology" => log_topology(pcap),
+            "protocol" => log_protocol_detail(
+                pcap,
+                &crate::value_text(data.get("protocol")),
+                crate::parse_int_value(data.get("limit"), 300),
+            ),
+            "timeline_packets" => log_timeline_packets(
+                pcap,
+                data.get("start"),
+                data.get("end"),
+                crate::parse_int_value(data.get("limit"), 200),
+            ),
+            _ => return StatsOutcome::LogUnsupported,
+        };
+        return StatsOutcome::Payload(result);
+    }
+    let result = match sub.as_str() {
+        "ports" => port_scan(pcap, toolbox),
+        "http_uri" => http_uri_stats(pcap, toolbox),
+        "ip" => ip_conversations(pcap, toolbox),
+        "hierarchy" => protocol_hierarchy(pcap, toolbox),
+        "timeline" => traffic_timeline(
+            pcap,
+            toolbox,
+            crate::parse_int_value(data.get("buckets"), 60),
+        ),
+        "topology" => session_topology(pcap, toolbox),
+        "protocol" => protocol_detail(
+            pcap,
+            toolbox,
+            &crate::value_text(data.get("protocol")),
+            crate::parse_int_value(data.get("limit"), 300),
+        ),
+        "timeline_packets" => timeline_packets(
+            pcap,
+            toolbox,
+            data.get("start"),
+            data.get("end"),
+            crate::parse_int_value(data.get("limit"), 200),
+        ),
+        _ => return StatsOutcome::UnknownSub,
+    };
+    StatsOutcome::Payload(result)
+}
+
+// ---------------------------------------------------------------------------
 // Network topology (compact endpoint graph)
 // ---------------------------------------------------------------------------
 
