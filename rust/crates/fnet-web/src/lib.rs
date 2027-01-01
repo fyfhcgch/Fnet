@@ -2451,6 +2451,63 @@ async fn packet_endpoint(
     .await
 }
 
+async fn stream_endpoint(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(resp) = require_token(&state, &headers, &query) {
+        return resp;
+    }
+    let job_id = query.get("job").cloned().unwrap_or_default();
+    let Some(frame) = services::clamp_frame_str(query.get("frame").map(String::as_str).unwrap_or("")) else {
+        return error_response(StatusCode::BAD_REQUEST, "帧号无效");
+    };
+    let format = query
+        .get("format")
+        .map(|value| value.trim().to_lowercase())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "ascii".into());
+    if format != "ascii" && format != "raw" {
+        return error_response(StatusCode::BAD_REQUEST, "format 仅支持 ascii 或 raw");
+    }
+    run_blocking(move || {
+        let Some(pcap) = state.jobs.pcap_for(&job_id).filter(|path| !path.is_empty()) else {
+            return error_response(StatusCode::NOT_FOUND, "任务不存在或流量包已被删除");
+        };
+        if !Path::new(&pcap).is_file() {
+            return error_response(StatusCode::NOT_FOUND, "任务不存在或流量包已被删除");
+        }
+        let result = services::follow_stream(&pcap, frame, &state.toolbox, &format);
+        if result.get("ok").and_then(Value::as_bool) != Some(true) {
+            let message = result
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("读取流失败");
+            let status = if result.get("reason").and_then(Value::as_str) == Some("frame_not_found") {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            return error_response(status, message);
+        }
+        json_reply(json!({
+            "ok": true,
+            "job": job_id,
+            "frame": frame,
+            "protocol": result.get("protocol").cloned().unwrap_or(Value::Null),
+            "stream": result.get("stream").cloned().unwrap_or(Value::Null),
+            "format": result.get("format").cloned().unwrap_or(Value::Null),
+            "encoding": result.get("encoding").cloned().unwrap_or(Value::Null),
+            "text": result.get("text").and_then(Value::as_str).unwrap_or(""),
+            "truncated": result.get("truncated").and_then(Value::as_bool).unwrap_or(false),
+            "bytes": result.get("bytes").and_then(Value::as_u64).unwrap_or(0),
+            "limit": result.get("limit").and_then(Value::as_u64).unwrap_or(services::MAX_FOLLOW_BYTES as u64),
+        }))
+    })
+    .await
+}
+
 // ---------------------------------------------------------------------------
 // Compare / batch / topology / annotations
 // ---------------------------------------------------------------------------
@@ -5074,6 +5131,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/findings", get(findings_endpoint))
         .route("/api/report", get(report_endpoint))
         .route("/api/packet", get(packet_endpoint))
+        .route("/api/stream", get(stream_endpoint))
         .route("/api/log", get(log_endpoint))
         .route("/api/compare", get(compare_endpoint))
         .route("/api/topology", get(topology_endpoint))
@@ -8001,6 +8059,97 @@ mod tests {
             hints["sources"]["session_key"],
             "上次 SMB3 解密（smb3_keys.txt）"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stream_endpoint_truncates_large_follow_output() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (dir, _state) = test_state();
+        let capture = dir.path().join("large-stream.pcap");
+        write_pcap(
+            &capture,
+            &[(
+                1,
+                tcp_ip_packet(
+                    [10, 0, 0, 1],
+                    [10, 0, 0, 2],
+                    40000,
+                    80,
+                    1000,
+                    0,
+                    b"GET / HTTP/1.1\r\n\r\n",
+                ),
+            )],
+        );
+        let stub = dir.path().join("stub-tshark");
+        let script = r#"#!/bin/sh
+case "$*" in
+  *"frame.protocols"*)
+    printf '1\teth:ip:tcp\n'
+    ;;
+  *" -T fields "*)
+    printf '0\t\n'
+    ;;
+  *"follow,tcp,ascii,0")
+    head -c 5000000 /dev/zero | tr '\0' 'a'
+    ;;
+esac
+"#;
+        fs::write(&stub, script).unwrap();
+        let mut perms = fs::metadata(&stub).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&stub, perms).unwrap();
+        let mut config = Config::new(Some(dir.path().join("config.ini")));
+        config.set("tshark", &stub.to_string_lossy(), "paths");
+        config.set("tshark_protocol_prefilter", "false", "config");
+        config.set("tshark_cache", "false", "config");
+        let config = Arc::new(config);
+        let toolbox = ToolBox::new(config.clone());
+        let jobs = JobManager::with_handlers(
+            config.clone(),
+            toolbox.clone(),
+            Arc::new(handler_registry()),
+        )
+        .with_cache_dir(dir.path().join("cache"));
+        let state = AppState::new(config, toolbox, jobs).with_token("test-token");
+        let job = state
+            .jobs
+            .create(
+                &capture.to_string_lossy(),
+                &["checkBox_10".to_string()],
+                Map::new(),
+                1,
+            )
+            .unwrap();
+        let job_id = job.lock().id.clone();
+        let router = build_router(state);
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/stream?job={job_id}&frame=1"))
+                    .header("X-Fnet-Token", "test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["job"], job_id);
+        assert_eq!(body["frame"], 1);
+        assert_eq!(body["protocol"], "tcp");
+        assert_eq!(body["stream"], 0);
+        assert_eq!(body["format"], "ascii");
+        assert_eq!(body["truncated"], true);
+        assert_eq!(body["bytes"], 4 * 1024 * 1024);
+        assert_eq!(body["limit"], 4 * 1024 * 1024);
+        let text = body["text"].as_str().unwrap();
+        assert_eq!(text.len(), 4 * 1024 * 1024);
+        assert!(text.bytes().all(|byte| byte == b'a'));
     }
 
     #[test]

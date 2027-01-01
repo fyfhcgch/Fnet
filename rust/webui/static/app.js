@@ -308,6 +308,18 @@
       packet_col_frame: "帧", packet_col_time: "时间", packet_col_protocol: "协议",
       packet_col_summary: "摘要", packet_col_length: "长度",
       packet_no_neighbors: "没有上下文帧", packet_no_detail: "（没有详细解码输出）",
+      packet_stream: "跟随流", packet_stream_title: "跟随流",
+      packet_stream_loading: "正在读取流内容…",
+      packet_stream_failed: "读取流失败", packet_stream_retry: "重试",
+      packet_stream_ascii: "ASCII 文本", packet_stream_raw: "Raw（十六进制）",
+      packet_stream_number: "流编号", packet_stream_bytes: "共 {bytes} 字节",
+      packet_stream_truncated: "流内容过长，已截断（仅显示前 {limit}）。",
+      packet_stream_empty: "流中没有数据。",
+      packet_stream_copy: "复制", packet_stream_download: "下载 .txt",
+      packet_stream_copied: "流内容已复制到剪贴板",
+      packet_stream_copy_failed: "复制失败，请手动选择文本",
+      packet_stream_downloaded: "流内容已下载",
+      packet_stream_content_label: "流内容",
       live_title: "实时抓包", live_interface: "网卡",
       live_filter: "抓包过滤器（BPF，可留空）", live_name: "文件名标签（可选）",
       live_analyze: "停止后立即分析", live_start: "开始", live_stop: "停止",
@@ -654,6 +666,18 @@
       packet_col_frame: "Frame", packet_col_time: "Time", packet_col_protocol: "Protocol",
       packet_col_summary: "Summary", packet_col_length: "Length",
       packet_no_neighbors: "No context frames", packet_no_detail: "(no detailed decode output)",
+      packet_stream: "Follow stream", packet_stream_title: "Follow stream",
+      packet_stream_loading: "Loading stream content…",
+      packet_stream_failed: "Failed to read stream", packet_stream_retry: "Retry",
+      packet_stream_ascii: "ASCII text", packet_stream_raw: "Raw (hex)",
+      packet_stream_number: "Stream", packet_stream_bytes: "{bytes} bytes",
+      packet_stream_truncated: "Stream content is too long and was truncated (showing the first {limit}).",
+      packet_stream_empty: "The stream contains no data.",
+      packet_stream_copy: "Copy", packet_stream_download: "Download .txt",
+      packet_stream_copied: "Stream content copied to clipboard",
+      packet_stream_copy_failed: "Copy failed; select the text manually",
+      packet_stream_downloaded: "Stream content downloaded",
+      packet_stream_content_label: "Stream content",
       live_title: "Live capture", live_interface: "Interface",
       live_filter: "Capture filter (BPF, optional)", live_name: "File name tag (optional)",
       live_analyze: "Analyze after stopping", live_start: "Start", live_stop: "Stop",
@@ -846,6 +870,7 @@
         renderEntityStats(state.viz.entityData);
       }
     }
+    if (packetState.stream) renderPacketStream();
     updateStatusBar();
   }
 
@@ -5319,7 +5344,7 @@
   }
 
   /* ------------------------------------------------------------ packets */
-  const packetState = { job: null, frame: 0, wireshark: false, range: [1, 1] };
+  const packetState = { job: null, frame: 0, wireshark: false, range: [1, 1], stream: null };
 
   function packetJob() {
     return state.jobId || state.findingsJob || "";
@@ -5327,10 +5352,14 @@
 
   let packetReturnFocus = null;
   let packetRequestSeq = 0;
+  let packetStreamSeq = 0;
 
   function closePacket() {
     const modal = $("#packet-modal");
     if (!modal || modal.classList.contains("hidden")) return;
+    packetStreamSeq += 1;
+    packetState.stream = null;
+    renderPacketStream();
     modal.classList.add("hidden");
     syncBackgroundInert();
     const restore = packetReturnFocus;
@@ -5346,6 +5375,9 @@
     if (!job) { toast(msg("请先运行或选择一个分析任务", "Run or select an analysis job first"), "warn"); return; }
     if (!number) return;
     const requestSeq = ++packetRequestSeq;
+    packetStreamSeq += 1;
+    packetState.stream = null;
+    renderPacketStream();
     try {
       const data = await api(
         `/api/packet?job=${encodeURIComponent(job)}&frame=${number}&context=2`);
@@ -5458,9 +5490,132 @@
     }
   }
 
+  async function followPacketStream() {
+    const job = packetState.job || packetJob();
+    const frame = packetState.frame;
+    if (!job || !frame) return;
+    const seq = ++packetStreamSeq;
+    packetState.stream = { status: "loading" };
+    renderPacketStream();
+    try {
+      const data = await api(
+        `/api/stream?job=${encodeURIComponent(job)}&frame=${frame}&format=ascii`);
+      if (seq !== packetStreamSeq) return;
+      packetState.stream = { status: "ready", data };
+    } catch (error) {
+      if (seq !== packetStreamSeq) return;
+      packetState.stream = { status: "error", message: error.message || "" };
+    }
+    renderPacketStream();
+  }
+
+  function renderPacketStream() {
+    const body = $("#packet-body");
+    if (!body) return;
+    let panel = $("#packet-stream-panel", body);
+    const stream = packetState.stream;
+    if (!stream) {
+      if (panel) panel.remove();
+      return;
+    }
+    const hadFocus = !!(panel && panel.contains(document.activeElement));
+    if (!panel) {
+      panel = document.createElement("section");
+      panel.id = "packet-stream-panel";
+      panel.className = "stream-panel";
+      panel.tabIndex = -1;
+      body.appendChild(panel);
+    }
+    panel.setAttribute("aria-label", t("packet_stream_title"));
+    const head = `<div class="stream-head"><strong>${esc(t("packet_stream_title"))}</strong></div>`;
+    if (stream.status === "loading") {
+      panel.setAttribute("aria-busy", "true");
+      panel.innerHTML = `${head}<div class="stream-status" role="status">${esc(t("packet_stream_loading"))}</div>`;
+    } else if (stream.status === "error") {
+      panel.removeAttribute("aria-busy");
+      panel.innerHTML = `${head}`
+        + `<div class="stream-error" role="alert">${esc(t("packet_stream_failed"))}：${esc(stream.message || "")}</div>`
+        + `<div class="stream-actions"><button type="button" class="ghost small" data-stream-action="retry">${esc(t("packet_stream_retry"))}</button></div>`;
+    } else {
+      panel.removeAttribute("aria-busy");
+      const data = stream.data || {};
+      const protocol = String(data.protocol || "").toUpperCase() || "TCP/UDP";
+      const streamNo = data.stream ?? "";
+      const formatLabel = data.format === "raw" ? t("packet_stream_raw") : t("packet_stream_ascii");
+      const bytes = Number(data.bytes) || 0;
+      const limit = Number(data.limit) || 0;
+      const heading = `${t("packet_stream_title")} · ${protocol} · ${t("packet_stream_number")} ${streamNo}`;
+      const meta = [
+        formatLabel,
+        t("packet_stream_bytes").replace("{bytes}", String(bytes)),
+      ].join(" · ");
+      const truncated = data.truncated
+        ? `<div class="stream-warn" role="status">${esc(t("packet_stream_truncated").replace("{limit}", fmtSize(limit) || String(limit)))}</div>`
+        : "";
+      panel.innerHTML = `<div class="stream-head"><strong>${esc(heading)}</strong>`
+        + `<span class="stream-meta">${esc(meta)}</span></div>`
+        + truncated
+        + `<div class="stream-actions">`
+        + `<button type="button" class="ghost small" data-stream-action="copy">${esc(t("packet_stream_copy"))}</button>`
+        + `<button type="button" class="ghost small" data-stream-action="download">${esc(t("packet_stream_download"))}</button>`
+        + `</div>`
+        + `<pre id="packet-stream-pre" class="stream-pre" tabindex="0"></pre>`;
+      const pre = $("#packet-stream-pre", panel);
+      if (pre) {
+        pre.setAttribute("aria-label", t("packet_stream_content_label"));
+        const text = String(data.text || "");
+        pre.textContent = text || t("packet_stream_empty");
+        if (!text) pre.classList.add("muted");
+      }
+    }
+    if (hadFocus) {
+      const target = panel.querySelector("button, [tabindex='0']") || panel;
+      target.focus({ preventScroll: true });
+    }
+  }
+
+  async function copyPacketStream() {
+    const stream = packetState.stream;
+    if (!stream || stream.status !== "ready") return;
+    const text = (stream.data && stream.data.text) || "";
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(t("packet_stream_copied"), "good", 2000);
+    } catch (error) {
+      toast(t("packet_stream_copy_failed"), "warn", 5000);
+      const pre = $("#packet-stream-pre");
+      if (pre) {
+        try {
+          const range = document.createRange();
+          range.selectNodeContents(pre);
+          const selection = window.getSelection();
+          if (selection) {
+            selection.removeAllRanges();
+            selection.addRange(range);
+          }
+        } catch (selectError) { /* selection is best effort */ }
+        pre.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  function downloadPacketStream() {
+    const stream = packetState.stream;
+    if (!stream || stream.status !== "ready") return;
+    const data = stream.data || {};
+    const protocol = String(data.protocol || "stream").toLowerCase();
+    const streamNo = data.stream ?? "0";
+    const frame = data.frame || packetState.frame;
+    downloadText(`fnet-stream-${protocol}-${streamNo}-frame-${frame}.txt`, data.text || "");
+    toast(t("packet_stream_downloaded"), "good", 2000);
+  }
+
   function bindPacket() {
     $("#packet-close").addEventListener("click", closePacket);
     $("#packet-ok").addEventListener("click", closePacket);
+    $("#packet-stream").addEventListener("click", () => {
+      followPacketStream().catch((error) => toast(error.message, "error", 7000));
+    });
     $("#packet-clip").addEventListener("click", downloadPacketClip);
     $("#packet-wireshark").addEventListener("click", openInWireshark);
     $("#packet-replay").addEventListener("click", () => {
@@ -5470,6 +5625,14 @@
       if (event.target === $("#packet-modal")) closePacket();
     });
     $("#packet-body").addEventListener("click", (event) => {
+      const streamAction = event.target.closest("[data-stream-action]");
+      if (streamAction) {
+        const action = streamAction.dataset.streamAction;
+        if (action === "copy") copyPacketStream();
+        else if (action === "download") downloadPacketStream();
+        else if (action === "retry") followPacketStream();
+        return;
+      }
       const row = event.target.closest("tr[data-frame]");
       if (!row) return;
       const frame = Number(row.dataset.frame);

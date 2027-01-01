@@ -2127,6 +2127,58 @@ select:focus-visible, textarea:focus-visible { outline: none; }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.stream-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  border-top: 1px solid var(--line-soft);
+  padding-top: 10px;
+}
+.stream-panel:focus { outline: none; }
+.stream-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  min-width: 0;
+}
+.stream-head strong {
+  font-size: 12px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.stream-meta { color: var(--muted); font-size: 11px; }
+.stream-status { color: var(--muted); font-size: 11.5px; }
+.stream-warn {
+  color: var(--warn);
+  background: var(--warn-soft);
+  border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent);
+  border-radius: var(--radius-sm);
+  padding: 6px 9px;
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+.stream-error {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+.stream-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.stream-pre {
+  max-height: 46vh;
+  overflow: auto;
+  min-width: 0;
+  max-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.stream-pre:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 #live-status { margin: 0; max-height: 180px; overflow: auto; }
 
 /* -------------------------------------------------------------- topology */
@@ -2256,6 +2308,9 @@ select:focus-visible, textarea:focus-visible { outline: none; }
   .findings-toolbar .frame-input { flex: 1 1 80px; width: auto; }
   .modal-foot { padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px)); }
   .modal-foot button { flex: 1; }
+  .stream-actions { width: 100%; }
+  .stream-actions button { flex: 1 1 auto; }
+  .stream-pre { max-height: 40vh; }
   .statusbar { gap: 8px; padding: 0 8px; font-size: 10px; }
   .status-version { display: none; }
   #status-job { max-width: 34vw; }

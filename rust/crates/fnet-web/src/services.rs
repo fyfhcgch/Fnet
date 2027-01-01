@@ -699,6 +699,303 @@ pub fn open_wireshark(pcap: &str, frame: Option<&Value>, toolbox: &ToolBox) -> V
 }
 
 // ---------------------------------------------------------------------------
+// Follow stream
+// ---------------------------------------------------------------------------
+
+pub const MAX_FOLLOW_BYTES: usize = 4 * 1024 * 1024;
+const FOLLOW_TIMEOUT_SECS: u64 = 120;
+const FOLLOW_FIELD_TIMEOUT_SECS: u64 = 60;
+const FOLLOW_FIELD_LIMIT: usize = 64 * 1024;
+const FOLLOW_STDERR_LIMIT: usize = 64 * 1024;
+
+struct BoundedRun {
+    code: i32,
+    stdout: Vec<u8>,
+    stderr: String,
+    timed_out: bool,
+    truncated: bool,
+}
+
+/// Run an external command with a bounded stdout capture and timeout.
+///
+/// The child is killed as soon as stdout exceeds ``limit`` bytes so very large
+/// streams never accumulate in memory.  stderr is drained concurrently (only
+/// its first ``FOLLOW_STDERR_LIMIT`` bytes are kept) to avoid pipe deadlocks.
+fn run_bounded(cmd: &[String], timeout: u64, limit: usize) -> BoundedRun {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    if cmd.is_empty() {
+        return BoundedRun {
+            code: 127,
+            stdout: Vec::new(),
+            stderr: "找不到可执行文件".into(),
+            timed_out: false,
+            truncated: false,
+        };
+    }
+    let mut command = Command::new(&cmd[0]);
+    command.args(&cmd[1..]);
+    command.stdin(Stdio::null());
+    command.stdout(Stdio::piped());
+    command.stderr(Stdio::piped());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            return BoundedRun {
+                code: 127,
+                stdout: Vec::new(),
+                stderr: err.to_string(),
+                timed_out: false,
+                truncated: false,
+            }
+        }
+    };
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let overflow = Arc::new(AtomicBool::new(false));
+    let overflow_flag = overflow.clone();
+    let cap = limit.saturating_add(1);
+    let stdout_handle = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        if let Some(mut pipe) = stdout_pipe {
+            let mut chunk = [0u8; 64 * 1024];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(count) => {
+                        let remaining = cap.saturating_sub(buffer.len());
+                        if remaining > 0 {
+                            let take = count.min(remaining);
+                            buffer.extend_from_slice(&chunk[..take]);
+                        }
+                        if buffer.len() >= cap {
+                            overflow_flag.store(true, Ordering::SeqCst);
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+        buffer
+    });
+    let stderr_handle = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        if let Some(mut pipe) = stderr_pipe {
+            let mut chunk = [0u8; 16 * 1024];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(count) => {
+                        if text.len() < FOLLOW_STDERR_LIMIT {
+                            let remaining = FOLLOW_STDERR_LIMIT - text.len();
+                            let take = count.min(remaining);
+                            text.extend_from_slice(&chunk[..take]);
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+        text
+    });
+    let started = std::time::Instant::now();
+    let mut timed_out = false;
+    let mut truncated = false;
+    let status = loop {
+        if timeout > 0 && started.elapsed() >= std::time::Duration::from_secs(timeout) {
+            timed_out = true;
+            let _ = child.kill();
+            break child.wait().ok();
+        }
+        if overflow.load(Ordering::SeqCst) {
+            truncated = true;
+            let _ = child.kill();
+            break child.wait().ok();
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Err(_) => break None,
+        }
+    };
+    let mut stdout = stdout_handle.join().unwrap_or_default();
+    let stderr_bytes = stderr_handle.join().unwrap_or_default();
+    if stdout.len() > limit {
+        stdout.truncate(limit);
+        truncated = true;
+    }
+    let code = if timed_out {
+        124
+    } else {
+        status.and_then(|status| status.code()).unwrap_or(1)
+    };
+    BoundedRun {
+        code,
+        stdout,
+        stderr: String::from_utf8_lossy(&stderr_bytes).to_string(),
+        timed_out,
+        truncated,
+    }
+}
+
+fn stderr_tail(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("Running as user "))
+        .last()
+        .unwrap_or("");
+    line.chars().take(240).collect()
+}
+
+/// Follow the TCP/UDP stream a frame belongs to via ``tshark -z follow``.
+///
+/// ``format`` is ``ascii`` or ``raw`` (tshark's hex-encoded raw follow output).
+/// Output is capped at ``MAX_FOLLOW_BYTES`` UTF-8 bytes and ``truncated`` is
+/// set when the cap was hit.
+pub fn follow_stream(pcap: &str, frame: u64, toolbox: &ToolBox, format: &str) -> Value {
+    follow_stream_limited(
+        pcap,
+        frame,
+        toolbox,
+        format,
+        MAX_FOLLOW_BYTES,
+        FOLLOW_TIMEOUT_SECS,
+    )
+}
+
+fn follow_stream_limited(
+    pcap: &str,
+    frame: u64,
+    toolbox: &ToolBox,
+    format: &str,
+    limit: usize,
+    timeout: u64,
+) -> Value {
+    if !(1..=1_000_000_000).contains(&frame) {
+        return result(false, "帧号无效", Map::new());
+    }
+    let format = format.trim().to_lowercase();
+    if format != "ascii" && format != "raw" {
+        return result(false, "format 仅支持 ascii 或 raw", Map::new());
+    }
+    let tshark = match tshark_or_error(toolbox) {
+        Ok(tshark) => tshark,
+        Err(payload) => return payload,
+    };
+    if !Path::new(pcap).is_file() {
+        return result(false, format!("抓包文件不存在: {pcap}"), Map::new());
+    }
+    let lookup_cmd = vec![
+        tshark.path.clone(),
+        "-r".into(),
+        pcap.to_string(),
+        "-Y".into(),
+        format!("frame.number == {frame}"),
+        "-T".into(),
+        "fields".into(),
+        "-e".into(),
+        "tcp.stream".into(),
+        "-e".into(),
+        "udp.stream".into(),
+    ];
+    let lookup = run_bounded(&lookup_cmd, FOLLOW_FIELD_TIMEOUT_SECS, FOLLOW_FIELD_LIMIT);
+    if lookup.timed_out {
+        return result(false, "定位帧所属流超时", Map::new());
+    }
+    if lookup.code != 0 {
+        let detail = stderr_tail(&lookup.stderr);
+        let text = if detail.is_empty() {
+            format!("无法读取抓包（tshark 退出码 {}）", lookup.code)
+        } else {
+            format!("无法读取抓包（tshark 退出码 {}）：{detail}", lookup.code)
+        };
+        return result(false, text, Map::new());
+    }
+    if lookup.stdout.is_empty() {
+        let mut extra = Map::new();
+        extra.insert("reason".into(), Value::String("frame_not_found".into()));
+        return result(false, format!("抓包中没有帧 {frame}"), extra);
+    }
+    let lookup_text = String::from_utf8_lossy(&lookup.stdout);
+    let first_line = lookup_text.lines().next().unwrap_or("");
+    let mut columns = first_line.split('\t');
+    let tcp_stream = columns.next().unwrap_or("").trim().to_string();
+    let udp_stream = columns.next().unwrap_or("").trim().to_string();
+    let (protocol, stream) = if !tcp_stream.is_empty() {
+        match tcp_stream.parse::<u64>() {
+            Ok(id) => ("tcp", id),
+            Err(_) => {
+                return result(false, format!("无法解析帧 {frame} 所属的 TCP 流"), Map::new())
+            }
+        }
+    } else if !udp_stream.is_empty() {
+        match udp_stream.parse::<u64>() {
+            Ok(id) => ("udp", id),
+            Err(_) => {
+                return result(false, format!("无法解析帧 {frame} 所属的 UDP 流"), Map::new())
+            }
+        }
+    } else {
+        return result(
+            false,
+            format!("帧 {frame} 不是 TCP/UDP 流量，无法跟随流"),
+            Map::new(),
+        );
+    };
+    let follow_cmd = vec![
+        tshark.path.clone(),
+        "-r".into(),
+        pcap.to_string(),
+        "-q".into(),
+        "-z".into(),
+        format!("follow,{protocol},{format},{stream}"),
+    ];
+    let follow = run_bounded(&follow_cmd, timeout, limit);
+    if follow.timed_out {
+        return result(false, format!("读取流超时（超过 {timeout} 秒）"), Map::new());
+    }
+    if follow.code != 0 && !follow.truncated {
+        let detail = stderr_tail(&follow.stderr);
+        let text = if detail.is_empty() {
+            format!("读取流失败（tshark 退出码 {}）", follow.code)
+        } else {
+            format!("读取流失败（tshark 退出码 {}）：{detail}", follow.code)
+        };
+        return result(false, text, Map::new());
+    }
+    if follow.stdout.is_empty() {
+        return result(
+            false,
+            format!("没有读取到 {protocol}.stream {stream} 的流内容"),
+            Map::new(),
+        );
+    }
+    let mut text = String::from_utf8_lossy(&follow.stdout).to_string();
+    if follow.truncated {
+        while text.len() > limit {
+            if text.pop().is_none() {
+                break;
+            }
+        }
+    }
+    let bytes = text.len();
+    let mut extra = Map::new();
+    extra.insert("protocol".into(), Value::String(protocol.into()));
+    extra.insert("stream".into(), json!(stream));
+    extra.insert(
+        "encoding".into(),
+        Value::String(if format == "raw" { "hex".into() } else { "utf-8".into() }),
+    );
+    extra.insert("format".into(), Value::String(format));
+    extra.insert("truncated".into(), Value::Bool(follow.truncated));
+    extra.insert("bytes".into(), json!(bytes));
+    extra.insert("limit".into(), json!(limit));
+    result(true, text, extra)
+}
+
+// ---------------------------------------------------------------------------
 // Statistics (capture side)
 // ---------------------------------------------------------------------------
 
@@ -3110,5 +3407,167 @@ mod tests {
                 "解码链 #10"
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn follow_stream_handles_tcp_udp_raw_truncation_and_errors() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let pcap = dir.path().join("cap.pcap");
+        fs::write(&pcap, b"pcapdata").unwrap();
+        let stub = dir.path().join("stub-tshark");
+        let script = r#"#!/bin/sh
+case "$*" in
+  *"frame.number == 1 "*)
+    printf '0\t\n'
+    ;;
+  *"frame.number == 2 "*)
+    printf '\t1\n'
+    ;;
+  *"frame.number == 3 "*)
+    printf '\t\n'
+    ;;
+  *"frame.number == 4 "*)
+    exit 0
+    ;;
+  *"frame.number == 5 "*)
+    printf '\t7\n'
+    ;;
+  *"frame.number == 6 "*)
+    echo 'tshark: boom' >&2
+    exit 3
+    ;;
+  *"frame.number == 7 "*)
+    printf '9\t\n'
+    ;;
+  *"frame.number == 8 "*)
+    printf '8\t\n'
+    ;;
+  *"frame.number == 9 "*)
+    printf 'abc\t\n'
+    ;;
+  *"follow,tcp,ascii,0")
+    printf '====\nFollow: tcp,ascii\nNode 0: 1.1.1.1:1\nNode 1: 2.2.2.2:2\nGET / HTTP/1.1\n'
+    ;;
+  *"follow,tcp,raw,0")
+    printf '====\nFollow: tcp,raw\n474554\n'
+    ;;
+  *"follow,udp,ascii,1")
+    printf '====\nFollow: udp,ascii\nDNSDATA\n'
+    ;;
+  *"follow,udp,ascii,7")
+    i=0; while [ "$i" -lt 200 ]; do printf '0123456789abcdef'; i=$((i+1)); done
+    ;;
+  *"follow,tcp,ascii,9")
+    echo 'follow failed' >&2
+    exit 4
+    ;;
+  *"follow,tcp,ascii,8")
+    exec sleep 5
+    ;;
+esac
+"#;
+        fs::write(&stub, script).unwrap();
+        let mut perms = fs::metadata(&stub).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&stub, perms).unwrap();
+        let mut config = fnet_core::config::Config::new(Some(dir.path().join("config.ini")));
+        config.set("tshark", &stub.to_string_lossy(), "paths");
+        config.set("tshark_protocol_prefilter", "false", "config");
+        config.set("tshark_cache", "false", "config");
+        let toolbox = ToolBox::new(Arc::new(config));
+        let pcap = pcap.to_string_lossy().to_string();
+
+        let ascii = follow_stream_limited(&pcap, 1, &toolbox, "ascii", MAX_FOLLOW_BYTES, 30);
+        assert_eq!(ascii["ok"], true, "{ascii}");
+        assert_eq!(ascii["protocol"], "tcp");
+        assert_eq!(ascii["stream"], 0);
+        assert_eq!(ascii["format"], "ascii");
+        assert_eq!(ascii["encoding"], "utf-8");
+        assert_eq!(ascii["truncated"], false);
+        assert_eq!(ascii["limit"], MAX_FOLLOW_BYTES as u64);
+        let text = ascii["text"].as_str().unwrap();
+        assert!(text.contains("Follow: tcp,ascii"), "{text}");
+        assert!(text.contains("GET / HTTP/1.1"), "{text}");
+        assert_eq!(ascii["bytes"], text.len() as u64);
+
+        let raw = follow_stream_limited(&pcap, 1, &toolbox, "raw", MAX_FOLLOW_BYTES, 30);
+        assert_eq!(raw["ok"], true, "{raw}");
+        assert_eq!(raw["protocol"], "tcp");
+        assert_eq!(raw["stream"], 0);
+        assert_eq!(raw["format"], "raw");
+        assert_eq!(raw["encoding"], "hex");
+        assert!(raw["text"].as_str().unwrap().contains("Follow: tcp,raw"));
+
+        let udp = follow_stream_limited(&pcap, 2, &toolbox, "ascii", MAX_FOLLOW_BYTES, 30);
+        assert_eq!(udp["ok"], true, "{udp}");
+        assert_eq!(udp["protocol"], "udp");
+        assert_eq!(udp["stream"], 1);
+        assert!(udp["text"].as_str().unwrap().contains("DNSDATA"));
+
+        let truncated = follow_stream_limited(&pcap, 5, &toolbox, "ascii", 100, 30);
+        assert_eq!(truncated["ok"], true, "{truncated}");
+        assert_eq!(truncated["protocol"], "udp");
+        assert_eq!(truncated["stream"], 7);
+        assert_eq!(truncated["truncated"], true);
+        assert_eq!(truncated["bytes"], 100);
+        assert_eq!(truncated["limit"], 100);
+        let clipped = truncated["text"].as_str().unwrap();
+        assert_eq!(clipped.len(), 100);
+        assert_eq!(clipped, "0123456789abcdef".repeat(6) + "0123");
+
+        let non_stream = follow_stream_limited(&pcap, 3, &toolbox, "ascii", 1024, 30);
+        assert_eq!(non_stream["ok"], false);
+        assert!(non_stream["text"]
+            .as_str()
+            .unwrap()
+            .contains("不是 TCP/UDP"));
+
+        let missing = follow_stream_limited(&pcap, 4, &toolbox, "ascii", 1024, 30);
+        assert_eq!(missing["ok"], false);
+        assert_eq!(missing["reason"], "frame_not_found");
+        assert!(missing["text"].as_str().unwrap().contains("抓包中没有帧 4"));
+
+        let lookup_error = follow_stream_limited(&pcap, 6, &toolbox, "ascii", 1024, 30);
+        assert_eq!(lookup_error["ok"], false);
+        let message = lookup_error["text"].as_str().unwrap();
+        assert!(message.contains("无法读取抓包") && message.contains("boom"), "{message}");
+
+        let follow_error = follow_stream_limited(&pcap, 7, &toolbox, "ascii", 1024, 30);
+        assert_eq!(follow_error["ok"], false);
+        let message = follow_error["text"].as_str().unwrap();
+        assert!(message.contains("读取流失败") && message.contains("follow failed"), "{message}");
+
+        let parse_error = follow_stream_limited(&pcap, 9, &toolbox, "ascii", 1024, 30);
+        assert_eq!(parse_error["ok"], false);
+        assert!(parse_error["text"].as_str().unwrap().contains("无法解析"));
+
+        let started = std::time::Instant::now();
+        let timeout = follow_stream_limited(&pcap, 8, &toolbox, "ascii", 1024, 1);
+        assert_eq!(timeout["ok"], false);
+        assert!(timeout["text"].as_str().unwrap().contains("超时"), "{timeout}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(4));
+
+        let bad_format = follow_stream_limited(&pcap, 1, &toolbox, "hex", 1024, 30);
+        assert_eq!(bad_format["ok"], false);
+        assert!(bad_format["text"].as_str().unwrap().contains("format 仅支持"));
+
+        let bad_frame = follow_stream_limited(&pcap, 0, &toolbox, "ascii", 1024, 30);
+        assert_eq!(bad_frame["ok"], false);
+        assert_eq!(bad_frame["text"], "帧号无效");
+
+        let missing_pcap = follow_stream_limited(
+            &dir.path().join("missing.pcap").to_string_lossy(),
+            1,
+            &toolbox,
+            "ascii",
+            1024,
+            30,
+        );
+        assert_eq!(missing_pcap["ok"], false);
+        assert!(missing_pcap["text"].as_str().unwrap().contains("抓包文件不存在"));
     }
 }
