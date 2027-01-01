@@ -84,7 +84,11 @@ impl LiveCapture {
 
     fn is_running(proc: &mut Option<Child>) -> bool {
         match proc {
-            Some(child) => matches!(child.try_wait(), Ok(None)),
+            Some(child) => match child.try_wait() {
+                Ok(None) => true,
+                Ok(Some(_)) => false,
+                Err(_) => true,
+            },
             None => false,
         }
     }
@@ -171,7 +175,9 @@ impl LiveCapture {
             return Err("未找到 tshark，无法实时抓包".to_string());
         };
         let directory = paths::cache_dir().join("live");
-        let _ = fs::create_dir_all(&directory);
+        if let Err(err) = fs::create_dir_all(&directory) {
+            return Err(format!("无法创建抓包目录: {err}"));
+        }
         let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
         let safe: String = {
             let replaced = Regex::new(r"[^A-Za-z0-9._-]+")
@@ -258,7 +264,11 @@ impl LiveCapture {
             let running = Self::is_running(&mut state.proc);
             return Self::build_status(&mut state, running);
         };
-        if matches!(child.try_wait(), Ok(None)) {
+        let running = match child.try_wait() {
+            Ok(Some(_)) => false,
+            Ok(None) | Err(_) => true,
+        };
+        if running {
             #[cfg(unix)]
             {
                 let pid = child.id() as i32;
@@ -273,9 +283,13 @@ impl LiveCapture {
             let deadline = Instant::now() + Duration::from_secs(6);
             let mut exited = false;
             while Instant::now() < deadline {
-                if matches!(child.try_wait(), Ok(Some(_))) {
-                    exited = true;
-                    break;
+                match child.try_wait() {
+                    Ok(Some(_)) => {
+                        exited = true;
+                        break;
+                    }
+                    Ok(None) => {}
+                    Err(_) => break,
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
