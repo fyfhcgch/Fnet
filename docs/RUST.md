@@ -4,7 +4,7 @@ Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet`），覆盖
 **57 个复选框功能**、9 个 `protocols.*` 协议处理器与 7 个额外处理器（共 73 个
 已注册 handler），以及 WebUI HTTP API、MCP stdio、PCAP-over-IP 与实时抓包。
 
-> 功能覆盖与输出契约由 `cargo test --workspace --locked` 的 630 项单元/集成/
+> 功能覆盖与输出契约由 `cargo test --workspace --locked` 的 643 项单元/集成/
 > 契约/快照测试与 `tests/data` 样例夹具校验；仓库只包含 Rust 实现、WebUI 前端
 > 静态资源与抓包夹具。
 
@@ -14,7 +14,7 @@ Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet`），覆盖
 
 ```bash
 cd rust
-cargo test --workspace --locked        # 630 项单元/集成/契约/快照测试
+cargo test --workspace --locked        # 643 项单元/集成/契约/快照测试
 cargo build --release --workspace --locked  # 产物：rust/target/release/fnet
 cd ..
 
@@ -61,7 +61,7 @@ FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet --pcap-over-ip 18000
   热点路径含 `query_cache.rs`（进程级有界 tshark 查询缓存）与
   `streams.rs`/`stream.rs`（流重组缓存）。
 - `fnet-web`：axum WebUI HTTP API（`X-Fnet-Token` / `?token=` 鉴权、
-  `/api/health` 与静态资源公开、CSP nonce 注入）、MCP stdio（14 个工具）、
+  `/api/health` 与静态资源公开、CSP nonce 注入）、MCP stdio（15 个工具）、
   PCAP-over-IP 流式接收、实时抓包、任务控制、findings/report/ZIP 流式响应与
   后端缓存、gzip/zlib 解码。
 - `fnet-cli`：`fnet` 二进制，参数解析、无界面运行、WebUI 启动与退出码。
@@ -137,8 +137,8 @@ M2 审计命令单遍扫描把 64 MB 日志 `checkBox_61..65` 从 517 ms 降到 
   自动收尾）；
 - MCP stdio：`fnet --mcp` 暴露 `list_features`、`analyze`、`get_findings`、
   `get_packet`、`follow_stream`、`compare_jobs`、`get_report`、`resume_job`、
-  `list_jobs`、`get_stats`、`decode`、`get_topology`、`get_annotations`、
-  `set_annotation` 14 个工具；
+  `list_jobs`、`get_stats`、`get_log`、`decode`、`get_topology`、`get_annotations`、
+  `set_annotation` 15 个工具；
 - PCAP-over-IP：`fnet --pcap-over-ip PORT` 校验 pcap/pcapng 流、流式落盘
   `<FNET_HOME>/cache/pcap-over-ip/`（512 MiB 上限，失败/截断清理）并自动创建
   分析任务。
@@ -148,7 +148,9 @@ M2 审计命令单遍扫描把 64 MB 日志 `checkBox_61..65` 从 517 ms 降到 
   `X-Permitted-Cross-Domain-Policies: none`；JSON 请求体上限 4 MiB（超限 413），
   文本解码输入上限 2 MiB（UTF-8 字节，超限 400）；
   `/api/*`、`/`、`/index.html` 为 `Cache-Control: no-store`，`/static/*` 与
-  `/favicon.ico` 使用 `no-cache` + ETag（`If-None-Match` 返回 304）；CSP 增加
+  `/favicon.ico` 使用 `no-cache` + ETag（`If-None-Match` 返回 304）；客户端支持时
+  静态资源与 ≥1 KiB JSON API 做 gzip 压缩（`Content-Encoding: gzip`、
+  `Vary: Accept-Encoding`、编码区分 ETag；流式/小响应/错误不压缩）；CSP 增加
   `frame-ancestors 'none'`。Host/Origin 中间件在回环绑定下仅允许
   `localhost`/`127.0.0.1`/`[::1]`，写请求 Origin 必须匹配 Host 并拒绝
   `Sec-Fetch-Site: cross-site`；`allowed_hosts` 配置支持自定义/反代白名单。
@@ -169,7 +171,8 @@ M2 审计命令单遍扫描把 64 MB 日志 `checkBox_61..65` 从 517 ms 降到 
   日志区采用分页窗口（每页最多 1000 行）+ 分批渲染 + 新日志/阅读位置保护，
   支持加载更早、回到最新与全量复制/导出；i18n 覆盖占位符/aria/title/动态内容
   与英文标点，findings 排序/列显示/分页重渲染后保持键盘焦点，补齐 landmark、
-  live region 与表格 scope；帧上下文弹窗支持跟随 TCP/UDP 流（ASCII/Raw）。
+  live region 与表格 scope；帮助菜单与 `?` 打开分组快捷键帮助面板（复用弹窗焦点
+  陷阱与归还）；帧上下文弹窗支持跟随 TCP/UDP 流（ASCII/Raw）。
 
 ## 已知差异与限制
 
@@ -192,7 +195,7 @@ M2 审计命令单遍扫描把 64 MB 日志 `checkBox_61..65` 从 517 ms 降到 
 - 需要 Rust stable 与 `tshark`；依赖已提交 `rust/Cargo.lock`，可锁定构建。
 - CI（`.github/workflows/ci.yml`）：
   - `Rust workspace`：ubuntu-24.04 安装 tshark 后执行
-    `cargo test --workspace --locked`（630 项）、`cargo build --release --workspace
+    `cargo test --workspace --locked`（643 项）、`cargo build --release --workspace
     --locked` 与 `fnet` CLI 冒烟（`--list-features`、`tests/data/http_ntlm.pcap`）；
   - `cross-platform`：macOS arm64 与 Windows x86_64 原生 runner 执行 release 构建
     与 `--version`/`--list-features`/`--doctor` 冒烟；
