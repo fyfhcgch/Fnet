@@ -69,7 +69,7 @@ description: Rust 重写的 CTF 与流量取证工具箱：把 pcap 或文本日
   `--list-features`/`--list-tools`/`--doctor` 支持 `--json` 机器可读输出。
 
 <p class="shot">
-  <img src="{{ '/assets/images/webui.webp' | relative_url }}"
+  <img src="{{ '/assets/images/webui.webp' | relative_url }}?v={{ site.time | date: '%Y%m%d%H%M%S' }}"
        alt="Fnet WebUI：左侧 57 个功能的勾选面板，右侧分析结果表格">
 </p>
 <p class="shot-caption">真实界面截图：石墨（暖夜）主题下的分析结果页</p>
