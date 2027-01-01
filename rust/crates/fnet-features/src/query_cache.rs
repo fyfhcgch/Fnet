@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::UNIX_EPOCH;
 
 use fnet_core::context::FeatureContext;
@@ -254,9 +254,74 @@ struct CacheKey {
     extra: String,
 }
 
+/// Compact column-major-free row storage: all cell values live in one flat
+/// buffer with a shared end-offset table.  Avoids one heap allocation per
+/// non-empty cell and shrinks cached superset rows by ~3x while preserving
+/// exact cell contents.
+struct CompactRows {
+    data: String,
+    ends: Vec<u32>,
+    columns: usize,
+}
+
+impl CompactRows {
+    fn from_rows(fields: &[String], rows: &[Vec<String>]) -> Option<Self> {
+        let columns = fields.len();
+        if columns == 0 {
+            return Some(CompactRows {
+                data: String::new(),
+                ends: Vec::new(),
+                columns: 0,
+            });
+        }
+        let total: usize = rows
+            .iter()
+            .flat_map(|row| row.iter().take(columns))
+            .map(String::len)
+            .sum();
+        let mut data = String::with_capacity(total);
+        let mut ends: Vec<u32> = Vec::with_capacity(rows.len().saturating_mul(columns) + 1);
+        ends.push(0);
+        for row in rows {
+            for column in 0..columns {
+                if let Some(value) = row.get(column) {
+                    data.push_str(value);
+                }
+                let end = u32::try_from(data.len()).ok()?;
+                ends.push(end);
+            }
+        }
+        Some(CompactRows {
+            data,
+            ends,
+            columns,
+        })
+    }
+
+    fn row_count(&self) -> usize {
+        if self.columns == 0 {
+            0
+        } else {
+            self.ends.len().saturating_sub(1) / self.columns
+        }
+    }
+
+    fn value(&self, row: usize, column: usize) -> &str {
+        if column >= self.columns {
+            return "";
+        }
+        let index = row.saturating_mul(self.columns).saturating_add(column);
+        let Some(end) = self.ends.get(index + 1) else {
+            return "";
+        };
+        let start = self.ends[index] as usize;
+        self.data.get(start..*end as usize).unwrap_or("")
+    }
+}
+
 struct Entry {
     fields: Vec<String>,
-    rows: Vec<Vec<String>>,
+    rows: Arc<CompactRows>,
     fetched_limit: usize,
     last_used: u64,
     bytes: usize,
@@ -277,6 +342,21 @@ fn cache() -> &'static Mutex<CacheInner> {
             bytes: 0,
         })
     })
+}
+
+/// Per-query lock that collapses concurrent identical fetches: one handler
+/// fetches and stores the superset rows while peers wait and project from
+/// the populated entry.  Bounded by pruning idle gates when the table grows.
+fn gate_for(key: &CacheKey) -> Arc<Mutex<()>> {
+    static GATES: OnceLock<Mutex<HashMap<CacheKey, Arc<Mutex<()>>>>> = OnceLock::new();
+    let mut gates = GATES.get_or_init(|| Mutex::new(HashMap::new())).lock();
+    if gates.len() > 256 {
+        gates.retain(|_, gate| Arc::strong_count(gate) > 1);
+    }
+    gates
+        .entry(key.clone())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
 }
 
 fn estimate_entry_bytes(fields: &[String], rows: &[Vec<String>]) -> usize {
@@ -312,6 +392,37 @@ fn field_indices(fields: &[String], output_fields: &[String]) -> Vec<Option<usiz
 
 fn project_rows(
     fields: &[String],
+    rows: &CompactRows,
+    output_fields: &[String],
+    limit: usize,
+    keep: Option<&dyn Fn(&RowRef<'_>) -> bool>,
+) -> Vec<Vec<String>> {
+    let indices = field_indices(fields, output_fields);
+    let mut out: Vec<Vec<String>> = Vec::new();
+    for row in 0..rows.row_count() {
+        if out.len() >= limit {
+            break;
+        }
+        if let Some(predicate) = keep {
+            let view = RowRef::compact(fields, rows, row);
+            if !predicate(&view) {
+                continue;
+            }
+        }
+        let mut projected = Vec::with_capacity(indices.len());
+        for index in &indices {
+            let value = index
+                .map(|idx| rows.value(row, idx).to_string())
+                .unwrap_or_default();
+            projected.push(value);
+        }
+        out.push(projected);
+    }
+    out
+}
+
+fn project_slice_rows(
+    fields: &[String],
     rows: &[Vec<String>],
     output_fields: &[String],
     limit: usize,
@@ -319,14 +430,12 @@ fn project_rows(
 ) -> Vec<Vec<String>> {
     let indices = field_indices(fields, output_fields);
     let mut out: Vec<Vec<String>> = Vec::new();
-    let row_ref = RowRef { fields, row: &[] };
-    let _ = &row_ref;
     for row in rows {
         if out.len() >= limit {
             break;
         }
         if let Some(predicate) = keep {
-            let view = RowRef { fields, row };
+            let view = RowRef::slice(fields, row);
             if !predicate(&view) {
                 continue;
             }
@@ -344,21 +453,43 @@ fn project_rows(
     out
 }
 
+enum RowData<'a> {
+    Slice(&'a [String]),
+    Compact(&'a CompactRows, usize),
+}
+
 /// Borrowed view over one superset row with lookup by field name.
 pub struct RowRef<'a> {
     fields: &'a [String],
-    row: &'a [String],
+    row: RowData<'a>,
 }
 
 impl<'a> RowRef<'a> {
+    fn slice(fields: &'a [String], row: &'a [String]) -> Self {
+        RowRef {
+            fields,
+            row: RowData::Slice(row),
+        }
+    }
+
+    fn compact(fields: &'a [String], rows: &'a CompactRows, row: usize) -> Self {
+        RowRef {
+            fields,
+            row: RowData::Compact(rows, row),
+        }
+    }
+
+    fn value(&self, index: usize) -> &str {
+        match &self.row {
+            RowData::Slice(row) => row.get(index).map(String::as_str).unwrap_or(""),
+            RowData::Compact(rows, row) => rows.value(*row, index),
+        }
+    }
+
     pub fn get(&self, name: &str) -> &str {
         for (index, field) in self.fields.iter().enumerate() {
             if field == name {
-                return self
-                    .row
-                    .get(index)
-                    .map(String::as_str)
-                    .unwrap_or("");
+                return self.value(index);
             }
         }
         ""
@@ -427,38 +558,39 @@ struct Fetched {
 
 fn ensure_entry(
     ctx: &FeatureContext,
+    key: &CacheKey,
     display_filter: &str,
     requested_fields: &[String],
     requested_limit: usize,
     extra: Option<&[String]>,
-) -> (CacheKey, Fetched) {
-    let key = key_for(ctx, display_filter, extra);
+) -> Fetched {
     let wanted_fields = desired_fields(display_filter, requested_fields);
     let wanted_limit = desired_limit(display_filter, requested_limit);
     let (fetch_fields, fetch_limit) = {
         let inner = cache().lock();
         let mut fields = wanted_fields.clone();
         let mut limit = wanted_limit;
-        if let Some(entry) = inner.entries.get(&key) {
+        if let Some(entry) = inner.entries.get(key) {
             fields = merge_fields(&entry.fields, &wanted_fields);
             limit = limit.max(entry.fetched_limit);
         }
         (fields, limit)
     };
     let rows = tshark_rows(ctx, &fetch_fields, display_filter, fetch_limit, extra);
-    let fetched = Fetched {
+    Fetched {
         fields: fetch_fields,
         rows,
         fetched_limit: fetch_limit,
-    };
-    (key, fetched)
+    }
 }
 
-fn store_entry(key: CacheKey, fetched: Fetched) {
-    let bytes = estimate_entry_bytes(&fetched.fields, &fetched.rows);
-    if bytes > MAX_CACHE_BYTES {
-        return;
-    }
+fn store_entry(
+    key: CacheKey,
+    fields: Vec<String>,
+    rows: Arc<CompactRows>,
+    fetched_limit: usize,
+    bytes: usize,
+) {
     let mut inner = cache().lock();
     inner.tick += 1;
     let tick = inner.tick;
@@ -468,9 +600,9 @@ fn store_entry(key: CacheKey, fetched: Fetched) {
     inner.entries.insert(
         key,
         Entry {
-            fields: fetched.fields,
-            rows: fetched.rows,
-            fetched_limit: fetched.fetched_limit,
+            fields,
+            rows,
+            fetched_limit,
             last_used: tick,
             bytes,
         },
@@ -493,32 +625,45 @@ fn store_entry(key: CacheKey, fetched: Fetched) {
     }
 }
 
-fn lookup_projection(
-    ctx: &FeatureContext,
-    display_filter: &str,
+struct Snapshot {
+    fields: Vec<String>,
+    rows: Arc<CompactRows>,
+}
+
+fn lookup_snapshot(
+    key: &CacheKey,
     requested_fields: &[String],
     requested_limit: usize,
-    extra: Option<&[String]>,
-    keep: Option<&dyn Fn(&RowRef<'_>) -> bool>,
-) -> Option<Vec<Vec<String>>> {
-    let key = key_for(ctx, display_filter, extra);
+) -> Option<Snapshot> {
     let mut inner = cache().lock();
     inner.tick += 1;
     let tick = inner.tick;
-    let Some(entry) = inner.entries.get_mut(&key) else {
-        return None;
-    };
+    let entry = inner.entries.get_mut(key)?;
     let has_fields = requested_fields
         .iter()
         .all(|field| entry.fields.iter().any(|existing| existing == field));
-    let truncated = requested_limit > entry.fetched_limit && entry.rows.len() >= entry.fetched_limit;
+    let truncated =
+        requested_limit > entry.fetched_limit && entry.rows.row_count() >= entry.fetched_limit;
     if !has_fields || truncated {
         return None;
     }
     entry.last_used = tick;
+    Some(Snapshot {
+        fields: entry.fields.clone(),
+        rows: entry.rows.clone(),
+    })
+}
+
+fn lookup_projection(
+    key: &CacheKey,
+    requested_fields: &[String],
+    requested_limit: usize,
+    keep: Option<&dyn Fn(&RowRef<'_>) -> bool>,
+) -> Option<Vec<Vec<String>>> {
+    let snapshot = lookup_snapshot(key, requested_fields, requested_limit)?;
     Some(project_rows(
-        &entry.fields,
-        &entry.rows,
+        &snapshot.fields,
+        &snapshot.rows,
         requested_fields,
         requested_limit,
         keep,
@@ -543,15 +688,36 @@ pub fn rows(
     if protocol_missing(ctx, display_filter, extra) {
         return tshark_rows(ctx, fields, display_filter, limit, extra);
     }
-    if let Some(projected) =
-        lookup_projection(ctx, display_filter, fields, limit, extra, None)
-    {
+    let key = key_for(ctx, display_filter, extra);
+    if let Some(projected) = lookup_projection(&key, fields, limit, None) {
         return projected;
     }
-    let (key, fetched) = ensure_entry(ctx, display_filter, fields, limit, extra);
-    let projected = project_rows(&fetched.fields, &fetched.rows, fields, limit, None);
-    store_entry(key, fetched);
-    projected
+    let gate = gate_for(&key);
+    let _guard = gate.lock();
+    if let Some(projected) = lookup_projection(&key, fields, limit, None) {
+        return projected;
+    }
+    let Fetched {
+        fields: fetched_fields,
+        rows: fetched_rows,
+        fetched_limit,
+    } = ensure_entry(ctx, &key, display_filter, fields, limit, extra);
+    let bytes = estimate_entry_bytes(&fetched_fields, &fetched_rows);
+    let compact = if bytes <= MAX_CACHE_BYTES {
+        CompactRows::from_rows(&fetched_fields, &fetched_rows)
+    } else {
+        None
+    };
+    match compact {
+        Some(compact) => {
+            drop(fetched_rows);
+            let compact = Arc::new(compact);
+            let projected = project_rows(&fetched_fields, &compact, fields, limit, None);
+            store_entry(key, fetched_fields, compact, fetched_limit, bytes);
+            projected
+        }
+        None => project_slice_rows(&fetched_fields, &fetched_rows, fields, limit, None),
+    }
 }
 
 /// Fetch rows derived from a cached superset query on `source_filter`.
@@ -577,21 +743,197 @@ pub fn derived_rows(
         return tshark_rows(ctx, output_fields, original_filter, limit, extra);
     }
     let keep_ref: &dyn Fn(&RowRef<'_>) -> bool = &keep;
-    if let Some(projected) =
-        lookup_projection(ctx, source_filter, output_fields, limit, extra, Some(keep_ref))
-    {
+    let key = key_for(ctx, source_filter, extra);
+    if let Some(projected) = lookup_projection(&key, output_fields, limit, Some(keep_ref)) {
         return projected;
     }
-    let (key, fetched) = ensure_entry(ctx, source_filter, output_fields, limit, extra);
-    let projected = project_rows(
-        &fetched.fields,
-        &fetched.rows,
-        output_fields,
-        limit,
-        Some(keep_ref),
-    );
-    store_entry(key, fetched);
-    projected
+    let gate = gate_for(&key);
+    let _guard = gate.lock();
+    if let Some(projected) = lookup_projection(&key, output_fields, limit, Some(keep_ref)) {
+        return projected;
+    }
+    let Fetched {
+        fields: fetched_fields,
+        rows: fetched_rows,
+        fetched_limit,
+    } = ensure_entry(ctx, &key, source_filter, output_fields, limit, extra);
+    let bytes = estimate_entry_bytes(&fetched_fields, &fetched_rows);
+    let compact = if bytes <= MAX_CACHE_BYTES {
+        CompactRows::from_rows(&fetched_fields, &fetched_rows)
+    } else {
+        None
+    };
+    match compact {
+        Some(compact) => {
+            drop(fetched_rows);
+            let compact = Arc::new(compact);
+            let projected = project_rows(
+                &fetched_fields,
+                &compact,
+                output_fields,
+                limit,
+                Some(keep_ref),
+            );
+            store_entry(key, fetched_fields, compact, fetched_limit, bytes);
+            projected
+        }
+        None => project_slice_rows(
+            &fetched_fields,
+            &fetched_rows,
+            output_fields,
+            limit,
+            Some(keep_ref),
+        ),
+    }
+}
+
+enum RowSetData {
+    Compact {
+        rows: Arc<CompactRows>,
+        columns: Vec<Option<usize>>,
+    },
+    Slice(Vec<Vec<String>>),
+}
+
+/// Read-only projected rows backed by the compact cache entry.  Avoids
+/// materialising a `Vec<Vec<String>>` for handlers that only iterate rows.
+pub struct RowSet {
+    data: RowSetData,
+    len: usize,
+    columns: usize,
+}
+
+impl RowSet {
+    fn from_slice(rows: Vec<Vec<String>>) -> Self {
+        let len = rows.len();
+        let columns = rows.first().map(Vec::len).unwrap_or(0);
+        RowSet {
+            data: RowSetData::Slice(rows),
+            len,
+            columns,
+        }
+    }
+
+    fn from_snapshot(
+        snapshot: Snapshot,
+        requested_fields: &[String],
+        limit: usize,
+    ) -> Self {
+        let columns = field_indices(&snapshot.fields, requested_fields);
+        let len = snapshot.rows.row_count().min(limit);
+        RowSet {
+            data: RowSetData::Compact {
+                rows: snapshot.rows,
+                columns,
+            },
+            len,
+            columns: requested_fields.len(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn column_count(&self) -> usize {
+        self.columns
+    }
+
+    pub fn row_len(&self, row: usize) -> usize {
+        if row >= self.len {
+            return 0;
+        }
+        match &self.data {
+            RowSetData::Compact { .. } => self.columns,
+            RowSetData::Slice(rows) => rows.get(row).map(Vec::len).unwrap_or(0),
+        }
+    }
+
+    pub fn cell(&self, row: usize, column: usize) -> &str {
+        if row >= self.len {
+            return "";
+        }
+        match &self.data {
+            RowSetData::Compact { rows, columns } => {
+                let Some(Some(index)) = columns.get(column) else {
+                    return "";
+                };
+                rows.value(row, *index)
+            }
+            RowSetData::Slice(rows) => rows
+                .get(row)
+                .and_then(|values| values.get(column))
+                .map(String::as_str)
+                .unwrap_or(""),
+        }
+    }
+}
+
+/// Fetch `fields` for `display_filter` and return compact-backed rows
+/// without materialising a projection.  Semantics match [`rows`].
+pub fn cached_rows(
+    ctx: &FeatureContext,
+    fields: &[String],
+    display_filter: &str,
+    limit: usize,
+    extra: Option<&[String]>,
+) -> RowSet {
+    if ctx.tshark.is_none() {
+        return RowSet::from_slice(tshark_rows(ctx, fields, display_filter, limit, extra));
+    }
+    if ctx.check_cancel().is_err() {
+        return RowSet::from_slice(Vec::new());
+    }
+    if protocol_missing(ctx, display_filter, extra) {
+        return RowSet::from_slice(tshark_rows(ctx, fields, display_filter, limit, extra));
+    }
+    let key = key_for(ctx, display_filter, extra);
+    if let Some(snapshot) = lookup_snapshot(&key, fields, limit) {
+        return RowSet::from_snapshot(snapshot, fields, limit);
+    }
+    let gate = gate_for(&key);
+    let _guard = gate.lock();
+    if let Some(snapshot) = lookup_snapshot(&key, fields, limit) {
+        return RowSet::from_snapshot(snapshot, fields, limit);
+    }
+    let Fetched {
+        fields: fetched_fields,
+        rows: fetched_rows,
+        fetched_limit,
+    } = ensure_entry(ctx, &key, display_filter, fields, limit, extra);
+    let bytes = estimate_entry_bytes(&fetched_fields, &fetched_rows);
+    let compact = if bytes <= MAX_CACHE_BYTES {
+        CompactRows::from_rows(&fetched_fields, &fetched_rows)
+    } else {
+        None
+    };
+    match compact {
+        Some(compact) => {
+            drop(fetched_rows);
+            let compact = Arc::new(compact);
+            let set = RowSet {
+                data: RowSetData::Compact {
+                    rows: compact.clone(),
+                    columns: field_indices(&fetched_fields, fields),
+                },
+                len: compact.row_count().min(limit),
+                columns: fields.len(),
+            };
+            store_entry(key, fetched_fields, compact, fetched_limit, bytes);
+            set
+        }
+        None => RowSet::from_slice(project_slice_rows(
+            &fetched_fields,
+            &fetched_rows,
+            fields,
+            limit,
+            None,
+        )),
+    }
 }
 
 /// HTTP request rows derived from the shared `http` superset query.
@@ -692,6 +1034,88 @@ pub fn payload_lines(
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    fn write_test_script(path: &std::path::Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
+        let mut perms = std::fs::metadata(path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(path, perms).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn cache_test_ctx(
+        dir: &std::path::Path,
+        tool: &std::path::Path,
+        pcap: &std::path::Path,
+    ) -> FeatureContext {
+        use fnet_core::config::Config;
+        use fnet_core::context::CancelToken;
+        use fnet_core::logger::{JobLog, LogSink};
+        use fnet_core::tshark::{TShark, TSharkMemoryCache};
+        let config = Arc::new(Config::new(Some(dir.join("config.ini"))));
+        let log = Arc::new(JobLog::new("test", 100));
+        let sink: Arc<dyn LogSink> = log.clone();
+        let mut tshark = TShark::new(tool.to_string_lossy().to_string())
+            .with_cache_root(dir.join("cache"));
+        tshark.cache = false;
+        tshark.protocol_prefilter = false;
+        tshark.memory_cache = Arc::new(TSharkMemoryCache::new(0, 0));
+        FeatureContext::new(
+            config,
+            sink,
+            Some(tshark),
+            pcap.to_string_lossy().to_string(),
+            serde_json::Map::new(),
+            None,
+            CancelToken::new(),
+            dir.to_path_buf(),
+            "pcap".into(),
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_rows_collapse_to_single_fetch() {
+        use std::sync::Barrier;
+        let dir = tempfile::tempdir().unwrap();
+        let pcap = dir.path().join("cap.pcap");
+        std::fs::write(&pcap, b"pcap").unwrap();
+        let tool = dir.path().join("tshark");
+        let calls = dir.path().join("calls.log");
+        write_test_script(
+            &tool,
+            &format!(
+                "if [ \"$1\" = \"-G\" ]; then\n  printf 'F\\tstring\\tframe.number\\nF\\tstring\\thttp.host\\n'\n  exit 0\nfi\nprintf 'x\\n' >> '{}'\nsleep 0.25\nprintf '\"1\"\\t\"a.example\"\\n\"2\"\\t\"b.example\"\\n'\n",
+                calls.display()
+            ),
+        );
+        let ctx_a = cache_test_ctx(dir.path(), &tool, &pcap);
+        let ctx_b = cache_test_ctx(dir.path(), &tool, &pcap);
+        let fields = vec!["frame.number".to_string(), "http.host".to_string()];
+        let barrier = Barrier::new(2);
+        let results = std::thread::scope(|scope| {
+            let a = scope.spawn(|| {
+                barrier.wait();
+                super::rows(&ctx_a, &fields, "single-flight-test", 10, None)
+            });
+            let b = scope.spawn(|| {
+                barrier.wait();
+                super::rows(&ctx_b, &fields, "single-flight-test", 10, None)
+            });
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        assert_eq!(results.0, results.1);
+        assert_eq!(
+            results.0,
+            vec![
+                vec!["1".to_string(), "a.example".to_string()],
+                vec!["2".to_string(), "b.example".to_string()],
+            ]
+        );
+        assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 1);
+    }
+
     #[test]
     fn project_rows_reorders_and_truncates() {
         let fields: Vec<String> = ["a", "b", "c"].iter().map(|s| s.to_string()).collect();
@@ -699,12 +1123,18 @@ mod tests {
             vec!["1".to_string(), "2".to_string(), "3".to_string()],
             vec!["4".to_string(), "5".to_string(), "6".to_string()],
         ];
+        let compact = CompactRows::from_rows(&fields, &rows).unwrap();
+        assert_eq!(compact.row_count(), 2);
+        assert_eq!(compact.value(1, 2), "6");
+        assert_eq!(compact.value(9, 0), "");
         let out_fields: Vec<String> = ["c", "a"].iter().map(|s| s.to_string()).collect();
-        let projected = project_rows(&fields, &rows, &out_fields, 1, None);
+        let projected = project_rows(&fields, &compact, &out_fields, 1, None);
         assert_eq!(projected, vec![vec!["3".to_string(), "1".to_string()]]);
         let keep = |row: &RowRef<'_>| row.get("b") == "5";
-        let filtered = project_rows(&fields, &rows, &out_fields, 10, Some(&keep));
+        let filtered = project_rows(&fields, &compact, &out_fields, 10, Some(&keep));
         assert_eq!(filtered, vec![vec!["6".to_string(), "4".to_string()]]);
+        let from_slice = project_slice_rows(&fields, &rows, &out_fields, 10, Some(&keep));
+        assert_eq!(from_slice, filtered);
     }
 
     #[test]
@@ -720,7 +1150,7 @@ mod tests {
     fn occurrence_contains_matches_comma_values() {
         let fields: Vec<String> = vec!["tls.handshake.type".to_string()];
         let row = vec!["2,11".to_string()];
-        let view = RowRef { fields: &fields, row: &row };
+        let view = RowRef::slice(&fields, &row);
         assert!(view.occurrence_contains("tls.handshake.type", "11"));
         assert!(!view.occurrence_contains("tls.handshake.type", "8"));
         assert_eq!(view.get("missing"), "");
@@ -761,14 +1191,41 @@ mod tests {
                 "200".to_string(),
             ],
         ];
+        let compact = CompactRows::from_rows(&fields, &rows).unwrap();
         let keep = |row: &RowRef<'_>| row.has("http.request.method");
         let out = project_rows(
             &fields,
-            &rows,
+            &compact,
             &["http.request.uri".to_string()],
             10,
             Some(&keep),
         );
         assert_eq!(out, vec![vec!["/admin/".to_string()]]);
+    }
+
+    #[test]
+    fn row_set_reads_compact_projection() {
+        let fields: Vec<String> = ["a", "b", "c"].iter().map(|s| s.to_string()).collect();
+        let rows = vec![
+            vec!["1".to_string(), "x".to_string(), "p".to_string()],
+            vec!["2".to_string(), "y".to_string(), "q".to_string()],
+        ];
+        let compact = Arc::new(CompactRows::from_rows(&fields, &rows).unwrap());
+        let requested: Vec<String> = ["c", "a", "missing"].iter().map(|s| s.to_string()).collect();
+        let set = RowSet::from_snapshot(
+            Snapshot {
+                fields,
+                rows: compact,
+            },
+            &requested,
+            1,
+        );
+        assert_eq!(set.len(), 1);
+        assert_eq!(set.column_count(), 3);
+        assert_eq!(set.row_len(0), 3);
+        assert_eq!(set.cell(0, 0), "p");
+        assert_eq!(set.cell(0, 1), "1");
+        assert_eq!(set.cell(0, 2), "");
+        assert_eq!(set.cell(1, 0), "");
     }
 }

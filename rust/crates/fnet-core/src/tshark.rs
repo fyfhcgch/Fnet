@@ -1619,6 +1619,11 @@ impl TShark {
         self
     }
 
+    pub fn with_cache_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.cache_root = Some(root.into());
+        self
+    }
+
     pub fn with_log_sink(mut self, sink: Arc<dyn LogSink>) -> Self {
         self.log_sink = Some(sink);
         self
@@ -1834,16 +1839,87 @@ impl TShark {
         }
     }
 
-    fn read_cache(path: &Path) -> Option<String> {
-        if !path.is_file() {
-            return None;
-        }
-        let text = fs::read(path).ok()?;
+    fn touch_cache(path: &Path) {
         // Refresh mtime so TTL/LRU eviction follows last access.
         if let Ok(file) = fs::OpenOptions::new().write(true).open(path) {
             let _ = file.set_modified(SystemTime::now());
         }
-        Some(String::from_utf8_lossy(&text).to_string())
+    }
+
+    fn read_cache(path: &Path) -> Option<String> {
+        if !path.is_file() {
+            return None;
+        }
+        let bytes = fs::read(path).ok()?;
+        Self::touch_cache(path);
+        Some(match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+        })
+    }
+
+    /// Parse a cached TSV file line by line without materialising the whole
+    /// file as one string.  Matches the in-memory `parse_rows` behavior over
+    /// `String::from_utf8_lossy(file_bytes)` exactly (line boundaries are
+    /// ASCII, so per-line lossy decoding yields the same replacement text).
+    fn parse_cache_file(
+        path: &Path,
+        fields: &[String],
+        queried: &[String],
+        dropped: &[String],
+        max_field_bytes: usize,
+        max_rows: usize,
+    ) -> Option<(Vec<Vec<String>>, usize, bool)> {
+        if !path.is_file() {
+            return None;
+        }
+        let file = fs::File::open(path).ok()?;
+        Self::touch_cache(path);
+        let mut reader = BufReader::with_capacity(64 * 1024, file);
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        let mut truncated = 0usize;
+        let mut capped = false;
+        let mut buffer: Vec<u8> = Vec::new();
+        loop {
+            buffer.clear();
+            let read = match reader.read_until(b'\n', &mut buffer) {
+                Ok(0) => break,
+                Ok(read) => read,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return None,
+            };
+            let mut slice = &buffer[..read];
+            if slice.last() == Some(&b'\n') {
+                slice = &slice[..slice.len() - 1];
+                if slice.last() == Some(&b'\r') {
+                    slice = &slice[..slice.len() - 1];
+                }
+            }
+            let lossy;
+            let line: &str = match std::str::from_utf8(slice) {
+                Ok(text) => text,
+                Err(_) => {
+                    lossy = String::from_utf8_lossy(slice);
+                    &lossy
+                }
+            };
+            let Some(values) = Self::parse_tshark_line(
+                line,
+                fields,
+                queried,
+                dropped,
+                max_field_bytes,
+                &mut truncated,
+            ) else {
+                continue;
+            };
+            rows.push(values);
+            if max_rows > 0 && rows.len() >= max_rows {
+                capped = true;
+                break;
+            }
+        }
+        Some((rows, truncated, capped))
     }
 
     fn run_tshark(&self, cmd: &[String], cancel: Option<&CancelToken>) -> (i32, String) {
@@ -1979,6 +2055,7 @@ impl TShark {
         Some(values)
     }
 
+    #[cfg(test)]
     fn parse_rows(
         text: &str,
         fields: &[String],
@@ -2120,31 +2197,29 @@ impl TShark {
             return entry.rows;
         }
         let cache_path = self.cache_path(&cmd);
-        let cached = cache_path.as_ref().and_then(|path| Self::read_cache(path));
-        if let Some(text) = cached {
-            if let Some(path) = &cache_path {
-                self.log_debug(&format!(
-                    "tshark 结果缓存命中: {}",
-                    path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
-                ));
-            }
-            let (rows, truncated, capped) = Self::parse_rows(
-                &text,
+        if let Some(path) = &cache_path {
+            if let Some((rows, truncated, capped)) = Self::parse_cache_file(
+                path,
                 fields,
                 &queried,
                 &dropped,
                 self.max_field_bytes,
                 self.max_rows,
-            );
-            self.memory_cache.put_query(
-                &memory_key,
-                &rows,
-                truncated,
-                capped,
-                meta,
-            );
-            self.log_parse_warnings(truncated, capped);
-            return rows;
+            ) {
+                self.log_debug(&format!(
+                    "tshark 结果缓存命中: {}",
+                    path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+                ));
+                self.memory_cache.put_query(
+                    &memory_key,
+                    &rows,
+                    truncated,
+                    capped,
+                    meta,
+                );
+                self.log_parse_warnings(truncated, capped);
+                return rows;
+            }
         }
         // Stream stdout lines: parse rows and mirror the raw TSV into the disk
         // cache without ever materialising the whole output in memory.
@@ -2803,6 +2878,97 @@ mod tests {
         assert_eq!(cache.get_protocols("missing"), None);
         cache.clear();
         assert_eq!(cache.stats()["entries"], 0);
+    }
+
+    #[test]
+    fn parse_cache_file_matches_in_memory_parse_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache.tsv");
+        let bytes: Vec<u8> = [
+            b"\"1\"\t\"alpha\"\t\"x\"\n".as_slice(),
+            b"\"2\"\t\t\"\"\r\n".as_slice(),
+            b"\n".as_slice(),
+            b"\"3\"\t\"bad\xffbyte\"\t\"\"\"quoted\"\"\"\n".as_slice(),
+            b"\"4\"\t\"truncate-me\"\t\"z\"".as_slice(),
+        ]
+        .concat();
+        fs::write(&path, &bytes).unwrap();
+        let fields: Vec<String> = ["a", "b", "c"].iter().map(|s| s.to_string()).collect();
+        let queried = fields.clone();
+        let dropped: Vec<String> = Vec::new();
+        let dropped_fields = vec!["b".to_string()];
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        for (fields, queried, dropped) in [
+            (&fields, &queried, &dropped),
+            (&fields, &dropped_fields, &dropped_fields),
+        ] {
+            for (max_field_bytes, max_rows) in [(0usize, 0usize), (4, 0), (0, 2), (4, 2)] {
+                let expected = TShark::parse_rows(
+                    &text,
+                    fields,
+                    queried,
+                    dropped,
+                    max_field_bytes,
+                    max_rows,
+                );
+                let actual = TShark::parse_cache_file(
+                    &path,
+                    fields,
+                    queried,
+                    dropped,
+                    max_field_bytes,
+                    max_rows,
+                )
+                .unwrap();
+                assert_eq!(
+                    actual, expected,
+                    "max_field_bytes={max_field_bytes} max_rows={max_rows}"
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fields_disk_cache_roundtrips_streaming_parse() {
+        let dir = tempfile::tempdir().unwrap();
+        let pcap = dir.path().join("cap.pcap");
+        fs::write(&pcap, b"pcap").unwrap();
+        let tool = dir.path().join("tshark");
+        let calls = dir.path().join("calls.log");
+        write_stub_script(
+            &tool,
+            &format!(
+                "if [ \"$1\" = \"-G\" ]; then\n  printf 'F\\tstring\\tframe.number\\nF\\tstring\\thttp.host\\n'\n  exit 0\nfi\nprintf 'x\\n' >> '{}'\nprintf '\"1\"\\t\"a.example\"\\n\"2\"\\t\"b.example\"\\n'\n",
+                calls.display()
+            ),
+        );
+        let cache_root = dir.path().join("cache");
+        let fields: Vec<String> = ["frame.number", "http.host"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let pcap_text = pcap.to_string_lossy().to_string();
+        let mut first = test_tshark(&tool, &cache_root);
+        first.protocol_prefilter = false;
+        let rows = first.fields(&pcap_text, &fields, "http", None, None, false);
+        assert_eq!(
+            rows,
+            vec![
+                vec!["1".to_string(), "a.example".to_string()],
+                vec!["2".to_string(), "b.example".to_string()],
+            ]
+        );
+        assert_eq!(fs::read_to_string(&calls).unwrap().lines().count(), 1);
+        let mut second = test_tshark(&tool, &cache_root);
+        second.protocol_prefilter = false;
+        let again = second.fields(&pcap_text, &fields, "http", None, None, false);
+        assert_eq!(again, rows);
+        assert_eq!(
+            fs::read_to_string(&calls).unwrap().lines().count(),
+            1,
+            "second call should hit the disk cache"
+        );
     }
 
     fn query_meta(fields: &[&str], filter: &str) -> QueryMeta {

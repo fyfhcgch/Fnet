@@ -1482,7 +1482,7 @@ pub fn ipid(ctx: &mut FeatureContext) {
         "ip.len",
         "ip.proto",
     ]);
-    let rows = crate::query_cache::rows(ctx, &fields, "ip", 200_000, None);
+    let rows = crate::query_cache::cached_rows(ctx, &fields, "ip", 200_000, None);
     if rows.is_empty() {
         ctx.report("没有发现 IP 流量", "warn");
         return;
@@ -1490,21 +1490,21 @@ pub fn ipid(ctx: &mut FeatureContext) {
     let mut flow_index: HashMap<(&str, &str), usize> = HashMap::new();
     let mut flows: Vec<((String, String), Vec<(i64, i64, i64)>)> = Vec::new();
     let mut sequence: Vec<(i64, i64)> = Vec::new();
-    for row in &rows {
-        let Some(frame) = parse_py_int10(cell(row, 0)) else {
+    for row in 0..rows.len() {
+        let Some(frame) = parse_py_int10(rows.cell(row, 0)) else {
             continue;
         };
-        let Some(ipid) = parse_py_int0(cell(row, 3)) else {
+        let Some(ipid) = parse_py_int0(rows.cell(row, 3)) else {
             continue;
         };
-        let length_text = cell(row, 4);
+        let length_text = rows.cell(row, 4);
         let length = if length_text.trim().is_empty() {
             0
         } else {
             parse_py_int10(length_text).unwrap_or(0)
         };
-        let src = cell(row, 1);
-        let dst = cell(row, 2);
+        let src = rows.cell(row, 1);
+        let dst = rows.cell(row, 2);
         let position = match flow_index.get(&(src, dst)) {
             Some(&position) => position,
             None => {

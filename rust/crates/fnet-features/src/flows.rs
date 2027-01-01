@@ -1864,9 +1864,46 @@ pub fn port_ranges(ports: &[i64], max_ranges: usize) -> String {
     parts.join(",")
 }
 
-fn scan_flag(row: &[String], index: usize) -> bool {
-    let value = row.get(index).map(|item| item.trim()).unwrap_or("");
+fn scan_flag(value: &str) -> bool {
+    let value = value.trim();
     value.eq_ignore_ascii_case("true") || value == "1" || value.eq_ignore_ascii_case("yes")
+}
+
+trait ScanRows {
+    fn len(&self) -> usize;
+    fn row_len(&self, row: usize) -> usize;
+    fn cell(&self, row: usize, column: usize) -> &str;
+}
+
+impl ScanRows for [Vec<String>] {
+    fn len(&self) -> usize {
+        <[Vec<String>]>::len(self)
+    }
+
+    fn row_len(&self, row: usize) -> usize {
+        self.get(row).map(Vec::len).unwrap_or(0)
+    }
+
+    fn cell(&self, row: usize, column: usize) -> &str {
+        self.get(row)
+            .and_then(|values| values.get(column))
+            .map(String::as_str)
+            .unwrap_or("")
+    }
+}
+
+impl ScanRows for query_cache::RowSet {
+    fn len(&self) -> usize {
+        query_cache::RowSet::len(self)
+    }
+
+    fn row_len(&self, row: usize) -> usize {
+        query_cache::RowSet::row_len(self, row)
+    }
+
+    fn cell(&self, row: usize, column: usize) -> &str {
+        query_cache::RowSet::cell(self, row, column)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1912,34 +1949,39 @@ struct FlowEntry {
 }
 
 pub fn scan_profile(rows: &[Vec<String>]) -> ScanResult {
+    scan_profile_rows(rows)
+}
+
+fn scan_profile_rows<R: ScanRows + ?Sized>(rows: &R) -> ScanResult {
     let mut flows: Vec<((String, String), FlowEntry)> = Vec::new();
     let mut flow_index: HashMap<(&str, &str), usize> = HashMap::new();
-    for row in rows {
-        if row.len() < 5 {
+    for row in 0..rows.len() {
+        let row_len = rows.row_len(row);
+        if row_len < 5 {
             continue;
         }
         let src = {
-            let primary = row[1].trim();
+            let primary = rows.cell(row, 1).trim();
             if !primary.is_empty() {
                 primary
-            } else if row.len() > 11 {
-                row[11].trim()
+            } else if row_len > 11 {
+                rows.cell(row, 11).trim()
             } else {
                 ""
             }
         };
         let dst = {
-            let primary = row[2].trim();
+            let primary = rows.cell(row, 2).trim();
             if !primary.is_empty() {
                 primary
-            } else if row.len() > 12 {
-                row[12].trim()
+            } else if row_len > 12 {
+                rows.cell(row, 12).trim()
             } else {
                 ""
             }
         };
-        let sport_text = row[3].trim();
-        let dport_text = row[4].trim();
+        let sport_text = rows.cell(row, 3).trim();
+        let dport_text = rows.cell(row, 4).trim();
         let sport = if sport_text.is_empty() {
             0
         } else {
@@ -1956,16 +1998,16 @@ pub fn scan_profile(rows: &[Vec<String>]) -> ScanResult {
                 Err(_) => continue,
             }
         };
-        let syn = scan_flag(row, 5);
-        let ack = scan_flag(row, 6);
-        let rst = scan_flag(row, 7);
-        let epoch_value = if row.len() > 9 && !row[9].trim().is_empty() {
-            row[9].trim().parse::<f64>().unwrap_or(0.0)
+        let syn = scan_flag(rows.cell(row, 5));
+        let ack = scan_flag(rows.cell(row, 6));
+        let rst = scan_flag(rows.cell(row, 7));
+        let epoch_value = if row_len > 9 && !rows.cell(row, 9).trim().is_empty() {
+            rows.cell(row, 9).trim().parse::<f64>().unwrap_or(0.0)
         } else {
             0.0
         };
-        let payload = if row.len() > 10 {
-            let text = row[10].trim();
+        let payload = if row_len > 10 {
+            let text = rows.cell(row, 10).trim();
             if text.is_empty() {
                 0
             } else {
@@ -1974,7 +2016,7 @@ pub fn scan_profile(rows: &[Vec<String>]) -> ScanResult {
         } else {
             0
         };
-        let frame = row[0].as_str();
+        let frame = rows.cell(row, 0);
         let index = match flow_index.get(&(src, dst)) {
             Some(index) => *index,
             None => {
@@ -2129,26 +2171,22 @@ pub fn scan_profile(rows: &[Vec<String>]) -> ScanResult {
 }
 
 pub fn scan(ctx: &mut FeatureContext) {
-    let data = rows(
-        ctx,
-        &[
-            "frame.number",
-            "ip.src",
-            "ip.dst",
-            "tcp.srcport",
-            "tcp.dstport",
-            "tcp.flags.syn",
-            "tcp.flags.ack",
-            "tcp.flags.reset",
-            "tcp.flags.str",
-            "frame.time_epoch",
-            "tcp.len",
-            "ipv6.src",
-            "ipv6.dst",
-        ],
-        "tcp",
-        400_000,
-    );
+    let fields = fields_vec(&[
+        "frame.number",
+        "ip.src",
+        "ip.dst",
+        "tcp.srcport",
+        "tcp.dstport",
+        "tcp.flags.syn",
+        "tcp.flags.ack",
+        "tcp.flags.reset",
+        "tcp.flags.str",
+        "frame.time_epoch",
+        "tcp.len",
+        "ipv6.src",
+        "ipv6.dst",
+    ]);
+    let data = query_cache::cached_rows(ctx, &fields, "tcp", 400_000, None);
     if data.is_empty() {
         ctx.report("端口扫描: 没有匹配的 TCP 流量", "warn");
         return;
@@ -2156,7 +2194,7 @@ pub fn scan(ctx: &mut FeatureContext) {
     if ctx.check_cancel().is_err() {
         return;
     }
-    let profile = scan_profile(&data);
+    let profile = scan_profile_rows(&data);
     let flows = &profile.flows;
     let scans = &profile.scans;
     ctx.report(
