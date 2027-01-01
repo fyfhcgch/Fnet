@@ -1,5 +1,7 @@
 //! Shared helpers for the `fnet-web` integration tests.
 
+#![allow(dead_code)]
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
