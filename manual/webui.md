@@ -44,7 +44,7 @@ FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet --no-browser
 | Webshell 解密设置 | 连接密码 / 密钥、HTTP 过滤器 |
 | Shiro 解密设置 | `rememberMe` 的 Cookie 名、Base64 密钥、CBC / GCM |
 | WinRM 解密设置 | NTLM HASH 或密码、端口 |
-| SQL 盲注设置 | 正则、成功条件、时间阈值、已保存的盲注日志 |
+| SQL 盲注设置 | 正则、成功条件、时间阈值、仅 POST 请求（`sql_post_only`）、已保存的盲注日志 |
 | 日志关联设置 | 关联日志路径（`log_extra_paths`）、时间窗口、活动簇间隔、命令风险阈值 |
 | 通用分析设置 | 自定义关键字、字典路径 |
 

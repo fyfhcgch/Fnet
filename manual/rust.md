@@ -10,7 +10,7 @@ Fnet 使用 **Rust** 实现（`rust/` Cargo workspace，二进制 **`fnet`**）�
 
 - 57 个复选框功能**全部**实现，另有 9 个 `protocols.*` 处理器与 7 个额外处理器
   （共 73 个已注册 handler）。
-- `cargo test --workspace --locked` 共 **491 项**单元/集成/契约/快照测试通过。
+- `cargo test --workspace --locked` 共 **509 项**单元/集成/契约/快照测试通过。
 - WebUI、MCP stdio、PCAP-over-IP 与实时抓包均为 Rust 原生实现，前端静态资源位于
   `rust/webui/static`，内置字典/密钥/默认配置位于 `rust/assets`。
 
@@ -33,7 +33,7 @@ cd Fnet/rust
 cargo build --release
 # 产物：rust/target/release/fnet
 
-cargo test --workspace --locked  # 可选：运行 491 项单元/集成/契约/快照测试
+cargo test --workspace --locked  # 可选：运行 509 项单元/集成/契约/快照测试
 ```
 
 从仓库根目录运行 `fnet`，程序会自动找到 `rust/assets` 与 `rust/webui/static`；
@@ -106,7 +106,7 @@ tshark）、日志解析缓存、原生 TCP 流重组与协议解析、加解密
 
 ```bash
 cd rust
-cargo test --workspace --locked   # 491 项测试
+cargo test --workspace --locked   # 509 项测试
 cargo build --release --workspace --locked
 cd ..
 node --check rust/webui/static/app.js
@@ -117,9 +117,9 @@ node --check rust/webui/static/app.js
 
 | 输入 | 功能 | 耗时 | 峰值 RSS | findings |
 | --- | --- | ---: | ---: | ---: |
-| 10 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 194 ms / 315 ms | 132 / 160 MB | 210 |
-| 100 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 214 ms / 1.30 s | 131 / 320 MB | 210 |
-| 64 MB 日志 | `checkBox_61..64` | 0.97 s | 244 MB | 32 |
+| 10 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 194 ms / 195 ms | 132 / 132 MB | 210 |
+| 100 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 214 ms / 214 ms | 131 / 131 MB | 210 |
+| 64 MB 日志 | `checkBox_61..64` | 616 ms | 229 MB | 32 |
 
 完整数据见仓库中的
 [`docs/RUST_PERFORMANCE.md`](https://github.com/fyfhcgch/Fnet/blob/master/docs/RUST_PERFORMANCE.md)
@@ -133,7 +133,6 @@ node --check rust/webui/static/app.js
   + 逐行正则 + JSON，不覆盖完整 YARA 语法；无法编译的规则会给出错误或跳过提示。
 - 英文界面翻译 UI chrome 与结构化标签，抓包日志、finding 摘要/详情与报告正文
   保持中文。
-- 前端 `sql_post_only` 已持久化并提交，但后端 `sql.rs` 尚未读取该字段。
 - 认证/协议深层处理器（Kerberos、WinRM、SSH、SNMP、Meterpreter、NTLM verify、
   SMB password）已有单元测试与合成样本覆盖，仍建议在真实抓包上抽样验证。
 - 非法 `success_regex` 的错误详情使用 Rust `regex` 引擎文案。

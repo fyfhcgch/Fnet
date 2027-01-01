@@ -24,25 +24,27 @@
 - 同一台机器重复运行会有波动；不同批次的基线（迁移阶段 vs C 波各 PR）不完全相同，
   下表分别标注。
 
-## 最终基准（合并全部 B/A/C/D 波后，master 实测）
+## 最终基准（合并全部 B/A/C/D/E/F 波后，master 实测）
 
 | 输入 | 大小 | 功能 | 中位耗时 | 峰值 RSS | findings |
 | --- | ---: | --- | ---: | ---: | ---: |
 | `bench-10mb.pcap` | 10 MB | `checkBox_10` | 194 ms | 132 MB | 210 |
-| `bench-10mb.pcap` | 10 MB | `checkBox_10,checkBox_30` | 315 ms | 160 MB | 210 |
+| `bench-10mb.pcap` | 10 MB | `checkBox_10,checkBox_30` | 195 ms | 132 MB | 210 |
 | `bench-100mb.pcap` | 100 MB | `checkBox_10` | 214 ms | 131 MB | 210 |
-| `bench-100mb.pcap` | 100 MB | `checkBox_10,checkBox_30` | 1.30 s | 320 MB | 210 |
-| `bench-64mb.log` | 64 MB | `checkBox_61,checkBox_62,checkBox_63,checkBox_64` | 0.97 s | 244 MB | 32 |
+| `bench-100mb.pcap` | 100 MB | `checkBox_10,checkBox_30` | 214 ms | 131 MB | 210 |
+| `bench-64mb.log` | 64 MB | `checkBox_61,checkBox_62,checkBox_63,checkBox_64` | 616 ms | 229 MB | 32 |
 
 说明：
 
 - `checkBox_10` 默认使用原生流式 pcap 扫描（无法原生还原的协议自动回退 tshark），
   命中达到 `max_hits` 上限会提前停止，因此 100 MB 抓包与 10 MB 抓包耗时接近。
-- `checkBox_30`（HTTP 数据提取）会先做协议前置探测；夹具包含未知 UDP 端口，出于
-  不遗漏 UDP 隧道内层 HTTP 的保守策略会启动一次 tshark 协议探测，因此 100 MB
-  组合耗时明显高于单独 `checkBox_10`。纯日志功能使用内置解析器，不依赖 tshark。
+- `checkBox_30`（HTTP 数据提取）会先做协议前置探测；E1 细化 UDP 分类后，未知
+  UDP 端口上的明文/短载荷判为非隧道并直接跳过 tshark，标准隧道端口与载荷像内层
+  IPv4/IPv6/Ethernet 的 UDP 仍保守回退 tshark，因此组合耗时与单独 `checkBox_10`
+  接近。纯日志功能使用内置解析器，不依赖 tshark。
 - 旧版迁移基线（同一台机器）：10 MB 组合 462 ms / 161.2 MB、100 MB 组合
-  1.56 s / 317.6 MB、64 MB 日志 1.70 s / 308.1 MB。
+  1.56 s / 317.6 MB、64 MB 日志 1.70 s / 308.1 MB；日志热点优化（#22）后
+  64 MB 日志降到 616 ms / 229 MB。
 
 ## C 波优化前后对比
 
@@ -66,12 +68,16 @@ master 实测为准。
 | 功能热点（#13） | 合成 10 MB 混合协议 `--all`（暖） | 16.5 s | 4.73 s | ~3.5x |
 | 功能热点（#13） | 140 个夹具合并 10 MB pcapng `--all`（冷） | 27.9 s | 15.6 s | ~1.8x |
 | 功能热点（#13） | 140 个夹具合并 10 MB pcapng `--all`（暖） | 2.79 s | 2.26 s | ~1.2x |
+| UDP 预检细化（#20） | 100 MB UDP 抓包 `checkBox_10,checkBox_30` | 1295 ms | 214 ms | ~6.0x |
+| UDP 预检细化（#20） | 10 MB UDP 抓包 `checkBox_10,checkBox_30` | 315 ms | 195 ms | ~1.6x |
+| 日志热点优化（#22） | 64 MB 日志 `checkBox_61..64`（CLI 总耗时 / 峰值 RSS） | 976 ms / 251 MB | 616 ms / 229 MB | 1.58x |
 
 补充说明：
 
-- C1 的 100 MB 组合 222 ms 数据采集于 UDP 隧道保守回退修复之前；最终 master 为
-  不遗漏隧道内层 HTTP，保留未知 UDP 端口触发 tshark 协议探测的行为，实测
-  `checkBox_10,checkBox_30` 为 1.30 s、单独 `checkBox_10` 为 214 ms。
+- C1 的 100 MB 组合 222 ms 数据采集于 UDP 隧道保守回退修复之前；该回退曾使
+  组合耗时回到 1.30 s。E1（#20）在保留标准隧道端口与内层 IP/Ethernet 载荷保守
+  回退的前提下，把非隧道 UDP 判为 `Other`，最终 master 组合耗时恢复到
+  195 ms（10 MB）/ 214 ms（100 MB）。
 - C4 的 `smb_password` 热点在缓存预热后从约 11.77 s 降到约 0.01 s。
 - 并行调度与缓存由 `feature_parallelism`、`tshark_max_concurrency`（默认 `0` =
   自动 `min(CPU, 8)`）、任务级 tshark 内存缓存（32 MB / 256 条）、进程级查询缓存

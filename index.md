@@ -29,10 +29,11 @@ description: Rust 重写的 CTF 与流量取证工具箱：把 pcap 或文本日
 - **完整覆盖**：`rust/` Cargo workspace 实现 `fnet`，覆盖全部 **57 个复选框功能**、
   9 个 `protocols.*` 处理器与 7 个额外处理器（共 73 个已注册 handler），WebUI、CLI、
   MCP、PCAP-over-IP 与实时抓包均为 Rust 原生实现。
-- **更快**：10 MB 抓包 `checkBox_10` 194 ms / 组合 315 ms，100 MB 抓包
-  `checkBox_10` 214 ms（原生流式 pcap 扫描，210 findings），64 MB 日志 4 项功能
-  0.97 s；功能并行调度与 WebUI 缓存/流式进一步降低多特征与大响应耗时。
-- **可验证**：`cargo test --workspace --locked` 491 项测试通过；CI 在 Linux 运行
+- **更快**：10 MB 抓包 `checkBox_10` / 组合 194 / 195 ms，100 MB 抓包
+  `checkBox_10` / 组合 214 / 214 ms（原生流式 pcap 扫描 + UDP 预检细化，210
+  findings），64 MB 日志 4 项功能 616 ms；功能并行调度、日志热点优化与 WebUI
+  缓存/流式进一步降低多特征与大响应耗时。
+- **可验证**：`cargo test --workspace --locked` 509 项测试通过；CI 在 Linux 运行
   全量测试、release 构建、CLI 冒烟与 Docker 镜像冒烟，macOS arm64 / Windows
   x86_64 做跨平台构建冒烟；标签或手动触发发布多平台归档与 GitHub Release。
 - **怎么用**：见 [Rust 加速版]({{ '/manual/rust/' | relative_url }}) 与
