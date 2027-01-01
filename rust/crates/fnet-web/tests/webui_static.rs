@@ -3207,3 +3207,352 @@ fn text_tools_file_load_download_i18n_and_responsive_css_contract() {
         "new text tool button CSS should rely on theme tokens, not hard-coded colors"
     );
 }
+
+#[test]
+fn batch_annotation_controls_dom_and_i18n_contract() {
+    let bar = tag_with_id(INDEX_HTML, "findings-batch-bar");
+    assert_eq!(attr_value(bar, "role"), Some("group"));
+    assert_eq!(attr_value(bar, "aria-label"), Some("批量标注选中结果"));
+    assert_eq!(
+        attr_value(bar, "data-i18n-aria-label"),
+        Some("ann_batch_group_label")
+    );
+    let toolbar_pos = INDEX_HTML.find("<div class=\"findings-toolbar\">").unwrap();
+    let bar_pos = INDEX_HTML.find("id=\"findings-batch-bar\"").unwrap();
+    let flag_bar_pos = INDEX_HTML.find("<div id=\"flag-bar\"").unwrap();
+    let findings_pos = INDEX_HTML.find("id=\"findings\"").unwrap();
+    assert!(
+        toolbar_pos < bar_pos && bar_pos < flag_bar_pos && flag_bar_pos < findings_pos,
+        "batch annotation bar should sit between the toolbar and the findings table"
+    );
+    assert_eq!(
+        attr_value(tag_with_id(INDEX_HTML, "findings-batch-count"), "aria-live"),
+        Some("polite")
+    );
+
+    for (id, action, key, title_key, label, title) in [
+        (
+            "findings-batch-confirm",
+            "confirmed",
+            "ann_batch_confirm",
+            "ann_batch_confirm_title",
+            "标为已确认",
+            "将选中的结果标为已确认",
+        ),
+        (
+            "findings-batch-false-positive",
+            "false_positive",
+            "ann_batch_false_positive",
+            "ann_batch_false_positive_title",
+            "标为误报",
+            "将选中的结果标为误报",
+        ),
+        (
+            "findings-batch-starred",
+            "starred",
+            "ann_batch_starred",
+            "ann_batch_starred_title",
+            "标为星标",
+            "将选中的结果标为星标",
+        ),
+        (
+            "findings-batch-clear",
+            "clear",
+            "ann_batch_clear",
+            "ann_batch_clear_title",
+            "清除标注",
+            "清除选中结果的标注",
+        ),
+    ] {
+        let tag = tag_with_id(INDEX_HTML, id);
+        assert_eq!(attr_value(tag, "type"), Some("button"), "{id} type");
+        assert_eq!(
+            attr_value(tag, "data-ann-batch"),
+            Some(action),
+            "{id} action"
+        );
+        assert_eq!(attr_value(tag, "data-i18n"), Some(key), "{id} i18n");
+        assert_eq!(attr_value(tag, "aria-label"), Some(title), "{id} aria-label");
+        assert_eq!(
+            attr_value(tag, "data-i18n-aria-label"),
+            Some(title_key),
+            "{id} aria-label hook"
+        );
+        assert_eq!(attr_value(tag, "title"), Some(title), "{id} title");
+        assert_eq!(
+            attr_value(tag, "data-i18n-title"),
+            Some(title_key),
+            "{id} title hook"
+        );
+        assert!(tag.contains(" disabled"), "{id} should start disabled");
+        let button_html = slice_between(
+            INDEX_HTML,
+            &format!("id=\"{id}\""),
+            "</button>",
+        );
+        assert!(
+            button_html.contains(&format!(">{label}")),
+            "{id} should expose visible label {label}"
+        );
+    }
+
+    let zh = dictionary_keys(i18n_section(APP_JS, "zh"));
+    let en = dictionary_keys(i18n_section(APP_JS, "en"));
+    for key in [
+        "ann_batch_label",
+        "ann_batch_group_label",
+        "ann_batch_selected",
+        "ann_batch_none",
+        "ann_batch_confirm",
+        "ann_batch_false_positive",
+        "ann_batch_starred",
+        "ann_batch_clear",
+        "ann_batch_confirm_title",
+        "ann_batch_false_positive_title",
+        "ann_batch_starred_title",
+        "ann_batch_clear_title",
+        "ann_batch_saved",
+        "ann_batch_cleared",
+        "ann_batch_failed",
+        "ann_batch_no_selection",
+        "ann_batch_no_job",
+    ] {
+        assert!(zh.contains(key), "missing zh key {key}");
+        assert!(en.contains(key), "missing en key {key}");
+    }
+    let zh_section = i18n_section(APP_JS, "zh");
+    let en_section = i18n_section(APP_JS, "en");
+    for (zh_line, en_line) in [
+        (
+            "ann_batch_label: \"批量标注\"",
+            "ann_batch_label: \"Batch annotate\"",
+        ),
+        (
+            "ann_batch_group_label: \"批量标注选中结果\"",
+            "ann_batch_group_label: \"Batch annotate selected findings\"",
+        ),
+        (
+            "ann_batch_selected: \"已选 {count} 条\"",
+            "ann_batch_selected: \"{count} selected\"",
+        ),
+        (
+            "ann_batch_none: \"未选择\"",
+            "ann_batch_none: \"None selected\"",
+        ),
+        (
+            "ann_batch_confirm: \"标为已确认\"",
+            "ann_batch_confirm: \"Mark confirmed\"",
+        ),
+        (
+            "ann_batch_false_positive: \"标为误报\"",
+            "ann_batch_false_positive: \"Mark false positive\"",
+        ),
+        (
+            "ann_batch_starred: \"标为星标\"",
+            "ann_batch_starred: \"Mark starred\"",
+        ),
+        (
+            "ann_batch_clear: \"清除标注\"",
+            "ann_batch_clear: \"Clear annotation\"",
+        ),
+        (
+            "ann_batch_confirm_title: \"将选中的结果标为已确认\"",
+            "ann_batch_confirm_title: \"Mark selected findings as confirmed\"",
+        ),
+        (
+            "ann_batch_false_positive_title: \"将选中的结果标为误报\"",
+            "ann_batch_false_positive_title: \"Mark selected findings as false positives\"",
+        ),
+        (
+            "ann_batch_starred_title: \"将选中的结果标为星标\"",
+            "ann_batch_starred_title: \"Mark selected findings as starred\"",
+        ),
+        (
+            "ann_batch_clear_title: \"清除选中结果的标注\"",
+            "ann_batch_clear_title: \"Clear annotations on selected findings\"",
+        ),
+        (
+            "ann_batch_saved: \"已更新 {count} 条结果的标注\"",
+            "ann_batch_saved: \"Updated annotations for {count} finding(s)\"",
+        ),
+        (
+            "ann_batch_cleared: \"已清除 {count} 条结果的标注\"",
+            "ann_batch_cleared: \"Cleared annotations for {count} finding(s)\"",
+        ),
+        (
+            "ann_batch_failed: \"批量标注失败：{error}\"",
+            "ann_batch_failed: \"Batch annotation failed: {error}\"",
+        ),
+        (
+            "ann_batch_no_selection: \"请先勾选要标注的结果\"",
+            "ann_batch_no_selection: \"Select findings to annotate first\"",
+        ),
+        (
+            "ann_batch_no_job: \"还没有可标注的分析任务\"",
+            "ann_batch_no_job: \"No analysis job available\"",
+        ),
+    ] {
+        assert!(
+            zh_section.contains(zh_line),
+            "zh dictionary is missing batch annotation text: {zh_line}"
+        );
+        assert!(
+            en_section.contains(en_line),
+            "en dictionary is missing batch annotation text: {en_line}"
+        );
+    }
+}
+
+#[test]
+fn batch_annotation_logic_css_and_responsive_contract() {
+    let indicators = slice_between(
+        APP_JS,
+        "function updateSelectionIndicators()",
+        "function applySelectionToRenderedRows()",
+    );
+    assert!(
+        indicators.contains("updateBatchAnnotationControls();"),
+        "selection updates should refresh batch annotation controls"
+    );
+
+    let controls = slice_between(
+        APP_JS,
+        "function updateBatchAnnotationControls()",
+        "async function batchAnnotate(status, button)",
+    );
+    for marker in [
+        "const count = state.findingsSelected.size;",
+        "const busy = Boolean(state.findingsBatchBusy);",
+        "const hasJob = Boolean(state.findingsJob || state.jobId);",
+        "bar.setAttribute(\"aria-busy\", \"true\")",
+        "bar.removeAttribute(\"aria-busy\")",
+        "t(\"ann_batch_selected\").replace(\"{count}\", String(count))",
+        "t(\"ann_batch_none\")",
+        "$$(\"#findings-batch-bar [data-ann-batch]\").forEach((button) => {",
+        "button.disabled = busy || count === 0 || !hasJob;",
+    ] {
+        assert!(
+            controls.contains(marker),
+            "updateBatchAnnotationControls is missing {marker}"
+        );
+    }
+
+    let batch = slice_between(
+        APP_JS,
+        "async function batchAnnotate(status, button)",
+        "function selectedFindingItems()",
+    );
+    for marker in [
+        "if (state.findingsBatchBusy) return;",
+        "const items = selectedFindingItems();",
+        "const job = state.findingsJob || state.jobId || packetJob();",
+        "const restoreFocus = Boolean(button) && document.activeElement === button;",
+        "state.findingsBatchBusy = true;",
+        "if (button) button.setAttribute(\"aria-busy\", \"true\");",
+        "await api(\"/api/annotations/batch\", {",
+        "method: \"POST\",",
+        "body: { job, seqs, status },",
+        "const updated = new Set((Array.isArray(result.updated) ? result.updated : seqs)",
+        "if ((state.findingsJob || state.jobId || \"\") === job) {",
+        "state.findings = state.findings.map((item) => {",
+        "next.annotation = record;",
+        "delete next.annotation;",
+        "renderFindings();",
+        "const message = (status ? t(\"ann_batch_saved\") : t(\"ann_batch_cleared\"))",
+        "toast(message, \"good\", 2000);",
+        "toast(t(\"ann_batch_failed\").replace(\"{error}\", () => detail), \"error\", 7000);",
+        "state.findingsBatchBusy = false;",
+        "if (button) button.removeAttribute(\"aria-busy\");",
+        "updateBatchAnnotationControls();",
+    ] {
+        assert!(
+            batch.contains(marker),
+            "batchAnnotate is missing marker {marker}"
+        );
+    }
+    assert!(
+        !batch.contains("findingsSelected =") && !batch.contains("findingsSelected.delete")
+            && !batch.contains("findingsSelected.clear"),
+        "batch annotate must keep the current selection on success and failure"
+    );
+    assert!(
+        batch.contains("if (!items.length) {")
+            && batch.contains("toast(t(\"ann_batch_no_selection\"), \"warn\");"),
+        "empty selection should show a warning toast"
+    );
+
+    let listener = slice_between(
+        APP_JS,
+        "const batchBar = $(\"#findings-batch-bar\");",
+        "const findingsJson = $(\"#findings-json\");",
+    );
+    for marker in [
+        "batchBar.addEventListener(\"click\", (event) => {",
+        "const button = event.target.closest(\"[data-ann-batch]\");",
+        "if (!button || button.disabled) return;",
+        "const action = button.dataset.annBatch || \"\";",
+        "batchAnnotate(action === \"clear\" ? \"\" : action, button);",
+    ] {
+        assert!(
+            listener.contains(marker),
+            "batch annotation click handler is missing {marker}"
+        );
+    }
+    assert!(
+        APP_JS.contains("await api(\"/api/annotations\", {")
+            && APP_JS.contains("$(\"#findings-annotation\").addEventListener(\"change\", () => {")
+            && APP_JS.contains("await loadFindings(job, { quiet: true });"),
+        "single annotation dialog and annotation filter handlers must stay intact"
+    );
+
+    let batch_css = slice_between(STYLE_CSS, ".findings-batch-bar {", ".flag-bar {");
+    for marker in [
+        ".findings-batch-bar {",
+        "display: flex;",
+        "flex-wrap: wrap;",
+        "min-width: 0;",
+        "background: var(--surface);",
+        "border: 1px solid var(--line);",
+        ".findings-batch-bar[aria-busy=\"true\"] { cursor: progress; }",
+        ".findings-batch-actions {",
+        ".findings-batch-actions button.small { height: 28px; }",
+        ".findings-batch-actions button[aria-busy=\"true\"] { cursor: progress; }",
+        "var(--accent2)",
+        "var(--danger)",
+        "var(--warn)",
+        "var(--accent)",
+        "var(--ok-soft)",
+        "var(--danger-soft)",
+        "var(--warn-soft)",
+        "var(--accent-soft)",
+    ] {
+        assert!(
+            batch_css.contains(marker),
+            "style.css batch annotation CSS is missing {marker}"
+        );
+    }
+    assert!(
+        !batch_css.contains('#'),
+        "batch annotation CSS should use theme tokens, not hard-coded hex colors"
+    );
+    assert!(STYLE_CSS.contains("button:focus-visible"));
+
+    let mobile = slice_between(
+        STYLE_CSS,
+        "@media (max-width: 560px)",
+        "@media (prefers-reduced-motion: reduce)",
+    );
+    for marker in [
+        ".findings-batch-bar { padding: 7px 8px; }",
+        ".findings-batch-actions { width: 100%; }",
+        ".findings-batch-actions button.small {",
+        "flex: 1 1 calc(50% - 4px);",
+        "min-width: 0;",
+        "white-space: normal;",
+    ] {
+        assert!(
+            mobile.contains(marker),
+            "mobile breakpoint is missing batch annotation marker {marker}"
+        );
+    }
+}
