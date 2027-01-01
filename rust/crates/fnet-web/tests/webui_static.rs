@@ -2489,3 +2489,348 @@ fn findings_annotation_badge_and_responsive_css_contract() {
     assert!(APP_JS.contains("const FINDINGS_VIRTUAL_THRESHOLD = 120;"));
     assert!(STYLE_CSS.contains(".findings-table td {\n  height: 42px;"));
 }
+
+#[test]
+fn config_transfer_menu_dom_and_modal_a11y_contract() {
+    let settings_start = INDEX_HTML
+        .find("id=\"menu-settings\"")
+        .expect("index.html is missing #menu-settings");
+    let settings_end = INDEX_HTML[settings_start..]
+        .find("id=\"menu-tools\"")
+        .expect("index.html is missing #menu-tools")
+        + settings_start;
+    let settings_menu = &INDEX_HTML[settings_start..settings_end];
+    let buttons = html_tags(settings_menu);
+    for (action, i18n, title_i18n, title_zh) in [
+        (
+            "export_config",
+            "menu_export_config",
+            "menu_export_config_title",
+            "导出配置（可能包含敏感信息）",
+        ),
+        (
+            "import_config",
+            "menu_import_config",
+            "menu_import_config_title",
+            "导入配置并覆盖当前配置",
+        ),
+    ] {
+        let tag = buttons
+            .iter()
+            .find(|tag| attr_value(tag, "data-action") == Some(action))
+            .unwrap_or_else(|| panic!("#menu-settings is missing {action} entry"));
+        assert_eq!(attr_value(tag, "type"), Some("button"), "{action} type");
+        assert_eq!(
+            attr_value(tag, "data-i18n"),
+            Some(i18n),
+            "{action} data-i18n"
+        );
+        assert_eq!(
+            attr_value(tag, "data-i18n-title"),
+            Some(title_i18n),
+            "{action} data-i18n-title"
+        );
+        assert_eq!(attr_value(tag, "title"), Some(title_zh), "{action} title");
+    }
+
+    let input = tag_with_id(INDEX_HTML, "config-import-input");
+    assert_eq!(attr_value(input, "type"), Some("file"));
+    assert!(
+        attr_value(input, "accept").unwrap_or("").contains(".json"),
+        "#config-import-input should accept JSON files"
+    );
+    assert!(
+        input.contains("hidden"),
+        "#config-import-input should stay hidden and be triggered from the menu"
+    );
+    assert_eq!(attr_value(input, "aria-label"), Some("选择要导入的配置文件"));
+    assert_eq!(
+        attr_value(input, "data-i18n-aria-label"),
+        Some("config_import_choose_file")
+    );
+
+    for marker in [
+        "if (action === \"export_config\") { await exportConfig(); return; }",
+        "if (action === \"import_config\")",
+        "configImportReturnFocus = trigger || document.activeElement;",
+        "input.value = \"\";",
+        "input.click();",
+        "$(\"#config-import-input\").addEventListener(\"change\"",
+        "const file = event.target.files && event.target.files[0];",
+        "event.target.value = \"\";",
+        "importConfigFile(file).catch",
+        "handleAction(button.dataset.action, button.dataset, button);",
+        "onConfirm = null, returnFocus = null",
+        "modalConfirmHandler",
+        "modalBusy",
+        "if (!modal || modal.classList.contains(\"hidden\") || modalBusy) return;",
+        "ok.disabled = true;",
+        "ok.setAttribute(\"aria-busy\", \"true\");",
+        "ok.removeAttribute(\"aria-busy\");",
+        "modal.setAttribute(\"aria-busy\", \"true\");",
+        "modal.removeAttribute(\"aria-busy\");",
+        "if (!modalConfirmHandler) {",
+        "closeAfter = await handler(values, ok) !== false;",
+        "modalReturnFocus = returnFocus && returnFocus.focus",
+        "returnFocus: configImportReturnFocus || $(\"#menu-settings .menu-btn\")",
+        "restoreConfigTransferFocus",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "app.js is missing config transfer a11y marker {marker}"
+        );
+    }
+}
+
+#[test]
+fn config_export_json_structure_and_download_contract() {
+    let transfer = slice_between(
+        APP_JS,
+        "/* ------------------------------------------------------ config transfer */",
+        "/* --------------------------------------------------------------- modal */",
+    );
+    for marker in [
+        "const CONFIG_EXPORT_FORMAT = \"fnet-config\";",
+        "const CONFIG_EXPORT_FORMAT_VERSION = 1;",
+        "const CONFIG_SECTIONS = [\"config\", \"paths\", \"plugins\"];",
+        "const CONFIG_EXPORT_META_KEYS = [\"format\", \"format_version\", \"exported_at\", \"version\"];",
+        "function configExportTimestamp(date = new Date())",
+        "function buildConfigExport(snapshot)",
+        "format: CONFIG_EXPORT_FORMAT,",
+        "format_version: CONFIG_EXPORT_FORMAT_VERSION,",
+        "exported_at: new Date().toISOString(),",
+        "version: String((state.meta && state.meta.version) || window.FNET_VERSION || \"\"),",
+        "config: isPlainObject(data.config) ? data.config : {},",
+        "paths: isPlainObject(data.paths) ? data.paths : {},",
+        "plugins: isPlainObject(data.plugins) ? data.plugins : {},",
+        "JSON.stringify(payload, null, 2) + \"\\n\"",
+        "downloadText(`fnet-config-${configExportTimestamp()}.json`, json,",
+        "application/json;charset=utf-8",
+        "const snapshot = await api(\"/api/config\");",
+        "config_export_warning",
+        "config_export_done",
+        "config_export_failed",
+        "config_export_sections_aria",
+    ] {
+        assert!(
+            transfer.contains(marker),
+            "config transfer block is missing export marker {marker}"
+        );
+    }
+    assert!(
+        !transfer.contains("localStorage"),
+        "config transfer must not persist sensitive values to localStorage"
+    );
+    assert!(
+        !transfer.contains("console."),
+        "config transfer must not log sensitive values to the console"
+    );
+}
+
+#[test]
+fn config_import_validation_sections_post_and_errors_contract() {
+    let transfer = slice_between(
+        APP_JS,
+        "/* ------------------------------------------------------ config transfer */",
+        "/* --------------------------------------------------------------- modal */",
+    );
+    for marker in [
+        "const CONFIG_IMPORT_MAX_BYTES = 1024 * 1024;",
+        "if (file.size > CONFIG_IMPORT_MAX_BYTES)",
+        "new Blob([text]).size > CONFIG_IMPORT_MAX_BYTES",
+        "text = await file.text();",
+        "parsed = JSON.parse(text);",
+        "config_import_invalid_json",
+        "config_import_too_large",
+        "config_import_read_failed",
+        "function validateConfigImport(data)",
+        "if (!isPlainObject(data)) return { ok: false, code: \"not_object\" };",
+        "if (CONFIG_EXPORT_META_KEYS.includes(name)) continue;",
+        "if (!CONFIG_SECTIONS.includes(name))",
+        "return { ok: false, code: \"unknown_section\", detail: name };",
+        "return { ok: false, code: \"section_not_object\", detail: name };",
+        "return { ok: false, code: \"empty_key\", detail: name };",
+        "return { ok: false, code: \"invalid_value\", detail: `${name}.${key}` };",
+        "return { ok: false, code: \"no_sections\" };",
+        "return { ok: false, code: \"no_keys\" };",
+        "function configImportErrorText(result)",
+        "function configImportPreviewHtml(validation, fileName)",
+        "config_import_preview_aria",
+        "config_import_sections_aria",
+        "config_import_keys",
+        "config_import_total",
+        "config_import_warning",
+        "config_import_file",
+        "function saveConfigSections(sections)",
+        "for (const section of sections)",
+        "const data = await api(\"/api/config\", {",
+        "method: \"POST\",",
+        "body: { section: section.name, values: section.values },",
+        "failures.push({",
+        "config_import_failure_item",
+        "config_import_failure_sep",
+        "config_import_partial",
+        ".replace(\"{ok}\", () => String(okCount))",
+        ".replace(\"{total}\", () => String(sections.length))",
+        ".replace(\"{detail}\", () => detail)",
+        "async function refreshConfigAfterImport()",
+        "const meta = await api(\"/api/meta\");",
+        "applyMeta(state.meta);",
+        "syncConfigSettingsInputs(meta.config);",
+        "if (meta.language) applyLanguage(meta.language);",
+        "if (meta.theme) applyTheme(meta.theme);",
+        "toast(t(\"config_import_done\")",
+        "toast(outcome.message, \"error\", 10000);",
+        "onConfirm: async (values, okButton) => {",
+        "okButton.textContent = t(\"config_import_busy\");",
+        "okButton.textContent = idleLabel;",
+    ] {
+        assert!(
+            transfer.contains(marker),
+            "config transfer block is missing import marker {marker}"
+        );
+    }
+    let save_start = transfer
+        .find("async function saveConfigSections(sections)")
+        .expect("missing saveConfigSections");
+    let save_end = transfer[save_start..]
+        .find("\n  function ")
+        .map(|offset| save_start + offset)
+        .unwrap_or(transfer.len());
+    let save_body = &transfer[save_start..save_end];
+    assert!(save_body.contains("for (const section of sections)"));
+    assert!(save_body.contains("await api(\"/api/config\""));
+    assert!(save_body.contains("okCount += 1;"));
+    assert!(save_body.contains("failures.push({"));
+    assert!(save_body.contains("config_import_partial"));
+}
+
+#[test]
+fn config_transfer_i18n_keys_are_paired_and_cover_errors() {
+    let zh = dictionary_keys(i18n_section(APP_JS, "zh"));
+    let en = dictionary_keys(i18n_section(APP_JS, "en"));
+    for key in [
+        "menu_export_config",
+        "menu_export_config_title",
+        "menu_import_config",
+        "menu_import_config_title",
+        "config_export_title",
+        "config_export_confirm",
+        "config_export_busy",
+        "config_export_warning",
+        "config_export_sections_aria",
+        "config_export_done",
+        "config_export_failed",
+        "config_import_title",
+        "config_import_confirm",
+        "config_import_busy",
+        "config_import_choose_file",
+        "config_import_warning",
+        "config_import_preview_aria",
+        "config_import_sections_aria",
+        "config_import_file",
+        "config_import_keys",
+        "config_import_total",
+        "config_import_too_large",
+        "config_import_read_failed",
+        "config_import_invalid_json",
+        "config_import_err_not_object",
+        "config_import_err_unknown_section",
+        "config_import_err_section_object",
+        "config_import_err_empty_key",
+        "config_import_err_value",
+        "config_import_err_no_sections",
+        "config_import_err_no_keys",
+        "config_import_err_invalid",
+        "config_import_failed",
+        "config_import_done",
+        "config_import_partial",
+        "config_import_failure_item",
+        "config_import_failure_sep",
+        "config_refresh_failed",
+    ] {
+        assert!(zh.contains(key), "missing zh config transfer key {key}");
+        assert!(en.contains(key), "missing en config transfer key {key}");
+    }
+    let html_keys = html_i18n_keys(INDEX_HTML);
+    for key in [
+        "menu_export_config",
+        "menu_import_config",
+        "menu_export_config_title",
+        "menu_import_config_title",
+        "config_import_choose_file",
+    ] {
+        assert!(
+            html_keys.contains(key),
+            "index.html is missing i18n hook for {key}"
+        );
+    }
+    let zh_section = i18n_section(APP_JS, "zh");
+    let en_section = i18n_section(APP_JS, "en");
+    for needle in [
+        "配置可能包含口令、密钥、路径等敏感信息",
+        "导入将覆盖现有配置",
+        "配置文件过大（最大 1 MiB）",
+        "配置文件顶层必须是 JSON 对象",
+        "不支持的配置节：{section}",
+        "部分导入失败：已成功保存 {ok}/{total} 个配置节",
+    ] {
+        assert!(
+            zh_section.contains(needle),
+            "zh dictionary is missing config transfer text {needle}"
+        );
+    }
+    for needle in [
+        "Configuration may contain sensitive information such as passwords, keys and paths",
+        "Importing will overwrite the current configuration",
+        "Configuration file is too large (maximum 1 MiB)",
+        "must contain a JSON object at the top level",
+        "Unsupported configuration section: {section}",
+        "Partial import failure: saved {ok}/{total} sections",
+    ] {
+        assert!(
+            en_section.contains(needle),
+            "en dictionary is missing config transfer text {needle}"
+        );
+    }
+}
+
+#[test]
+fn config_transfer_css_responsive_and_theme_token_contract() {
+    let css = slice_between(STYLE_CSS, ".config-transfer {", ".shortcuts-help {");
+    for marker in [
+        ".config-transfer-warning {",
+        ".config-transfer-meta {",
+        ".config-transfer-sections {",
+        ".config-transfer-section {",
+        ".config-transfer-section-name {",
+        ".config-transfer-section-count {",
+        ".config-transfer-total {",
+        "var(--warn-soft)",
+        "var(--warn)",
+        "var(--line-soft)",
+        "var(--surface-2)",
+        "var(--accent)",
+        "var(--muted)",
+        "overflow-wrap: anywhere",
+        "min-width: 0",
+    ] {
+        assert!(
+            css.contains(marker),
+            "config transfer CSS is missing {marker}"
+        );
+    }
+    assert!(
+        !css.contains("#"),
+        "config transfer CSS should use theme tokens instead of hardcoded colours"
+    );
+    assert!(STYLE_CSS.contains(".modal-foot button[aria-busy=\"true\"] { cursor: progress; }"));
+    assert!(STYLE_CSS.contains(".modal[aria-busy=\"true\"] .modal-box { cursor: progress; }"));
+    let mobile = slice_between(
+        STYLE_CSS,
+        "@media (max-width: 560px)",
+        "@media (prefers-reduced-motion: reduce)",
+    );
+    assert!(mobile.contains(".config-transfer-section { flex-wrap: wrap; }"));
+    assert!(mobile.contains(".config-transfer-section-count { white-space: normal; }"));
+}

@@ -567,6 +567,10 @@
       menu_save_config: "保存自定义配置",
       menu_reload_config: "重新加载配置",
       menu_open_log: "打开日志目录",
+      menu_export_config: "导出配置…",
+      menu_export_config_title: "导出配置（可能包含敏感信息）",
+      menu_import_config: "导入配置…",
+      menu_import_config_title: "导入配置并覆盖当前配置",
       menu_tool_cyberchef: "CyberChef",
       menu_tool_wireshark: "用 Wireshark 打开",
       menu_tool_foremost: "Foremost 文件分离",
@@ -589,6 +593,40 @@
       menu_help_repo: "项目仓库",
       menu_help_update: "检查更新",
       menu_help_about: "关于 Fnet",
+      config_export_title: "导出配置",
+      config_export_confirm: "导出",
+      config_export_busy: "正在导出…",
+      config_export_warning: "配置可能包含口令、密钥、路径等敏感信息，请妥善保管导出的 JSON 文件，不要上传到公共位置或分享给他人。",
+      config_export_sections_aria: "将导出的配置节",
+      config_export_done: "配置已导出（可能包含口令/密钥/路径等敏感信息，请妥善保管）",
+      config_export_failed: "导出配置失败：{error}",
+      config_import_title: "导入配置",
+      config_import_confirm: "导入并覆盖",
+      config_import_busy: "正在导入…",
+      config_import_choose_file: "选择要导入的配置文件",
+      config_import_warning: "导入将覆盖现有配置，且配置文件可能包含口令、密钥、路径等敏感字段；请确认文件来源可信。",
+      config_import_preview_aria: "导入配置预览",
+      config_import_sections_aria: "待导入的配置节",
+      config_import_file: "文件：{file}",
+      config_import_keys: "{count} 项",
+      config_import_total: "共 {sections} 个配置节，{keys} 项配置",
+      config_import_too_large: "配置文件过大（最大 1 MiB）",
+      config_import_read_failed: "读取配置文件失败：{error}",
+      config_import_invalid_json: "配置文件不是有效的 JSON：{error}",
+      config_import_err_not_object: "配置文件顶层必须是 JSON 对象",
+      config_import_err_unknown_section: "不支持的配置节：{section}（仅支持 config / paths / plugins）",
+      config_import_err_section_object: "配置节 {section} 必须是 JSON 对象",
+      config_import_err_empty_key: "配置节 {section} 中存在空键名",
+      config_import_err_value: "配置项 {key} 的值必须是字符串、数字或布尔值",
+      config_import_err_no_sections: "配置文件缺少可导入的配置节（config / paths / plugins）",
+      config_import_err_no_keys: "配置文件中没有可导入的配置项",
+      config_import_err_invalid: "配置文件格式无效",
+      config_import_failed: "导入配置失败：{error}",
+      config_import_done: "配置已导入（{sections} 个配置节，{keys} 项）",
+      config_import_partial: "部分导入失败：已成功保存 {ok}/{total} 个配置节；{detail}",
+      config_import_failure_item: "{section}：{error}",
+      config_import_failure_sep: "；",
+      config_refresh_failed: "配置已保存，但刷新界面失败：{error}",
     },
     en: {
       tab_log: "Log", tab_findings: "Findings", tab_artifacts: "Artifacts",
@@ -1091,6 +1129,10 @@
       menu_save_config: "Save custom config",
       menu_reload_config: "Reload config",
       menu_open_log: "Open log directory",
+      menu_export_config: "Export config…",
+      menu_export_config_title: "Export configuration (may contain sensitive data)",
+      menu_import_config: "Import config…",
+      menu_import_config_title: "Import configuration and overwrite the current config",
       menu_tool_cyberchef: "CyberChef",
       menu_tool_wireshark: "Open in Wireshark",
       menu_tool_foremost: "Foremost file carving",
@@ -1113,6 +1155,40 @@
       menu_help_repo: "Repository",
       menu_help_update: "Check for updates",
       menu_help_about: "About Fnet",
+      config_export_title: "Export configuration",
+      config_export_confirm: "Export",
+      config_export_busy: "Exporting…",
+      config_export_warning: "Configuration may contain sensitive information such as passwords, keys and paths. Keep the exported JSON file safe; do not upload it publicly or share it with others.",
+      config_export_sections_aria: "Configuration sections to export",
+      config_export_done: "Configuration exported (may contain passwords, keys, paths and other sensitive data; keep it safe)",
+      config_export_failed: "Failed to export configuration: {error}",
+      config_import_title: "Import configuration",
+      config_import_confirm: "Import and overwrite",
+      config_import_busy: "Importing…",
+      config_import_choose_file: "Choose a configuration file to import",
+      config_import_warning: "Importing will overwrite the current configuration, and the file may contain sensitive fields such as passwords, keys and paths. Make sure the file comes from a trusted source.",
+      config_import_preview_aria: "Import configuration preview",
+      config_import_sections_aria: "Configuration sections to import",
+      config_import_file: "File: {file}",
+      config_import_keys: "{count} key(s)",
+      config_import_total: "{sections} section(s), {keys} key(s) total",
+      config_import_too_large: "Configuration file is too large (maximum 1 MiB)",
+      config_import_read_failed: "Failed to read configuration file: {error}",
+      config_import_invalid_json: "Configuration file is not valid JSON: {error}",
+      config_import_err_not_object: "The configuration file must contain a JSON object at the top level",
+      config_import_err_unknown_section: "Unsupported configuration section: {section} (only config / paths / plugins are supported)",
+      config_import_err_section_object: "Configuration section {section} must be a JSON object",
+      config_import_err_empty_key: "Configuration section {section} contains an empty key",
+      config_import_err_value: "The value of {key} must be a string, number or boolean",
+      config_import_err_no_sections: "The configuration file has no importable sections (config / paths / plugins)",
+      config_import_err_no_keys: "The configuration file has no importable keys",
+      config_import_err_invalid: "Invalid configuration file format",
+      config_import_failed: "Failed to import configuration: {error}",
+      config_import_done: "Configuration imported ({sections} section(s), {keys} key(s))",
+      config_import_partial: "Partial import failure: saved {ok}/{total} sections; {detail}",
+      config_import_failure_item: "{section}: {error}",
+      config_import_failure_sep: "; ",
+      config_refresh_failed: "Configuration saved, but refreshing the UI failed: {error}",
     },
   };
 
@@ -7537,6 +7613,16 @@
       uploadRulesFile(event.target.files[0]);
       event.target.value = "";
     });
+    $("#config-import-input").addEventListener("change", (event) => {
+      const file = event.target.files && event.target.files[0];
+      event.target.value = "";
+      if (file) {
+        importConfigFile(file).catch((error) => {
+          const detail = (error && error.message) || String(error);
+          toast(t("config_import_failed").replace("{error}", () => detail), "error", 8000);
+        });
+      }
+    });
     $("#live-btn").addEventListener("click", () => {
       openLiveDialog().catch((error) => toast(error.message, "error", 8000));
     });
@@ -8189,7 +8275,7 @@
     $$(".dropdown button[data-action]").forEach((button) => {
       button.addEventListener("click", () => {
         closeMenus(true);
-        handleAction(button.dataset.action, button.dataset);
+        handleAction(button.dataset.action, button.dataset, button);
       });
     });
     $$(".dropdown button[data-setting]").forEach((button) => {
@@ -8265,9 +8351,19 @@
   }
 
   /* ------------------------------------------------------------- actions */
-  async function handleAction(action, dataset = {}) {
+  async function handleAction(action, dataset = {}, trigger = null) {
     try {
       if (action === "pick-file") { $("#file-input").click(); return; }
+      if (action === "export_config") { await exportConfig(); return; }
+      if (action === "import_config") {
+        configImportReturnFocus = trigger || document.activeElement;
+        const input = $("#config-import-input");
+        if (input) {
+          input.value = "";
+          input.click();
+        }
+        return;
+      }
       if (action === "shutdown") {
         if (!confirm(msg("确定要停止 Fnet WebUI 服务吗？", "Stop the Fnet WebUI service?"))) return;
         await api("/api/shutdown", { method: "POST", body: {} });
@@ -8537,9 +8633,303 @@
     if (data.config) state.meta.config = data.config;
   }
 
+  /* ------------------------------------------------------ config transfer */
+  const CONFIG_EXPORT_FORMAT = "fnet-config";
+  const CONFIG_EXPORT_FORMAT_VERSION = 1;
+  const CONFIG_SECTIONS = ["config", "paths", "plugins"];
+  const CONFIG_EXPORT_META_KEYS = ["format", "format_version", "exported_at", "version"];
+  const CONFIG_IMPORT_MAX_BYTES = 1024 * 1024;
+  let configImportReturnFocus = null;
+
+  function isPlainObject(value) {
+    return !!value && typeof value === "object" && !Array.isArray(value);
+  }
+
+  function configExportTimestamp(date = new Date()) {
+    const pad = (value) => String(value).padStart(2, "0");
+    return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}`
+      + `-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+  }
+
+  function buildConfigExport(snapshot) {
+    const data = isPlainObject(snapshot) ? snapshot : {};
+    return {
+      format: CONFIG_EXPORT_FORMAT,
+      format_version: CONFIG_EXPORT_FORMAT_VERSION,
+      exported_at: new Date().toISOString(),
+      version: String((state.meta && state.meta.version) || window.FNET_VERSION || ""),
+      config: isPlainObject(data.config) ? data.config : {},
+      paths: isPlainObject(data.paths) ? data.paths : {},
+      plugins: isPlainObject(data.plugins) ? data.plugins : {},
+    };
+  }
+
+  function downloadConfigExport(payload) {
+    const json = JSON.stringify(payload, null, 2) + "\n";
+    downloadText(`fnet-config-${configExportTimestamp()}.json`, json,
+      "application/json;charset=utf-8");
+  }
+
+  function configExportHtml() {
+    const rows = CONFIG_SECTIONS.map((section) => `<li class="config-transfer-section">
+      <span class="config-transfer-section-name">${esc(section)}</span>
+    </li>`).join("");
+    return `<div class="config-transfer" role="group"
+      aria-label="${esc(t("config_export_title"))}">
+      <p class="config-transfer-warning" role="note">${esc(t("config_export_warning"))}</p>
+      <ul class="config-transfer-sections"
+          aria-label="${esc(t("config_export_sections_aria"))}">${rows}</ul>
+    </div>`;
+  }
+
+  async function exportConfig() {
+    let exported = false;
+    await openModal({
+      title: t("config_export_title"),
+      html: configExportHtml(),
+      okText: t("config_export_confirm"),
+      onConfirm: async (values, okButton) => {
+        const idleLabel = t("config_export_confirm");
+        okButton.textContent = t("config_export_busy");
+        try {
+          const snapshot = await api("/api/config");
+          const payload = buildConfigExport(snapshot);
+          downloadConfigExport(payload);
+          exported = true;
+          return true;
+        } catch (error) {
+          const detail = (error && error.message) || String(error);
+          toast(t("config_export_failed").replace("{error}", () => detail), "error", 8000);
+          return false;
+        } finally {
+          okButton.textContent = idleLabel;
+        }
+      },
+    });
+    if (exported) toast(t("config_export_done"), "good", 6000);
+  }
+
+  function configImportErrorText(result) {
+    const section = () => result.detail || "";
+    const key = () => result.detail || "";
+    if (result.code === "not_object") return t("config_import_err_not_object");
+    if (result.code === "unknown_section") {
+      return t("config_import_err_unknown_section").replace("{section}", section);
+    }
+    if (result.code === "section_not_object") {
+      return t("config_import_err_section_object").replace("{section}", section);
+    }
+    if (result.code === "empty_key") {
+      return t("config_import_err_empty_key").replace("{section}", section);
+    }
+    if (result.code === "invalid_value") {
+      return t("config_import_err_value").replace("{key}", key);
+    }
+    if (result.code === "no_sections") return t("config_import_err_no_sections");
+    if (result.code === "no_keys") return t("config_import_err_no_keys");
+    return t("config_import_err_invalid");
+  }
+
+  function validateConfigImport(data) {
+    if (!isPlainObject(data)) return { ok: false, code: "not_object" };
+    const sections = [];
+    let totalKeys = 0;
+    for (const name of Object.keys(data)) {
+      if (CONFIG_EXPORT_META_KEYS.includes(name)) continue;
+      if (!CONFIG_SECTIONS.includes(name)) {
+        return { ok: false, code: "unknown_section", detail: name };
+      }
+      const raw = data[name];
+      if (!isPlainObject(raw)) {
+        return { ok: false, code: "section_not_object", detail: name };
+      }
+      const values = {};
+      for (const [key, value] of Object.entries(raw)) {
+        if (!key.trim()) {
+          return { ok: false, code: "empty_key", detail: name };
+        }
+        if (typeof value === "string") values[key] = value;
+        else if (typeof value === "boolean") values[key] = value ? "true" : "false";
+        else if (typeof value === "number" && Number.isFinite(value)) values[key] = String(value);
+        else {
+          return { ok: false, code: "invalid_value", detail: `${name}.${key}` };
+        }
+      }
+      const count = Object.keys(values).length;
+      sections.push({ name, values, count });
+      totalKeys += count;
+    }
+    if (!sections.length) return { ok: false, code: "no_sections" };
+    if (!totalKeys) return { ok: false, code: "no_keys" };
+    sections.sort((a, b) => CONFIG_SECTIONS.indexOf(a.name) - CONFIG_SECTIONS.indexOf(b.name));
+    return { ok: true, sections, totalKeys };
+  }
+
+  function configImportPreviewHtml(validation, fileName) {
+    const rows = validation.sections.map((section) => `<li class="config-transfer-section">
+      <span class="config-transfer-section-name">${esc(section.name)}</span>
+      <span class="config-transfer-section-count">${esc(t("config_import_keys").replace("{count}", () => String(section.count)))}</span>
+    </li>`).join("");
+    const total = t("config_import_total")
+      .replace("{sections}", () => String(validation.sections.length))
+      .replace("{keys}", () => String(validation.totalKeys));
+    return `<div class="config-transfer" role="group"
+      aria-label="${esc(t("config_import_preview_aria"))}">
+      <p class="config-transfer-warning" role="note">${esc(t("config_import_warning"))}</p>
+      <p class="config-transfer-meta">${esc(t("config_import_file").replace("{file}", () => fileName || ""))}</p>
+      <ul class="config-transfer-sections"
+          aria-label="${esc(t("config_import_sections_aria"))}">${rows}</ul>
+      <p class="config-transfer-total">${esc(total)}</p>
+    </div>`;
+  }
+
+  async function saveConfigSections(sections) {
+    let okCount = 0;
+    const failures = [];
+    for (const section of sections) {
+      try {
+        const data = await api("/api/config", {
+          method: "POST",
+          body: { section: section.name, values: section.values },
+        });
+        if (data.config && state.meta) state.meta.config = data.config;
+        okCount += 1;
+      } catch (error) {
+        failures.push({
+          section: section.name,
+          error: (error && error.message) || String(error),
+        });
+      }
+    }
+    if (!failures.length) {
+      return { ok: true, okCount, total: sections.length };
+    }
+    const detail = failures.map((item) =>
+      t("config_import_failure_item")
+        .replace("{section}", () => item.section)
+        .replace("{error}", () => item.error))
+      .join(t("config_import_failure_sep"));
+    const message = t("config_import_partial")
+      .replace("{ok}", () => String(okCount))
+      .replace("{total}", () => String(sections.length))
+      .replace("{detail}", () => detail);
+    return { ok: false, okCount, total: sections.length, message };
+  }
+
+  function syncConfigSettingsInputs(snapshot) {
+    const cfg = (snapshot && snapshot.config) || {};
+    LOCAL_IDS.forEach((id) => {
+      if (!(id in cfg)) return;
+      const el = $("#" + id);
+      if (!el) return;
+      const value = String(cfg[id] ?? "");
+      if (el.type === "checkbox") el.checked = /^(1|true|yes|on)$/i.test(value.trim());
+      else el.value = value;
+    });
+  }
+
+  async function refreshConfigAfterImport() {
+    const meta = await api("/api/meta");
+    state.meta = { ...(state.meta || {}), ...meta };
+    state.plugins = meta.plugins;
+    renderTools(meta.tools);
+    applyMeta(state.meta);
+    syncConfigSettingsInputs(meta.config);
+    if (meta.language) applyLanguage(meta.language);
+    if (meta.theme) applyTheme(meta.theme);
+    setText("#user-dir", (meta.paths && meta.paths.user) || "");
+    updateStatusBar();
+    renderRuntime();
+  }
+
+  function restoreConfigTransferFocus() {
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== document.documentElement) return;
+    const trigger = configImportReturnFocus;
+    const menuButton = trigger && trigger.closest
+      ? trigger.closest(".menu")?.querySelector(".menu-btn") : null;
+    const target = menuButton
+      || (trigger && trigger.focus ? trigger : $("#menu-settings .menu-btn"));
+    if (target && target.focus) target.focus({ preventScroll: true });
+  }
+
+  async function importConfigFile(file) {
+    if (!file) return;
+    if (file.size > CONFIG_IMPORT_MAX_BYTES) {
+      restoreConfigTransferFocus();
+      toast(t("config_import_too_large"), "error", 7000);
+      return;
+    }
+    let text;
+    try {
+      text = await file.text();
+    } catch (error) {
+      restoreConfigTransferFocus();
+      const detail = (error && error.message) || String(error);
+      toast(t("config_import_read_failed").replace("{error}", () => detail), "error", 8000);
+      return;
+    }
+    if (new Blob([text]).size > CONFIG_IMPORT_MAX_BYTES) {
+      restoreConfigTransferFocus();
+      toast(t("config_import_too_large"), "error", 7000);
+      return;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch (error) {
+      restoreConfigTransferFocus();
+      const detail = (error && error.message) || String(error);
+      toast(t("config_import_invalid_json").replace("{error}", () => detail), "error", 9000);
+      return;
+    }
+    const validation = validateConfigImport(parsed);
+    if (!validation.ok) {
+      restoreConfigTransferFocus();
+      toast(configImportErrorText(validation), "error", 9000);
+      return;
+    }
+    let outcome = null;
+    await openModal({
+      title: t("config_import_title"),
+      html: configImportPreviewHtml(validation, file.name || "config.json"),
+      okText: t("config_import_confirm"),
+      returnFocus: configImportReturnFocus || $("#menu-settings .menu-btn"),
+      onConfirm: async (values, okButton) => {
+        const idleLabel = t("config_import_confirm");
+        okButton.textContent = t("config_import_busy");
+        try {
+          outcome = await saveConfigSections(validation.sections);
+          return true;
+        } finally {
+          okButton.textContent = idleLabel;
+        }
+      },
+    });
+    if (!outcome) return;
+    if (outcome.ok) {
+      try {
+        await refreshConfigAfterImport();
+        toast(t("config_import_done")
+          .replace("{sections}", () => String(validation.sections.length))
+          .replace("{keys}", () => String(validation.totalKeys)), "good", 6000);
+      } catch (error) {
+        const detail = (error && error.message) || String(error);
+        toast(t("config_refresh_failed").replace("{error}", () => detail), "warn", 8000);
+      }
+    } else {
+      if (outcome.okCount > 0) {
+        try { await refreshConfigAfterImport(); } catch (error) {}
+      }
+      toast(outcome.message, "error", 10000);
+    }
+  }
+
   /* --------------------------------------------------------------- modal */
   let modalResolve = null;
   let modalReturnFocus = null;
+  let modalConfirmHandler = null;
+  let modalBusy = false;
 
   function visibleModal() {
     return ["#modal", "#packet-modal", "#live-modal"]
@@ -8678,12 +9068,18 @@
 
   function openModal({ title, fields = [], text = "", html = "",
                        okText = t("modal_ok"), hideCancel = false,
-                       extraButtons = [] }) {
+                       extraButtons = [], onConfirm = null, returnFocus = null }) {
     // A new dialog supersedes any crack log that was being polled.
     stopCrackPoll();
     stopNtlmCrackPoll();
     const modal = $("#modal");
-    if (modal.classList.contains("hidden")) modalReturnFocus = document.activeElement;
+    if (modal.classList.contains("hidden")) {
+      modalReturnFocus = returnFocus && returnFocus.focus
+        ? returnFocus : document.activeElement;
+    }
+    modalConfirmHandler = typeof onConfirm === "function" ? onConfirm : null;
+    modalBusy = false;
+    modal.removeAttribute("aria-busy");
     setText("#modal-title", title);
     const body = $("#modal-body");
     body.innerHTML = "";
@@ -8817,10 +9213,12 @@
 
   function closeModal(result = null) {
     const modal = $("#modal");
-    if (!modal || modal.classList.contains("hidden")) return;
+    if (!modal || modal.classList.contains("hidden") || modalBusy) return;
     stopCrackPoll();
     stopNtlmCrackPoll();
+    modalConfirmHandler = null;
     modal.classList.add("hidden");
+    modal.removeAttribute("aria-busy");
     syncBackgroundInert();
     const resolve = modalResolve;
     modalResolve = null;
@@ -8843,22 +9241,62 @@
     }
   }
 
+  function collectModalValues() {
+    const values = {};
+    $$("#modal-body [id^=modal-field-]").forEach((input) => {
+      const name = input.id.replace("modal-field-", "");
+      if (input.classList.contains("check-list")) {
+        values[name] = $$("input[type=checkbox]:checked", input).map((box) => box.value);
+      } else if (input.type === "checkbox") {
+        values[name] = input.checked;
+      } else {
+        values[name] = input.value;
+      }
+    });
+    return values;
+  }
+
   function bindModal() {
     $("#modal-close").addEventListener("click", () => closeModal(null));
     $("#modal-cancel").addEventListener("click", () => closeModal(null));
-    $("#modal-ok").addEventListener("click", () => {
-      const values = {};
-      $$("#modal-body [id^=modal-field-]").forEach((input) => {
-        const name = input.id.replace("modal-field-", "");
-        if (input.classList.contains("check-list")) {
-          values[name] = $$("input[type=checkbox]:checked", input).map((box) => box.value);
-        } else if (input.type === "checkbox") {
-          values[name] = input.checked;
-        } else {
-          values[name] = input.value;
-        }
-      });
-      closeModal(values);
+    $("#modal-ok").addEventListener("click", async () => {
+      const ok = $("#modal-ok");
+      if (ok.disabled) return;
+      const values = collectModalValues();
+      if (!modalConfirmHandler) {
+        closeModal(values);
+        return;
+      }
+      const handler = modalConfirmHandler;
+      const modal = $("#modal");
+      const cancel = $("#modal-cancel");
+      const close = $("#modal-close");
+      modalBusy = true;
+      ok.disabled = true;
+      ok.setAttribute("aria-busy", "true");
+      if (modal) modal.setAttribute("aria-busy", "true");
+      if (cancel) cancel.disabled = true;
+      if (close) close.disabled = true;
+      let closeAfter = false;
+      try {
+        closeAfter = await handler(values, ok) !== false;
+      } catch (error) {
+        const detail = (error && error.message) || String(error);
+        toast(detail, "error", 8000);
+        closeAfter = false;
+      } finally {
+        modalBusy = false;
+        ok.disabled = false;
+        ok.removeAttribute("aria-busy");
+        if (modal) modal.removeAttribute("aria-busy");
+        if (cancel) cancel.disabled = false;
+        if (close) close.disabled = false;
+      }
+      if (closeAfter) {
+        closeModal(values);
+      } else if (modal && !modal.contains(document.activeElement)) {
+        ok.focus({ preventScroll: true });
+      }
     });
     $("#modal").addEventListener("click", (event) => {
       if (event.target === $("#modal")) closeModal(null);
