@@ -76,7 +76,8 @@ Fnet 不会：
 - `/api/packet` 与 `/api/stream` 只接受任务 ID 与数字帧号，不接收任意路径；
   跟随流通过 tshark `-z follow` 只读执行，输出上限 4 MiB，超时终止子进程。
 - WebUI/MCP/PCAP-over-IP 与 fnet-core logger/tshark echo 均使用管道安全输出
-  helper：stdout/stderr 管道关闭（BrokenPipe）时安静忽略/退出，不 panic。
+  helper：stdout/stderr 管道关闭（BrokenPipe）时安静忽略/退出，不 panic；
+  `fnet-cli` 对 BrokenPipe 安静退出 0，其它 I/O 写失败向 stderr 写诊断并退出 1。
 
 ## 资源限制
 
