@@ -13,6 +13,7 @@
 <a class="skip-link" href="#main-content" data-i18n="skip_to_main">跳到主要内容</a>
 <div id="app">
   <header class="topbar">
+    <h1 class="sr-only" data-i18n="app_title">Fnet - CTF 流量分析工具箱</h1>
     <div class="topbar-left">
       <button id="sidebar-toggle" class="icon-btn" type="button" title="收起/展开侧栏"
               aria-label="收起/展开侧栏" aria-controls="sidebar" aria-expanded="true"
@@ -44,7 +45,7 @@
       </svg>
       <input id="global-search" data-i18n-placeholder="search" placeholder="搜索功能 / 分类 / handler" spellcheck="false"
              autocomplete="off" aria-label="搜索分析功能" data-i18n-aria-label="search_features">
-      <kbd id="search-kbd">Ctrl K</kbd>
+      <kbd id="search-kbd" aria-hidden="true">Ctrl K</kbd>
     </div>
 
     <nav class="menubar" id="menubar" aria-label="主菜单" data-i18n-aria-label="main_menu">
@@ -186,7 +187,7 @@
       <div class="path-row">
         <input id="pcap-path" placeholder="服务器本地路径，例如 /tmp/capture.pcapng 或 /var/log/auth.log"
                spellcheck="false" data-i18n-placeholder="path_placeholder" aria-label="服务器本地路径"
-               data-i18n-aria-label="path_placeholder">
+               data-i18n-aria-label="path_label">
         <button id="use-path" class="ghost" type="button" data-i18n="use_path">使用</button>
       </div>
 
@@ -232,8 +233,8 @@
             <option value="tianxie" data-i18n="ws_tianxie">天蝎 Tianxie</option>
           </select>
         </div>
-        <div class="field"><label data-i18n="ws_password" for="webshell_password">连接密码 / 密钥</label><input id="webshell_password" placeholder="例如 pass / e45e329feb5d925b" autocomplete="off"></div>
-        <div class="field"><label data-i18n="ws_filter" for="webshell_filter">显示过滤器</label><input id="webshell_filter" placeholder="例如 http，留空扫描全部 HTTP" spellcheck="false"></div>
+        <div class="field"><label data-i18n="ws_password" for="webshell_password">连接密码 / 密钥</label><input id="webshell_password" placeholder="例如 pass / e45e329feb5d925b" data-i18n-placeholder="ws_password_ph" autocomplete="off"></div>
+        <div class="field"><label data-i18n="ws_filter" for="webshell_filter">显示过滤器</label><input id="webshell_filter" placeholder="例如 http，留空扫描全部 HTTP" data-i18n-placeholder="ws_filter_ph" spellcheck="false"></div>
         <button class="ghost wide" type="button" data-action="run_webshell" data-i18n="ws_run">立即运行 Webshell 解密</button>
       </details>
 
@@ -254,7 +255,7 @@
           <label data-i18n="winrm_auth_label" for="winrm_auth">认证方式</label>
           <select id="winrm_auth"><option value="hash" data-i18n="winrm_hash">使用 NTLM HASH 解密</option><option value="password" data-i18n="winrm_password_opt">使用 password 解密</option></select>
         </div>
-        <div class="field"><label data-i18n="winrm_ntlm_label" for="winrm_ntlm">NTLM HASH</label><input id="winrm_ntlm" placeholder="32 位十六进制 NT hash" spellcheck="false"></div>
+        <div class="field"><label data-i18n="winrm_ntlm_label" for="winrm_ntlm">NTLM HASH</label><input id="winrm_ntlm" placeholder="32 位十六进制 NT hash" data-i18n-placeholder="winrm_ntlm_ph" spellcheck="false"></div>
         <div class="field"><label for="winrm_password" data-i18n="winrm_password_label">密码</label><input id="winrm_password" type="password" autocomplete="off"></div>
         <div class="field"><label for="winrm_port" data-i18n="winrm_port_label">端口</label><input id="winrm_port" value="5985" inputmode="numeric"></div>
       </details>
@@ -262,7 +263,7 @@
       <details class="settings">
         <summary><span class="summary-label" data-i18n="settings_sql">SQL 盲注设置</span></summary>
         <div class="field"><label data-i18n="sql_regex_label" for="sql_regex">SQL 正则</label><input id="sql_regex" value="fl4g\),(\d+),1\)\)=(\d+)" spellcheck="false"></div>
-        <div class="field"><label data-i18n="sql_success_label" for="sql_success">响应数据中</label><input id="sql_success" placeholder="例如 success / 欢迎"></div>
+        <div class="field"><label data-i18n="sql_success_label" for="sql_success">响应数据中</label><input id="sql_success" placeholder="例如 success / 欢迎" data-i18n-placeholder="sql_success_ph"></div>
         <div class="field">
           <label data-i18n="sql_compare_label" for="sql_compare">成功条件</label>
           <select id="sql_compare"><option value="contains" data-i18n="sql_contains">包含</option><option value="not_contains" data-i18n="sql_not_contains">不包含</option></select>
@@ -320,7 +321,7 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
                  stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 5 11 7-11 7z"/></svg>
             <span class="btn-label" data-i18n="start">开始分析</span>
-            <kbd class="btn-kbd">Ctrl ↵</kbd>
+            <kbd class="btn-kbd" aria-hidden="true">Ctrl ↵</kbd>
           </button>
           <button id="pause-btn" class="ghost" type="button" disabled>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
@@ -344,7 +345,7 @@
           <div id="progress-bar" style="width:0%"></div>
         </div>
         <span id="progress-text" class="muted small">0%</span>
-        <span id="job-state" class="badge muted">空闲</span>
+        <span id="job-state" class="badge muted" role="status" aria-live="polite" aria-atomic="true">空闲</span>
       </div>
 
       <div class="tabs" role="tablist" aria-label="功能面板" data-i18n-aria-label="tabs_label">
@@ -405,7 +406,7 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
                  stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
             <input id="log-search" placeholder="搜索日志（支持正则）" spellcheck="false"
-                   data-i18n-placeholder="log_search_ph" aria-label="搜索日志" data-i18n-aria-label="log_search_ph">
+                   data-i18n-placeholder="log_search_ph" aria-label="搜索日志" data-i18n-aria-label="log_search_label">
           </label>
           <label class="inline switch-label"><input type="checkbox" id="log-filter" class="switch"> <span data-i18n="log_only_match">仅显示匹配</span></label>
           <select id="log-level" aria-label="日志级别" data-i18n-aria-label="log_level_label">
@@ -425,12 +426,12 @@
         <div id="log-meta" class="log-meta hidden">
           <span id="log-count" class="muted small log-count"></span>
           <span class="log-meta-actions">
-            <button id="log-load-earlier" class="ghost small hidden" type="button">加载更早</button>
+            <button id="log-load-earlier" class="ghost small hidden" type="button" data-i18n="log_load_earlier">加载更早</button>
             <button id="log-new-logs" class="ghost small hidden" type="button"></button>
-            <button id="log-latest" class="ghost small hidden" type="button">回到最新</button>
+            <button id="log-latest" class="ghost small hidden" type="button" data-i18n="log_jump_latest">回到最新</button>
           </span>
         </div>
-        <div id="log" class="log" tabindex="0" aria-label="分析日志" data-i18n-aria-label="tab_log"></div>
+        <div id="log" class="log" role="region" tabindex="0" aria-label="分析日志" data-i18n-aria-label="tab_log"></div>
       </section>
 
       <section id="tab-findings" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-findings">
@@ -448,19 +449,19 @@
             <button id="findings-copy" class="ghost small" type="button" data-i18n="copy_page">复制本页</button>
             <button id="findings-copy-selected" class="ghost small" type="button" data-i18n="copy_selected" disabled>复制选中</button>
             <button id="findings-columns-btn" class="ghost small" type="button" aria-expanded="false" aria-controls="findings-columns" data-i18n="columns">列显示</button>
-            <a id="findings-csv" class="button ghost small disabled" href="#" download aria-disabled="true" data-i18n="export_csv">导出 CSV</a>
+            <a id="findings-csv" class="button ghost small disabled" download aria-disabled="true" data-i18n="export_csv">导出 CSV</a>
           </div>
         </div>
-        <div id="findings-columns" class="findings-columns hidden"></div>
+        <div id="findings-columns" class="findings-columns hidden" role="group" aria-label="列显示" data-i18n-aria-label="columns"></div>
         <div class="findings-toolbar">
           <label class="search-field">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
                  stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
             <input id="findings-search" placeholder="搜索摘要 / 详情 / 帧 / 功能" spellcheck="false"
-                   data-i18n-placeholder="findings_search_ph" aria-label="搜索分析结果" data-i18n-aria-label="findings_search_ph">
+                   data-i18n-placeholder="findings_search_ph" aria-label="搜索分析结果" data-i18n-aria-label="findings_search_label">
           </label>
-          <select id="findings-kind" aria-label="结果类别" data-i18n-aria-label="all_kinds"><option value="all">全部类别</option></select>
-          <select id="findings-level" aria-label="结果级别" data-i18n-aria-label="all_levels">
+          <select id="findings-kind" aria-label="结果类别" data-i18n-aria-label="findings_kind_label"><option value="all" data-i18n="all_kinds">全部类别</option></select>
+          <select id="findings-level" aria-label="结果级别" data-i18n-aria-label="findings_level_label">
             <option value="all" data-i18n="all_levels">全部级别</option>
             <option value="good" data-i18n="level_good">成功</option>
             <option value="info" data-i18n="level_info">信息</option>
@@ -474,12 +475,12 @@
             <option value="500" data-i18n="page_size_500">500 条/页</option>
           </select>
           <input id="findings-frame-jump" class="frame-input" type="number" min="1" step="1" placeholder="帧号"
-                 data-i18n-placeholder="frame_placeholder" aria-label="跳转帧号" data-i18n-aria-label="frame_placeholder">
+                 data-i18n-placeholder="frame_placeholder" aria-label="跳转帧号" data-i18n-aria-label="frame_jump_label">
           <button id="findings-jump" class="ghost small" type="button" data-i18n="jump_frame">跳转帧</button>
-          <span class="muted small toolbar-hint" id="findings-visible"></span>
+          <span class="muted small toolbar-hint" id="findings-visible" aria-live="polite"></span>
         </div>
         <div id="flag-bar" class="flag-bar hidden"></div>
-        <div id="findings" class="findings-table-wrap" tabindex="0" aria-label="分析结果" data-i18n-aria-label="tab_findings">
+        <div id="findings" class="findings-table-wrap" role="region" tabindex="0" aria-label="分析结果" data-i18n-aria-label="tab_findings">
           <div class="empty-state">
             <span class="empty-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
@@ -489,7 +490,7 @@
             <div class="empty-hint" data-i18n="findings_empty_hint">任务结束后，凭据、哈希、flag、导出文件等会汇总在这里。</div>
           </div>
         </div>
-        <div id="findings-pager" class="findings-pager"></div>
+        <div id="findings-pager" class="findings-pager" role="navigation" aria-label="分页" data-i18n-aria-label="pager_label"></div>
       </section>
 
       <section id="tab-artifacts" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-artifacts">
@@ -501,9 +502,9 @@
             </svg>
             <span data-i18n="tab_artifacts">产出文件</span>
           </h3>
-          <a id="download-zip" class="button ghost disabled" href="#" download aria-disabled="true" data-i18n="download_all">打包下载全部</a>
+          <a id="download-zip" class="button ghost disabled" download aria-disabled="true" data-i18n="download_all">打包下载全部</a>
         </div>
-        <div id="artifacts" class="artifacts" tabindex="0" aria-label="产出文件" data-i18n-aria-label="tab_artifacts"></div>
+        <div id="artifacts" class="artifacts" role="region" tabindex="0" aria-label="产出文件" data-i18n-aria-label="tab_artifacts"></div>
       </section>
 
       <section id="tab-batch" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-batch">
@@ -532,7 +533,7 @@
           </div>
         </div>
         <div class="muted small batch-hint" data-i18n="batch_hint">把多个抓包或日志拖入左侧区域即可排队分析；排队中的任务可拖拽调整顺序，运行中的任务可取消。合并报告会把选中或全部任务汇总为一个 Markdown/HTML 文档。</div>
-        <div id="batch" class="batch-table-wrap" tabindex="0" aria-label="批量队列" data-i18n-aria-label="tab_batch">
+        <div id="batch" class="batch-table-wrap" role="region" tabindex="0" aria-label="批量队列" data-i18n-aria-label="tab_batch">
           <div class="empty-state">
             <span class="empty-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
@@ -571,22 +572,22 @@
           </div>
         </div>
         <div class="muted small viz-hint" data-i18n="viz_hint">时间线支持滚轮缩放与拖拽框选；点击协议条可下钻到对应数据包。</div>
-        <div class="viz-grid" tabindex="0" aria-label="统计图表" data-i18n-aria-label="tab_viz">
+        <div class="viz-grid" role="region" tabindex="0" aria-label="统计图表" data-i18n-aria-label="tab_viz">
           <div class="viz-card wide">
             <h4 data-i18n="viz_timeline">流量时间线</h4>
-            <div id="viz-timeline" class="viz-timeline muted">选择一个流量包后点击“刷新图表”。</div>
+            <div id="viz-timeline" class="viz-timeline muted"><span data-i18n="viz_timeline_empty">选择一个流量包后点击“刷新图表”。</span></div>
           </div>
           <div class="viz-card wide">
             <h4 data-i18n="viz_topology">会话拓扑</h4>
-            <div id="viz-topology" class="viz-topology muted">刷新图表后显示 IP 会话拓扑。</div>
+            <div id="viz-topology" class="viz-topology muted"><span data-i18n="viz_topology_empty">刷新图表后显示 IP 会话拓扑。</span></div>
           </div>
           <div class="viz-card">
             <h4 data-i18n="viz_protocols">协议分层</h4>
-            <div id="viz-protocols" class="viz-bars muted">尚无数据</div>
+            <div id="viz-protocols" class="viz-bars muted"><span data-i18n="viz_no_data">尚无数据</span></div>
           </div>
           <div class="viz-card">
             <h4 data-i18n="viz_talkers">Top 会话</h4>
-            <div id="viz-talkers" class="viz-bars muted">尚无数据</div>
+            <div id="viz-talkers" class="viz-bars muted"><span data-i18n="viz_no_data">尚无数据</span></div>
           </div>
         </div>
       </section>
@@ -605,7 +606,7 @@
             <button id="history-refresh" class="ghost small" type="button" data-i18n="refresh">刷新</button>
           </div>
         </div>
-        <div id="history" class="history" tabindex="0" aria-label="任务历史" data-i18n-aria-label="tab_history">
+        <div id="history" class="history" role="region" tabindex="0" aria-label="任务历史" data-i18n-aria-label="tab_history">
           <div class="muted" data-i18n="loading">加载中…</div>
         </div>
       </section>
@@ -626,13 +627,13 @@
             </div>
           </div>
           <textarea id="decode-input" placeholder="粘贴 Base64 / Hex / URL 编码 / 密文…"
-                    data-i18n-placeholder="decode_input_ph" aria-label="待解码文本" data-i18n-aria-label="decode_input_ph"></textarea>
-          <div id="decode-output" class="decode-output muted">解码结果会显示在这里</div>
+                    data-i18n-placeholder="decode_input_ph" aria-label="待解码文本" data-i18n-aria-label="decode_input_label"></textarea>
+          <div id="decode-output" class="decode-output muted"><span data-i18n="decode_output_empty">解码结果会显示在这里</span></div>
         </div>
       </section>
 
       <section id="tab-about" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-about">
-        <div class="about" tabindex="0" aria-label="关于" data-i18n-aria-label="tab_about">
+        <div class="about" role="region" tabindex="0" aria-label="关于" data-i18n-aria-label="tab_about">
           <div class="about-hero">
             <div class="logo about-logo" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
@@ -700,7 +701,7 @@
 
 <input type="file" id="tls-key-input" accept=".log,.txt,.key,.pem,.crt" hidden>
 <input type="file" id="rules-input" accept=".yar,.yara,.txt,.json" hidden>
-<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+<div id="toast" class="toast hidden" role="status" aria-live="polite" aria-atomic="true"></div>
 
 <div id="modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
   <div class="modal-box">
@@ -713,7 +714,7 @@
     </div>
     <div id="modal-body" class="modal-body"></div>
     <div class="modal-foot">
-      <button id="modal-cancel" class="ghost" type="button">取消</button>
+      <button id="modal-cancel" class="ghost" type="button" data-i18n="modal_cancel">取消</button>
       <button id="modal-ok" class="primary" type="button">确定</button>
     </div>
   </div>
@@ -722,7 +723,7 @@
 <div id="packet-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="packet-title">
   <div class="modal-box packet-box">
     <div class="modal-head">
-      <h3 id="packet-title">数据包</h3>
+      <h3 id="packet-title" data-i18n="packet_title">数据包</h3>
       <button id="packet-close" class="icon-btn" type="button" aria-label="关闭" data-i18n-aria-label="close">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
              stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
@@ -755,7 +756,7 @@
       </div>
       <div class="field">
         <label data-i18n="live_filter" for="live-filter">抓包过滤器（BPF，可留空）</label>
-        <input id="live-filter" placeholder="例如 tcp port 80" spellcheck="false">
+        <input id="live-filter" placeholder="例如 tcp port 80" data-i18n-placeholder="live_filter_ph" spellcheck="false">
       </div>
       <div class="field">
         <label data-i18n="live_name" for="live-name">文件名标签（可选）</label>
