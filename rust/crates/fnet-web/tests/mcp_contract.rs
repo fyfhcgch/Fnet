@@ -8,7 +8,10 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use common::*;
 use fnet_core::tshark::find_tool;
-use fnet_web::mcp::{McpServer, MCP_LIST_JOBS_DEFAULT, MCP_LIST_JOBS_MAX, PROTOCOL_VERSION};
+use fnet_web::mcp::{
+    McpServer, MCP_GET_LOG_DEFAULT, MCP_GET_LOG_MAX, MCP_LIST_JOBS_DEFAULT, MCP_LIST_JOBS_MAX,
+    PROTOCOL_VERSION,
+};
 use serde_json::{json, Value};
 
 fn fixture(name: &str) -> PathBuf {
@@ -90,6 +93,10 @@ fn mcp_tool_schemas_protocol_errors_and_notifications() {
         .as_str()
         .unwrap()
         .contains("get_stats"));
+    assert!(response["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("get_log"));
     assert!(server
         .handle_message(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
         .is_none());
@@ -112,7 +119,7 @@ fn mcp_tool_schemas_protocol_errors_and_notifications() {
         .handle_message(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list"}))
         .unwrap();
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 14);
+    assert_eq!(tools.len(), 15);
     let by_name = |name: &str| -> &Value {
         tools
             .iter()
@@ -219,6 +226,34 @@ fn mcp_tool_schemas_protocol_errors_and_notifications() {
             "missing get_stats property {key}"
         );
     }
+    let get_log = by_name("get_log");
+    assert!(get_log["inputSchema"].get("required").is_none());
+    for key in ["job_id", "since", "limit", "level", "query"] {
+        assert!(
+            get_log["inputSchema"]["properties"].get(key).is_some(),
+            "missing get_log property {key}"
+        );
+    }
+    assert_eq!(
+        get_log["inputSchema"]["properties"]["job_id"]["type"],
+        "string"
+    );
+    assert_eq!(
+        get_log["inputSchema"]["properties"]["since"]["type"],
+        "integer"
+    );
+    assert_eq!(
+        get_log["inputSchema"]["properties"]["limit"]["type"],
+        "integer"
+    );
+    assert_eq!(
+        get_log["inputSchema"]["properties"]["level"]["enum"],
+        json!(["debug", "info", "warn", "error"])
+    );
+    assert_eq!(
+        get_log["inputSchema"]["properties"]["query"]["type"],
+        "string"
+    );
 
     let response = server
         .handle_message(json!({
@@ -252,6 +287,7 @@ fn mcp_tool_schemas_protocol_errors_and_notifications() {
         ("get_annotations", json!({})),
         ("set_annotation", json!({"seq": 1})),
         ("get_stats", json!({"sub": "timeline"})),
+        ("get_log", json!({})),
     ] {
         let result = call_tool(&mut server, tool, arguments);
         assert_eq!(result["ok"], false, "{tool}: {result}");
@@ -1680,4 +1716,433 @@ async fn mcp_get_stats_log_contracts() {
         http_unsupported,
         json!({"ok": false, "text": "日志任务不支持该统计项", "kind": "log"})
     );
+}
+
+#[tokio::test]
+async fn mcp_get_log_matches_http_filters_paginates_and_since() {
+    use fnet_core::logger::LogSink;
+
+    let (dir, state) = test_state();
+    let log_file = write_log(
+        dir.path(),
+        "mcp_get_log.log",
+        "2026-01-02T03:04:05Z info client_ip=10.0.0.7 user=alice 用户登录成功 flag{mcp_get_log}\n\
+         2026-01-02T03:04:06Z warn client_ip=10.0.0.8 user=bob 登录失败 password=bad\n\
+         2026-01-02T03:04:07Z error client_ip=10.0.0.7 数据库连接失败\n",
+    );
+    let router = fnet_web::build_router(state.clone());
+    let mut server = server_with(&state, String::new(), None);
+    let summary = call_tool(
+        &mut server,
+        "analyze",
+        json!({
+            "pcap_path": log_file.to_string_lossy(),
+            "features": ["checkBox_61", "checkBox_64"],
+        }),
+    );
+    assert_eq!(summary["ok"], true, "{summary}");
+    let job_id = summary["job_id"].as_str().unwrap().to_string();
+
+    // Add deterministic lines with every level plus Chinese text to the live job.
+    let job_log = state
+        .jobs
+        .get(&job_id)
+        .expect("live job")
+        .lock()
+        .log
+        .clone();
+    job_log.debug("调试：中文 debug 行");
+    job_log.info("信息：中文 info 行");
+    job_log.warn("警告：中文 warn 行");
+    job_log.error("错误：数据库连接失败 ERROR");
+    job_log.error("错误：第二个错误");
+    job_log.good("成功：中文 good 行");
+
+    // Default job mirrors GET /api/log?job=<id>&cursor=0 field-for-field.
+    let (status, http_log) = get_json(&router, &format!("/api/log?job={job_id}&cursor=0")).await;
+    assert_eq!(status, StatusCode::OK, "{http_log}");
+    assert_eq!(http_log["ok"], true);
+    let response = call_tool_response(&mut server, "get_log", json!({}));
+    assert_eq!(response["isError"], false, "{response}");
+    let payload = tool_payload(&response);
+    assert_eq!(payload["ok"], true, "{payload}");
+    assert_eq!(payload["job_id"], job_id);
+    assert_eq!(payload["lines"], http_log["logs"]);
+    assert_eq!(payload["logs"], payload["lines"]);
+    assert_eq!(payload["since"], 0);
+    assert_eq!(payload["limit"], MCP_GET_LOG_DEFAULT);
+    assert_eq!(payload["level"], "");
+    assert_eq!(payload["query"], "");
+    let lines = payload["lines"].as_array().unwrap();
+    assert!(!lines.is_empty(), "{payload}");
+    assert_eq!(payload["count"].as_u64().unwrap() as usize, lines.len());
+    assert_eq!(payload["total"].as_u64().unwrap() as usize, lines.len());
+    assert_eq!(payload["log_total"].as_u64().unwrap() as usize, lines.len());
+    assert_eq!(payload["cursor"], http_log["cursor"]);
+    assert_eq!(payload["next_cursor"], http_log["cursor"]);
+    assert_eq!(payload["has_more"], false);
+    assert_eq!(payload["truncated"], false);
+    for line in lines {
+        for key in ["seq", "time", "level", "tag", "text"] {
+            assert!(line.get(key).is_some(), "line missing {key}: {line}");
+        }
+    }
+    assert!(lines.iter().any(|line| line["text"]
+        .as_str()
+        .unwrap_or("")
+        .contains("错误：数据库连接失败 ERROR")));
+
+    // Explicit job_id matches the default selection.
+    let explicit = call_tool(&mut server, "get_log", json!({"job_id": job_id}));
+    assert_eq!(explicit, payload);
+
+    // The cursor value is the exclusive `since` boundary.
+    let log_seq = payload["cursor"].as_u64().unwrap();
+    let (status, http_after_cursor) =
+        get_json(&router, &format!("/api/log?job={job_id}&cursor={log_seq}")).await;
+    assert_eq!(status, StatusCode::OK, "{http_after_cursor}");
+    assert!(http_after_cursor["logs"].as_array().unwrap().is_empty());
+    let empty = call_tool(&mut server, "get_log", json!({"since": log_seq}));
+    assert_eq!(empty["ok"], true, "{empty}");
+    assert!(empty["lines"].as_array().unwrap().is_empty());
+    assert_eq!(empty["count"], 0);
+    assert_eq!(empty["total"], 0);
+    assert_eq!(empty["next_cursor"], log_seq);
+
+    // Incremental since: only records appended after the previous cursor.
+    let since_before = payload["cursor"].as_u64().unwrap();
+    job_log.error("错误：数据库增量新增行 中文");
+    let (status, http_incremental) =
+        get_json(&router, &format!("/api/log?job={job_id}&cursor={since_before}")).await;
+    assert_eq!(status, StatusCode::OK, "{http_incremental}");
+    let incremental = call_tool(
+        &mut server,
+        "get_log",
+        json!({"job_id": job_id, "since": since_before}),
+    );
+    assert_eq!(incremental["ok"], true, "{incremental}");
+    assert_eq!(incremental["lines"], http_incremental["logs"]);
+    let new_lines = incremental["lines"].as_array().unwrap();
+    assert_eq!(new_lines.len(), 1, "{incremental}");
+    assert_eq!(new_lines[0]["seq"], since_before + 1);
+    assert!(new_lines[0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("增量新增行"));
+    assert_eq!(incremental["cursor"], since_before + 1);
+    assert_eq!(incremental["next_cursor"], since_before + 1);
+
+    // Re-read HTTP after the append for filter parity checks.
+    let (status, http_all) = get_json(&router, &format!("/api/log?job={job_id}&cursor=0")).await;
+    assert_eq!(status, StatusCode::OK, "{http_all}");
+    let all_lines = http_all["logs"].as_array().unwrap();
+
+    // Level filtering (case-insensitive) returns only matching levels.
+    for (level, needle) in [
+        ("error", "数据库连接失败 ERROR"),
+        ("ERROR", "数据库连接失败 ERROR"),
+        ("warn", "中文 warn 行"),
+        ("debug", "中文 debug 行"),
+        ("info", "中文 info 行"),
+    ] {
+        let filtered = call_tool(
+            &mut server,
+            "get_log",
+            json!({"job_id": job_id, "level": level, "limit": 5000}),
+        );
+        assert_eq!(filtered["ok"], true, "level={level}: {filtered}");
+        let filtered_lines = filtered["lines"].as_array().unwrap();
+        assert!(!filtered_lines.is_empty(), "level={level}: {filtered}");
+        assert!(
+            filtered_lines.iter().all(|line| line["level"]
+                .as_str()
+                .unwrap()
+                .eq_ignore_ascii_case(level)),
+            "level={level}: {filtered}"
+        );
+        assert!(
+            filtered_lines
+                .iter()
+                .any(|line| line["text"].as_str().unwrap_or("").contains(needle)),
+            "level={level}: {filtered}"
+        );
+        assert_eq!(filtered["level"], level.to_lowercase());
+        assert_eq!(filtered["count"].as_u64().unwrap() as usize, filtered_lines.len());
+        assert!(filtered["total"].as_u64().unwrap() as usize >= filtered_lines.len());
+        assert_eq!(filtered["log_total"].as_u64().unwrap() as usize, all_lines.len());
+        assert_eq!(filtered["cursor"], http_all["cursor"]);
+    }
+
+    // Query filtering is case-insensitive and handles Chinese substrings.
+    let chinese = call_tool(
+        &mut server,
+        "get_log",
+        json!({"job_id": job_id, "query": "数据库", "limit": 5000}),
+    );
+    assert_eq!(chinese["ok"], true, "{chinese}");
+    let chinese_lines = chinese["lines"].as_array().unwrap();
+    assert!(!chinese_lines.is_empty(), "{chinese}");
+    assert!(chinese_lines
+        .iter()
+        .all(|line| line["text"].as_str().unwrap_or("").contains("数据库")));
+    assert!(chinese_lines.iter().any(|line| line["text"]
+        .as_str()
+        .unwrap()
+        .contains("增量新增行")));
+
+    let case_insensitive = call_tool(
+        &mut server,
+        "get_log",
+        json!({"job_id": job_id, "query": "eRrOr", "limit": 5000}),
+    );
+    assert_eq!(case_insensitive["ok"], true, "{case_insensitive}");
+    let case_lines = case_insensitive["lines"].as_array().unwrap();
+    assert!(!case_lines.is_empty(), "{case_insensitive}");
+    assert!(case_lines.iter().all(|line| line["text"]
+        .as_str()
+        .unwrap()
+        .to_lowercase()
+        .contains("error")));
+
+    let combined = call_tool(
+        &mut server,
+        "get_log",
+        json!({"job_id": job_id, "level": "error", "query": "数据库", "limit": 5000}),
+    );
+    assert_eq!(combined["ok"], true, "{combined}");
+    assert!(!combined["lines"].as_array().unwrap().is_empty());
+    assert!(combined["lines"].as_array().unwrap().iter().all(|line| {
+        line["level"] == "error"
+            && line["text"].as_str().unwrap_or("").contains("数据库")
+    }));
+    assert_eq!(combined["query"], "数据库");
+
+    let no_match = call_tool(
+        &mut server,
+        "get_log",
+        json!({"job_id": job_id, "query": "不存在的关键字xyz"}),
+    );
+    assert_eq!(no_match["ok"], true, "{no_match}");
+    assert!(no_match["lines"].as_array().unwrap().is_empty());
+    assert_eq!(no_match["total"], 0);
+    assert_eq!(no_match["count"], 0);
+    assert_eq!(no_match["next_cursor"], http_all["cursor"]);
+
+    // Limit + next_cursor pagination covers every line exactly once.
+    let mut collected: Vec<Value> = Vec::new();
+    let mut since = 0u64;
+    let mut pages = 0;
+    loop {
+        let page = call_tool(
+            &mut server,
+            "get_log",
+            json!({"job_id": job_id, "since": since, "limit": 3}),
+        );
+        assert_eq!(page["ok"], true, "{page}");
+        assert_eq!(page["limit"], 3);
+        assert_eq!(page["since"], since);
+        let page_lines = page["lines"].as_array().unwrap();
+        assert!(page_lines.len() <= 3, "{page}");
+        assert_eq!(page["count"].as_u64().unwrap() as usize, page_lines.len());
+        assert_eq!(
+            page["has_more"],
+            page["count"].as_u64().unwrap() < page["total"].as_u64().unwrap()
+        );
+        collected.extend(page_lines.iter().cloned());
+        since = page["next_cursor"].as_u64().unwrap();
+        pages += 1;
+        if page["has_more"] != true {
+            break;
+        }
+        assert!(pages < 100, "pagination did not terminate");
+    }
+    assert!(pages > 1, "expected multiple pages");
+    assert_eq!(&collected, all_lines);
+    assert_eq!(since, http_all["cursor"]);
+
+    // Filtered pagination continues from next_cursor without duplicates.
+    let mut error_seqs: Vec<u64> = Vec::new();
+    let mut since = 0u64;
+    loop {
+        let page = call_tool(
+            &mut server,
+            "get_log",
+            json!({"job_id": job_id, "level": "error", "since": since, "limit": 1}),
+        );
+        assert_eq!(page["ok"], true, "{page}");
+        let page_lines = page["lines"].as_array().unwrap();
+        assert_eq!(page_lines.len(), 1, "{page}");
+        error_seqs.push(page_lines[0]["seq"].as_u64().unwrap());
+        since = page["next_cursor"].as_u64().unwrap();
+        if page["has_more"] != true {
+            break;
+        }
+    }
+    let expected_errors: Vec<u64> = all_lines
+        .iter()
+        .filter(|line| line["level"] == "error")
+        .map(|line| line["seq"].as_u64().unwrap())
+        .collect();
+    assert_eq!(error_seqs, expected_errors);
+
+    // Numeric strings are accepted and large limits clamp to the maximum.
+    let string_args = call_tool(
+        &mut server,
+        "get_log",
+        json!({"job_id": job_id, "since": "0", "limit": "2"}),
+    );
+    assert_eq!(string_args["ok"], true, "{string_args}");
+    assert_eq!(string_args["since"], 0);
+    assert_eq!(string_args["limit"], 2);
+    assert_eq!(string_args["lines"].as_array().unwrap().len(), 2);
+    let clamped = call_tool(
+        &mut server,
+        "get_log",
+        json!({"job_id": job_id, "limit": 999999}),
+    );
+    assert_eq!(clamped["ok"], true, "{clamped}");
+    assert_eq!(clamped["limit"], MCP_GET_LOG_MAX);
+}
+
+#[test]
+fn mcp_get_log_errors_and_historical_jobs() {
+    use fnet_core::job::JobManager;
+
+    let (dir, state) = test_state();
+    let log_file = write_log(
+        dir.path(),
+        "mcp_get_log_history.log",
+        "2026-01-02T03:04:05Z info client_ip=10.0.0.7 用户登录成功 flag{mcp_log_history}\n\
+         2026-01-02T03:04:06Z warn client_ip=10.0.0.8 登录失败\n",
+    );
+    let mut server = server_with(&state, String::new(), None);
+    let summary = call_tool(
+        &mut server,
+        "analyze",
+        json!({
+            "pcap_path": log_file.to_string_lossy(),
+            "features": ["checkBox_61", "checkBox_64"],
+        }),
+    );
+    assert_eq!(summary["ok"], true, "{summary}");
+    let job_id = summary["job_id"].as_str().unwrap().to_string();
+
+    let error_cases = [
+        (
+            json!({"job_id": "0123456789abcdef"}),
+            "任务不存在: 0123456789abcdef".to_string(),
+        ),
+        (json!({"job_id": 123}), "job_id 必须是字符串".to_string()),
+        (json!({"level": "fatal"}), "不支持的日志级别: fatal（支持 debug / info / warn / error）".to_string()),
+        (json!({"level": 123}), "level 必须是字符串".to_string()),
+        (json!({"level": ["error"]}), "level 必须是字符串".to_string()),
+        (json!({"since": -1}), "since 必须是非负整数".to_string()),
+        (json!({"since": 1.5}), "since 必须是非负整数".to_string()),
+        (json!({"since": "abc"}), "since 必须是非负整数".to_string()),
+        (json!({"since": true}), "since 必须是非负整数".to_string()),
+        (json!({"since": ["0"]}), "since 必须是非负整数".to_string()),
+        (
+            json!({"limit": 0}),
+            format!("limit 必须是正整数（最大 {MCP_GET_LOG_MAX}）"),
+        ),
+        (
+            json!({"limit": -5}),
+            format!("limit 必须是正整数（最大 {MCP_GET_LOG_MAX}）"),
+        ),
+        (
+            json!({"limit": 1.5}),
+            format!("limit 必须是正整数（最大 {MCP_GET_LOG_MAX}）"),
+        ),
+        (
+            json!({"limit": "abc"}),
+            format!("limit 必须是正整数（最大 {MCP_GET_LOG_MAX}）"),
+        ),
+        (
+            json!({"limit": true}),
+            format!("limit 必须是正整数（最大 {MCP_GET_LOG_MAX}）"),
+        ),
+        (json!({"query": 123}), "query 必须是字符串".to_string()),
+        (json!({"query": ["x"]}), "query 必须是字符串".to_string()),
+    ];
+    for (arguments, expected) in error_cases {
+        let response = call_tool_response(&mut server, "get_log", arguments.clone());
+        assert_eq!(response["isError"], true, "{arguments}: {response}");
+        let payload = tool_payload(&response);
+        assert_eq!(payload["ok"], false, "{arguments}: {payload}");
+        assert_eq!(payload["error"], expected, "{arguments}: {payload}");
+    }
+
+    // Empty/omitted filters are accepted and mean "no filter".
+    let baseline = call_tool(
+        &mut server,
+        "get_log",
+        json!({"job_id": job_id, "since": null, "limit": null, "level": "", "query": "  "}),
+    );
+    assert_eq!(baseline["ok"], true, "{baseline}");
+    assert!(!baseline["lines"].as_array().unwrap().is_empty(), "{baseline}");
+    assert_eq!(baseline["level"], "");
+    assert_eq!(baseline["query"], "");
+
+    // A fresh server/state without jobs reports the shared no-job error.
+    let (_empty_dir, empty_state) = test_state();
+    let mut empty_server = server_with(&empty_state, String::new(), None);
+    let no_job = call_tool_response(&mut empty_server, "get_log", json!({}));
+    assert_eq!(no_job["isError"], true, "{no_job}");
+    let payload = tool_payload(&no_job);
+    assert_eq!(payload["ok"], false);
+    assert_eq!(payload["error"], "没有可用任务（先调用 analyze）");
+
+    // Simulate a restart: a new JobManager reads the persisted job/report and
+    // get_log falls back to the historical log parsed from report.txt.
+    let history_jobs = JobManager::with_handlers(
+        Arc::new(state.config.lock().clone()),
+        state.toolbox.clone(),
+        Arc::new(fnet_features::handler_registry()),
+    )
+    .with_cache_dir(dir.path().join("cache"));
+    let mut history_server = McpServer::new(
+        Arc::new(state.config.lock().clone()),
+        state.toolbox.clone(),
+        history_jobs,
+        String::new(),
+        None,
+    );
+    let historical = call_tool(&mut history_server, "get_log", json!({}));
+    assert_eq!(historical["ok"], true, "{historical}");
+    assert_eq!(historical["job_id"], job_id);
+    let historical_lines = historical["lines"].as_array().unwrap();
+    assert!(!historical_lines.is_empty(), "{historical}");
+    assert_eq!(historical["logs"], historical["lines"]);
+    assert_eq!(historical["cursor"], historical["next_cursor"]);
+    for line in historical_lines {
+        for key in ["seq", "time", "level", "tag", "text"] {
+            assert!(line.get(key).is_some(), "line missing {key}: {line}");
+        }
+    }
+    let first_line = &historical_lines[0];
+    let first_level = first_line["level"].as_str().unwrap().to_string();
+    let first_text = first_line["text"].as_str().unwrap().to_string();
+    let needle: String = first_text.chars().take(4).collect();
+    let filtered = call_tool(
+        &mut history_server,
+        "get_log",
+        json!({"job_id": job_id, "level": first_level, "query": needle}),
+    );
+    assert_eq!(filtered["ok"], true, "{filtered}");
+    assert!(!filtered["lines"].as_array().unwrap().is_empty(), "{filtered}");
+    assert!(filtered["lines"].as_array().unwrap().iter().all(|line| {
+        line["level"] == first_level.as_str()
+            && line["text"]
+                .as_str()
+                .unwrap_or("")
+                .to_lowercase()
+                .contains(&needle.to_lowercase())
+    }));
+    let history_unknown = call_tool(
+        &mut history_server,
+        "get_log",
+        json!({"job_id": "0123456789abcdef"}),
+    );
+    assert_eq!(history_unknown["ok"], false);
+    assert_eq!(history_unknown["error"], "任务不存在: 0123456789abcdef");
 }
