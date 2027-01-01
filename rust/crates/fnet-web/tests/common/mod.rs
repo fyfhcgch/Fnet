@@ -39,7 +39,8 @@ pub fn test_state() -> (tempfile::TempDir, AppState) {
         config.clone(),
         toolbox.clone(),
         Arc::new(handler_registry()),
-    );
+    )
+    .with_cache_dir(dir.path().join("cache"));
     let state = AppState::new(config, toolbox, jobs).with_token(TOKEN);
     (dir, state)
 }
