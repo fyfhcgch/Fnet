@@ -5443,6 +5443,259 @@ fn modern_redesign_responsive_motion_and_focus_contract() {
 }
 
 #[test]
+fn run_diagnostics_panel_dom_render_i18n_and_responsive_contract() {
+    let log_panel = slice_between(INDEX_HTML, "id=\"tab-log\"", "id=\"tab-findings\"");
+    assert!(log_panel.contains("id=\"run-diagnostics\""), "diagnostics panel should live in the log tab");
+    let panel = tag_with_id(INDEX_HTML, "run-diagnostics");
+    assert!(panel.starts_with("<details"), "diagnostics panel should be collapsible: {panel}");
+    assert_eq!(attr_value(panel, "class"), Some("run-diagnostics hidden"));
+    assert_eq!(attr_value(panel, "data-i18n-aria-label"), Some("diagnostics_title"));
+    assert!(panel.contains(" open"), "diagnostics panel starts expanded: {panel}");
+    for id in ["diagnostics-summary", "diagnostics-total", "diagnostics-list"] {
+        assert!(
+            INDEX_HTML.contains(&format!("id=\"{id}\"")),
+            "index.html is missing #{id}"
+        );
+    }
+    assert!(INDEX_HTML.contains("data-i18n=\"diagnostics_title\">运行诊断</span>"));
+    assert!(INDEX_HTML.contains("data-i18n=\"diagnostics_hint\">按耗时降序排列</span>"));
+
+    let render = slice_between(
+        APP_JS,
+        "function diagnosticsDuration(value) {",
+        "function updateJob(job, artifacts) {",
+    );
+    for marker in [
+        "function updateDiagnostics(job) {",
+        "job.feature_timings",
+        "featureTitle({ checkbox: key, feature: fallback })",
+        "diagnostics-summary",
+        "diagnostics-total",
+        "diagnostics-list",
+        "panel.classList.add(\"hidden\")",
+        "panel.classList.remove(\"hidden\")",
+        "right.ms - left.ms",
+        "diagnostics-bar-fill",
+        "diagnostics-ms",
+        "t(\"diagnostics_ms_unit\")",
+        "t(\"diagnostics_summary\")",
+        "t(\"diagnostics_total\")",
+        "statusLabel(status)",
+    ] {
+        assert!(
+            render.contains(marker),
+            "diagnostics renderer is missing marker {marker}"
+        );
+    }
+    let update = slice_between(
+        APP_JS,
+        "function updateJob(job, artifacts) {",
+        "async function cancelJob() {",
+    );
+    assert!(
+        update.contains("updateDiagnostics(job);"),
+        "job polling updates must refresh the diagnostics panel"
+    );
+    let refresh = slice_between(
+        APP_JS,
+        "function refreshLanguageDependentUI() {",
+        "function refreshJobStateBadge() {",
+    );
+    assert!(
+        refresh.contains("renderDiagnostics();"),
+        "language switching must re-render diagnostics titles and units"
+    );
+    assert!(
+        APP_JS.contains("state.diagnostics = { timings: {}, statuses: {}, features: [], titles: [] };"),
+        "attaching a new job must reset diagnostics state"
+    );
+
+    let diagnostics_css = slice_between(
+        STYLE_CSS,
+        "/* ---------------------------------------------------------- diagnostics */",
+        ".log-console {",
+    );
+    for marker in [
+        ".run-diagnostics {",
+        ".run-diagnostics > summary {",
+        ".run-diagnostics > summary:focus-visible",
+        ".run-diagnostics[open] > summary::after",
+        ".diagnostics-title",
+        ".diagnostics-summary",
+        ".diagnostics-body",
+        ".diagnostics-row {",
+        ".diagnostics-row-head {",
+        ".diagnostics-name {",
+        ".diagnostics-meta {",
+        ".diagnostics-status.done",
+        ".diagnostics-status.error",
+        ".diagnostics-status.cancelled",
+        ".diagnostics-ms {",
+        "font-family: var(--mono);",
+        "font-variant-numeric: tabular-nums;",
+        ".diagnostics-bar-track {",
+        ".diagnostics-bar-fill {",
+        "var(--accent)",
+        "var(--accent2)",
+        "var(--surface)",
+        "var(--line)",
+    ] {
+        assert!(
+            diagnostics_css.contains(marker),
+            "diagnostics CSS is missing marker {marker}"
+        );
+    }
+    assert!(
+        !diagnostics_css.contains('#'),
+        "diagnostics CSS should use theme tokens instead of hard-coded hex colours"
+    );
+    let mobile = slice_between(
+        STYLE_CSS,
+        "@media (max-width: 560px)",
+        "@media (prefers-reduced-motion: reduce)",
+    );
+    for marker in [
+        ".run-diagnostics > summary { padding: 8px; flex-wrap: wrap; }",
+        ".diagnostics-summary { white-space: normal; overflow-wrap: anywhere; }",
+        ".diagnostics-row-head { flex-wrap: wrap; gap: 2px 8px; }",
+    ] {
+        assert!(
+            mobile.contains(marker),
+            "390px diagnostics rule is missing {marker}"
+        );
+    }
+
+    let zh = dictionary_keys(i18n_section(APP_JS, "zh"));
+    let en = dictionary_keys(i18n_section(APP_JS, "en"));
+    for key in [
+        "diagnostics_title",
+        "diagnostics_hint",
+        "diagnostics_list_label",
+        "diagnostics_summary",
+        "diagnostics_total",
+        "diagnostics_ms_unit",
+    ] {
+        assert!(zh.contains(key), "missing zh diagnostics key {key}");
+        assert!(en.contains(key), "missing en diagnostics key {key}");
+    }
+}
+
+#[test]
+fn scene_presets_sidebar_dom_apply_and_i18n_contract() {
+    let presets_tag = tag_with_id(INDEX_HTML, "feature-presets");
+    assert!(
+        attr_value(presets_tag, "class").is_some_and(|value| value.contains("feature-presets")),
+        "feature-presets should use the feature-presets class"
+    );
+    assert_eq!(attr_value(presets_tag, "role"), Some("group"));
+    assert_eq!(
+        attr_value(presets_tag, "data-i18n-aria-label"),
+        Some("presets_label")
+    );
+    let presets_pos = INDEX_HTML.find("id=\"feature-presets\"").expect("feature-presets");
+    let recent_pos = INDEX_HTML.find("id=\"recent-features\"").expect("recent-features");
+    let features_pos = INDEX_HTML.find("id=\"features\"").expect("features");
+    assert!(presets_pos < recent_pos, "presets should sit above recent features");
+    assert!(recent_pos < features_pos, "recent features should sit above the feature list");
+
+    for marker in [
+        "function presetTitle(",
+        "function presetDescription(",
+        "function matchingPreset(",
+        "function refreshPresetState(",
+        "function renderPresets(",
+        "function expandPresetCategories(",
+        "function applyPreset(",
+        "state.presets = meta.presets || []",
+        "renderPresets();",
+        "refreshPresetState();",
+        "chip.setAttribute(\"data-preset-id\", preset.id)",
+        "chip.setAttribute(\"aria-pressed\"",
+        "chip.setAttribute(\"aria-label\"",
+        "chip.title = description",
+        "chip.dataset.presetId === active.id",
+        "box.checked = wanted.has(box.value);",
+        "expandPresetCategories(features);",
+        "rememberFeatures(features);",
+        "t(\"presets_applied\")",
+        "已应用场景预设",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "app.js is missing scene preset contract marker {marker}"
+        );
+    }
+    let refresh_language = slice_between(
+        APP_JS,
+        "function refreshLanguageDependentUI() {",
+        "function updateTsharkBadge",
+    );
+    assert!(refresh_language.contains("renderPresets();"));
+    let refresh_selected = slice_between(
+        APP_JS,
+        "function refreshSelected() {",
+        "/* --------------------------------------------------- feature finder */",
+    );
+    assert!(refresh_selected.contains("refreshPresetState();"));
+    let apply = slice_between(APP_JS, "function applyPreset(id) {", "function selectedFeatures() {");
+    assert!(apply.contains("box.checked = wanted.has(box.value);"));
+    assert!(apply.contains("expandPresetCategories(features);"));
+    assert!(apply.contains("rememberFeatures(features);"));
+    assert!(apply.contains("t(\"presets_applied\")"));
+
+    for marker in [
+        ".feature-presets {",
+        ".feature-presets.hidden { display: none; }",
+        ".preset-label {",
+        ".preset-chip {",
+        ".preset-chip:hover {",
+        ".preset-chip:active {",
+        ".preset-chip.active {",
+        ".preset-chip:focus-visible {",
+        ".preset-name {",
+        ".preset-count {",
+    ] {
+        assert!(
+            STYLE_CSS.contains(marker),
+            "style.css is missing scene preset contract marker {marker}"
+        );
+    }
+    let presets_css = slice_between(STYLE_CSS, ".feature-presets {", ".preset-label {");
+    assert!(presets_css.contains("flex-wrap: wrap;"));
+    assert!(presets_css.contains("min-width: 0;"));
+    assert!(presets_css.contains("max-width: 100%;"));
+    let chip_css = slice_between(STYLE_CSS, ".preset-chip {", ".preset-chip:hover {");
+    assert!(chip_css.contains("max-width: 100%;"));
+    assert!(chip_css.contains("border-radius: var(--radius-full);"));
+    let name_css = slice_between(STYLE_CSS, ".preset-name {", ".preset-count {");
+    assert!(name_css.contains("min-width: 0;"));
+    assert!(name_css.contains("text-overflow: ellipsis;"));
+    assert!(name_css.contains("white-space: nowrap;"));
+    let mobile = slice_between(
+        STYLE_CSS,
+        "@media (max-width: 560px)",
+        "@media (prefers-reduced-motion: reduce)",
+    );
+    assert!(mobile.contains(".feature-presets { padding: 7px; gap: 5px; }"));
+    assert!(mobile.contains(".preset-chip { min-height: 28px;"));
+
+    let zh_section = i18n_section(APP_JS, "zh");
+    let en_section = i18n_section(APP_JS, "en");
+    let zh = dictionary_keys(zh_section);
+    let en = dictionary_keys(en_section);
+    for key in ["presets_label", "presets_applied"] {
+        assert!(zh.contains(key), "missing zh key {key}");
+        assert!(en.contains(key), "missing en key {key}");
+    }
+    assert!(zh_section.contains("presets_label: \"场景预设\""));
+    assert!(en_section.contains("presets_label: \"Scene presets\""));
+    assert!(zh_section.contains("presets_applied: \"已应用场景预设：{name}（{count} 项）\""));
+    assert!(
+        en_section.contains("presets_applied: \"Applied scene preset: {name} ({count} items)\"")
+    );
+}
+
+#[test]
 fn builtin_samples_dom_flow_i18n_and_responsive_contract() {
     for id in ["feature-samples", "samples-title", "samples-list"] {
         assert!(

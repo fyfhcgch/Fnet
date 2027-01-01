@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use chrono::Local;
 use parking_lot::{Condvar, Mutex};
@@ -160,6 +160,7 @@ pub struct Job {
     pub pause_event: CancelToken,
     pub completed: Vec<String>,
     pub feature_status: BTreeMap<String, String>,
+    pub feature_timings: BTreeMap<String, f64>,
     pub succeeded: i32,
     pub failed: i32,
     pub shards: u32,
@@ -213,6 +214,7 @@ impl Job {
             pause_event: CancelToken::new(),
             completed: Vec::new(),
             feature_status,
+            feature_timings: BTreeMap::new(),
             succeeded: 0,
             failed: 0,
             shards,
@@ -260,6 +262,7 @@ impl Job {
             "failed": self.failed,
             "completed": self.completed,
             "feature_status": self.feature_status,
+            "feature_timings": self.feature_timings,
             "shards": self.shards,
             "report": self.report_path,
             "report_markdown": self.report_markdown_path,
@@ -293,6 +296,7 @@ impl Job {
             "failed": self.failed,
             "completed": self.completed,
             "feature_status": self.feature_status,
+            "feature_timings": self.feature_timings,
             "shards": self.shards,
             "report": self.report_path,
             "report_markdown": self.report_markdown_path,
@@ -774,6 +778,7 @@ fn finalize_feature(
     succeeded: &mut i32,
     failed: &mut i32,
     already_capped: bool,
+    elapsed_ms: f64,
 ) -> bool {
     let (truncated, keep) = {
         let job = job_arc.lock();
@@ -801,6 +806,8 @@ fn finalize_feature(
                 let mut job = job_arc.lock();
                 job.feature_status
                     .insert(feature.checkbox.clone(), "done".into());
+                job.feature_timings
+                    .insert(feature.checkbox.clone(), elapsed_ms);
                 if !job.completed.contains(&feature.checkbox) {
                     job.completed.push(feature.checkbox.clone());
                 }
@@ -812,6 +819,8 @@ fn finalize_feature(
                 let mut job = job_arc.lock();
                 job.feature_status
                     .insert(feature.checkbox.clone(), "cancelled".into());
+                job.feature_timings
+                    .insert(feature.checkbox.clone(), elapsed_ms);
                 job.status = "cancelled".into();
             }
             log.warn(&format!("{} 已取消", feature.title));
@@ -823,6 +832,8 @@ fn finalize_feature(
                 let mut job = job_arc.lock();
                 job.feature_status
                     .insert(feature.checkbox.clone(), "error".into());
+                job.feature_timings
+                    .insert(feature.checkbox.clone(), elapsed_ms);
             }
             log.error(&format!("{} 失败: {message}", feature.title));
         }
@@ -893,6 +904,14 @@ fn normalize_findings_paths(items: &mut [Finding], staging: Option<&Path>, outpu
                     *value = value.replace(&from, &to);
                 }
             }
+        }
+    }
+}
+
+fn ensure_feature_timings(data: &mut Value) {
+    if let Some(object) = data.as_object_mut() {
+        if !object.get("feature_timings").map(Value::is_object).unwrap_or(false) {
+            object.insert("feature_timings".into(), Value::Object(Map::new()));
         }
     }
 }
@@ -1043,10 +1062,11 @@ impl JobManager {
             }
         }
         let text = fs::read_to_string(&path).ok()?;
-        let data: Value = serde_json::from_str(&text).ok()?;
+        let mut data: Value = serde_json::from_str(&text).ok()?;
         if data.get("id").and_then(Value::as_str) != Some(job_id) {
             return None;
         }
+        ensure_feature_timings(&mut data);
         self.inner.job_cache.lock().insert(
             job_id.to_string(),
             CachedJob {
@@ -1104,6 +1124,7 @@ impl JobManager {
                         data
                     }
                 };
+                ensure_feature_timings(&mut data);
                 let Some(object) = data.as_object_mut() else {
                     continue;
                 };
@@ -1536,6 +1557,17 @@ impl JobManager {
                 .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
                 .collect();
         }
+        if let Some(map) = data.get("feature_timings").and_then(Value::as_object) {
+            job.feature_timings = map
+                .iter()
+                .filter_map(|(key, value)| {
+                    value
+                        .as_f64()
+                        .filter(|ms| ms.is_finite() && *ms >= 0.0)
+                        .map(|ms| (key.clone(), ms))
+                })
+                .collect();
+        }
         job.report_path = get_str("report").unwrap_or_default();
         job.report_markdown_path = get_str("report_markdown").unwrap_or_default();
         job.report_html_path = get_str("report_html").unwrap_or_default();
@@ -1828,6 +1860,7 @@ impl JobManager {
                 let span = 100.0 / total as f64;
                 let progress = single_progress(job_arc, base, span);
                 let include_prior = handler_needs_prior_state(&feature.handler);
+                let feature_started = Instant::now();
                 let run = self.run_feature(
                     feature,
                     &env,
@@ -1838,6 +1871,7 @@ impl JobManager {
                     prior,
                     include_prior,
                 );
+                let elapsed_ms = feature_started.elapsed().as_secs_f64() * 1000.0;
                 let mut attributed = run.findings;
                 for item in attributed.iter_mut() {
                     item.feature = feature.title.clone();
@@ -1854,6 +1888,7 @@ impl JobManager {
                     &mut succeeded,
                     &mut failed,
                     run.capped,
+                    elapsed_ms,
                 );
                 self.write_history(job_arc);
                 index += 1;
@@ -1903,7 +1938,7 @@ impl JobManager {
                 logs.push(Arc::new(BufferedLogSink::new(path)));
             }
             let next_slot = AtomicUsize::new(0);
-            let results: Mutex<Vec<Option<FeatureRun>>> =
+            let results: Mutex<Vec<Option<(FeatureRun, f64)>>> =
                 Mutex::new((0..batch_len).map(|_| None).collect());
             let workers = batch_len.min(max_parallel);
             let manager = self.clone();
@@ -1939,6 +1974,7 @@ impl JobManager {
                         );
                         let include_prior = handler_needs_prior_state(&feature.handler);
                         let feature_log: Arc<dyn LogSink> = logs[slot].clone();
+                        let feature_started = Instant::now();
                         let run = manager.run_feature(
                             feature,
                             &env,
@@ -1949,10 +1985,11 @@ impl JobManager {
                             prior_snapshot.clone(),
                             include_prior,
                         );
+                        let elapsed_ms = feature_started.elapsed().as_secs_f64() * 1000.0;
                         if !matches!(run.outcome, HandlerOutcome::Cancelled) {
                             progress(100);
                         }
-                        results.lock()[slot] = Some(run);
+                        results.lock()[slot] = Some((run, elapsed_ms));
                     });
                 }
             });
@@ -1960,7 +1997,7 @@ impl JobManager {
             let mut retain_staging = false;
             for (slot, &feat_index) in batch.iter().enumerate() {
                 let feature = &features[feat_index];
-                let Some(run) = results.lock()[slot].take() else {
+                let Some((run, elapsed_ms)) = results.lock()[slot].take() else {
                     for rest in slot..batch_len {
                         logs[rest].discard();
                         let _ = fs::remove_dir_all(&staging_dirs[rest]);
@@ -2041,6 +2078,7 @@ impl JobManager {
                     &mut succeeded,
                     &mut failed,
                     run.capped,
+                    elapsed_ms,
                 );
                 self.write_history(job_arc);
                 if stop_here {
@@ -3152,6 +3190,7 @@ impl Job {
             pause_event: self.pause_event.clone(),
             completed: self.completed.clone(),
             feature_status: self.feature_status.clone(),
+            feature_timings: self.feature_timings.clone(),
             succeeded: self.succeeded,
             failed: self.failed,
             shards: self.shards,
@@ -3378,12 +3417,18 @@ mod tests {
         panic!("handler exploded");
     }
 
+    fn slow_handler(ctx: &mut FeatureContext) {
+        thread::sleep(std::time::Duration::from_millis(30));
+        ctx.info("slow handler");
+    }
+
     fn make_manager(dir: &Path) -> JobManager {
         let config = Arc::new(Config::new(Some(dir.join("config.ini"))));
         let toolbox = ToolBox::new(config.clone());
         let mut registry = HandlerRegistry::new();
         registry.register("demo.ok", demo_handler as HandlerFn);
         registry.register("demo.fail", failing_handler as HandlerFn);
+        registry.register("demo.slow", slow_handler as HandlerFn);
         JobManager::with_handlers(config, toolbox, Arc::new(registry))
             .with_cache_dir(dir.join("cache"))
     }
@@ -4680,5 +4725,293 @@ mod tests {
         for entry in fs::read_dir(&jobs_dir).unwrap().flatten() {
             assert!(!entry.file_name().to_string_lossy().starts_with('.'));
         }
+    }
+
+    #[test]
+    fn serial_feature_timings_are_recorded_and_serialized() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_manager(dir.path());
+        let capture = dir.path().join("cap.log");
+        fs::write(&capture, "hello log\n").unwrap();
+        let job = manager
+            .create(
+                &capture.to_string_lossy(),
+                &["demo.ok".into(), "demo.slow".into(), "demo.fail".into()],
+                Map::new(),
+                1,
+            )
+            .unwrap();
+        manager.run_job(job.clone());
+        let (id, output_dir, timings, dict) = {
+            let guard = job.lock();
+            assert_eq!(guard.status, "done");
+            assert_eq!(guard.succeeded, 2);
+            assert_eq!(guard.failed, 1);
+            (
+                guard.id.clone(),
+                guard.output_dir.clone(),
+                guard.feature_timings.clone(),
+                guard.as_dict(),
+            )
+        };
+        assert_eq!(timings.len(), 3);
+        for key in ["demo.ok", "demo.slow", "demo.fail"] {
+            let ms = *timings
+                .get(key)
+                .unwrap_or_else(|| panic!("missing timing for {key}"));
+            assert!(ms.is_finite() && ms >= 0.0, "{key} timing {ms}");
+        }
+        assert!(
+            timings["demo.slow"] >= 20.0,
+            "slow handler should be timed, got {}",
+            timings["demo.slow"]
+        );
+        let job_json: Value = serde_json::from_str(
+            &fs::read_to_string(output_dir.join("job.json")).unwrap(),
+        )
+        .unwrap();
+        for key in ["demo.ok", "demo.slow", "demo.fail"] {
+            let ms = job_json["feature_timings"][key]
+                .as_f64()
+                .unwrap_or_else(|| panic!("job.json missing feature_timings[{key}]"));
+            assert!(ms.is_finite() && ms >= 0.0, "{key} json timing {ms}");
+        }
+        assert_eq!(dict["feature_timings"].as_object().unwrap().len(), 3);
+        let history = manager.history(10);
+        let entry = history
+            .iter()
+            .find(|item| item["id"] == id.as_str())
+            .expect("live job in history");
+        assert!(entry["feature_timings"]["demo.slow"].as_f64().unwrap() >= 20.0);
+        let detail = manager.history_detail(&id).expect("history detail");
+        assert!(detail["job"]["feature_timings"]["demo.ok"].as_f64().is_some());
+    }
+
+    fn parallel_timing_handler(ctx: &mut FeatureContext) {
+        thread::sleep(std::time::Duration::from_millis(25));
+        ctx.info("parallel timing");
+    }
+
+    #[test]
+    fn parallel_feature_timings_are_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_parallel_manager(
+            dir.path(),
+            &[
+                ("demo.t1", parallel_timing_handler as HandlerFn),
+                ("demo.t2", parallel_timing_handler as HandlerFn),
+                ("demo.t3", parallel_timing_handler as HandlerFn),
+            ],
+        );
+        let capture = dir.path().join("cap.log");
+        fs::write(&capture, "hello\n").unwrap();
+        let job = manager
+            .create(
+                &capture.to_string_lossy(),
+                &["demo.t1".into(), "demo.t2".into(), "demo.t3".into()],
+                Map::new(),
+                1,
+            )
+            .unwrap();
+        manager.run_job(job.clone());
+        let (status, timings, output_dir) = {
+            let guard = job.lock();
+            (
+                guard.status.clone(),
+                guard.feature_timings.clone(),
+                guard.output_dir.clone(),
+            )
+        };
+        assert_eq!(status, "done");
+        assert_eq!(timings.len(), 3);
+        for key in ["demo.t1", "demo.t2", "demo.t3"] {
+            let ms = *timings
+                .get(key)
+                .unwrap_or_else(|| panic!("missing parallel timing for {key}"));
+            assert!(ms.is_finite() && ms >= 10.0, "{key} parallel timing {ms}");
+        }
+        let job_json: Value = serde_json::from_str(
+            &fs::read_to_string(output_dir.join("job.json")).unwrap(),
+        )
+        .unwrap();
+        for key in ["demo.t1", "demo.t2", "demo.t3"] {
+            assert!(
+                job_json["feature_timings"][key].as_f64().is_some(),
+                "job.json missing parallel timing {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn resume_preserves_completed_timings_and_overwrites_rerun_timings() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_manager(dir.path());
+        let capture = dir.path().join("cap.log");
+        fs::write(&capture, "hello\n").unwrap();
+        let job = manager
+            .create(
+                &capture.to_string_lossy(),
+                &["demo.ok".into(), "demo.slow".into()],
+                Map::new(),
+                1,
+            )
+            .unwrap();
+        let (id, output_dir) = {
+            let mut guard = job.lock();
+            guard.status = "paused".into();
+            guard.completed = vec!["demo.ok".into()];
+            guard
+                .feature_status
+                .insert("demo.ok".into(), "done".into());
+            guard.feature_timings.insert("demo.ok".into(), 123.5);
+            guard.feature_timings.insert("demo.slow".into(), 0.25);
+            (guard.id.clone(), guard.output_dir.clone())
+        };
+        manager.write_history(&job);
+        let paused_json: Value = serde_json::from_str(
+            &fs::read_to_string(output_dir.join("job.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(paused_json["feature_timings"]["demo.ok"], 123.5);
+        assert_eq!(paused_json["feature_timings"]["demo.slow"], 0.25);
+
+        let resumed_manager = make_manager(dir.path());
+        let loaded = resumed_manager
+            .load_from_history(&id)
+            .expect("paused job loads from disk");
+        {
+            let guard = loaded.lock();
+            assert_eq!(guard.feature_timings.get("demo.ok"), Some(&123.5));
+            assert_eq!(guard.feature_timings.get("demo.slow"), Some(&0.25));
+        }
+        let resumed = resumed_manager.resume(&id).expect("paused job resumes");
+        for _ in 0..600 {
+            if resumed.lock().status == "done" {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let (status, timings) = {
+            let guard = resumed.lock();
+            (guard.status.clone(), guard.feature_timings.clone())
+        };
+        assert_eq!(status, "done");
+        assert_eq!(
+            timings.get("demo.ok"),
+            Some(&123.5),
+            "completed feature timing must be preserved"
+        );
+        let slow = *timings.get("demo.slow").expect("rerun timing recorded");
+        assert!(
+            slow >= 20.0,
+            "rerun feature timing should overwrite old value, got {slow}"
+        );
+        let job_json: Value = serde_json::from_str(
+            &fs::read_to_string(output_dir.join("job.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(job_json["feature_timings"]["demo.ok"], 123.5);
+        assert!(job_json["feature_timings"]["demo.slow"].as_f64().unwrap() >= 20.0);
+    }
+
+    #[test]
+    fn legacy_job_json_without_feature_timings_loads_with_empty_map() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_manager(dir.path());
+        let job_id = "0123456789abcdef";
+        let job_dir = dir.path().join("cache").join("jobs").join(job_id);
+        fs::create_dir_all(&job_dir).unwrap();
+        let capture = dir.path().join("cap.log");
+        fs::write(&capture, "hello\n").unwrap();
+        let legacy = json!({
+            "id": job_id,
+            "pcap": capture.to_string_lossy(),
+            "pcap_name": "cap.log",
+            "kind": "log",
+            "features": ["demo.ok"],
+            "feature_titles": ["demo.ok"],
+            "params": {},
+            "status": "done",
+            "progress": 100,
+            "created": "2026-01-02T03:04:05",
+            "started": "2026-01-02T03:04:05",
+            "finished": "2026-01-02T03:04:06",
+            "succeeded": 1,
+            "failed": 0,
+            "completed": ["demo.ok"],
+            "feature_status": {"demo.ok": "done"},
+            "shards": 1,
+            "report": "",
+            "report_markdown": "",
+            "report_html": "",
+            "findings": "",
+            "findings_csv": "",
+            "findings_count": 0
+        });
+        fs::write(
+            job_dir.join("job.json"),
+            serde_json::to_string_pretty(&legacy).unwrap(),
+        )
+        .unwrap();
+        let loaded = manager.load_from_history(job_id).expect("legacy job loads");
+        {
+            let guard = loaded.lock();
+            assert!(guard.feature_timings.is_empty());
+            assert_eq!(guard.as_dict()["feature_timings"], json!({}));
+            assert_eq!(guard.snapshot()["feature_timings"], json!({}));
+        }
+        let entry = manager.job_entry(job_id).expect("job entry");
+        assert_eq!(entry["feature_timings"], json!({}));
+        let history = manager.history(10);
+        let item = history
+            .iter()
+            .find(|item| item["id"] == job_id)
+            .expect("legacy job in history");
+        assert_eq!(item["feature_timings"], json!({}));
+        let detail = manager.history_detail(job_id).expect("history detail");
+        assert_eq!(detail["job"]["feature_timings"], json!({}));
+    }
+
+    #[test]
+    fn feature_timings_snapshot_roundtrip_preserves_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_manager(dir.path());
+        let capture = dir.path().join("cap.log");
+        fs::write(&capture, "hello\n").unwrap();
+        let job = manager
+            .create(
+                &capture.to_string_lossy(),
+                &["demo.ok".into(), "demo.fail".into()],
+                Map::new(),
+                1,
+            )
+            .unwrap();
+        let (id, output_dir) = {
+            let mut guard = job.lock();
+            guard.feature_timings.insert("demo.ok".into(), 12.5);
+            guard.feature_timings.insert("demo.fail".into(), 3.25);
+            (guard.id.clone(), guard.output_dir.clone())
+        };
+        manager.write_history(&job);
+        let raw: Value = serde_json::from_str(
+            &fs::read_to_string(output_dir.join("job.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            raw["feature_timings"],
+            json!({"demo.ok": 12.5, "demo.fail": 3.25})
+        );
+        let roundtrip: Value =
+            serde_json::from_str(&serde_json::to_string(&raw).unwrap()).unwrap();
+        let reloaded_manager = make_manager(dir.path());
+        let loaded = reloaded_manager
+            .load_from_history(&id)
+            .expect("job reloads from job.json");
+        let guard = loaded.lock();
+        assert_eq!(guard.feature_timings.len(), 2);
+        assert_eq!(guard.feature_timings.get("demo.ok"), Some(&12.5));
+        assert_eq!(guard.feature_timings.get("demo.fail"), Some(&3.25));
+        assert_eq!(guard.snapshot()["feature_timings"], roundtrip["feature_timings"]);
+        assert_eq!(guard.as_dict()["feature_timings"], roundtrip["feature_timings"]);
     }
 }

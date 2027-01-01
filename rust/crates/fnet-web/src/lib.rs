@@ -2754,6 +2754,10 @@ async fn meta(
     let config = state.config.lock().clone();
     let features: Vec<Value> = FEATURES.iter().map(registry::feature_dict).collect();
     let categories: Vec<Value> = CATEGORIES.iter().map(registry::category_dict).collect();
+    let presets: Vec<Value> = registry::PRESETS
+        .iter()
+        .map(registry::preset_dict)
+        .collect();
     let mut tools = Map::new();
     for (key, _) in TOOL_NAMES {
         let path = state.toolbox.path(key);
@@ -2773,6 +2777,7 @@ async fn meta(
         "token": state.token,
         "features": features,
         "categories": categories,
+        "presets": presets,
         "themes": themes_payload(),
         "theme": if theme.is_empty() { "dark".to_string() } else { theme },
         "language": if language.is_empty() { "zh".to_string() } else { language },
@@ -6282,6 +6287,72 @@ mod tests {
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         let body = body_json(response).await;
         assert_eq!(body["error"], "未找到");
+    }
+
+    #[tokio::test]
+    async fn meta_exposes_scene_presets() {
+        let (_dir, state) = test_state();
+        let router = build_router(state);
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .uri("/api/meta")
+                    .header("X-Fnet-Token", "test-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        let presets = body["presets"].as_array().expect("presets array");
+        assert_eq!(presets.len(), 6);
+        let expected_ids = ["web", "creds", "c2", "ics", "logs", "full"];
+        for (item, expected_id) in presets.iter().zip(expected_ids) {
+            assert_eq!(item["id"], json!(expected_id));
+            for field in ["title", "title_en", "description", "description_en"] {
+                assert!(
+                    item[field].as_str().is_some_and(|value| !value.is_empty()),
+                    "{expected_id} missing {field}"
+                );
+            }
+            let features = item["features"].as_array().expect("features");
+            assert!(!features.is_empty(), "{expected_id} features empty");
+            assert_eq!(
+                item["count"].as_u64().expect("count") as usize,
+                features.len(),
+                "{expected_id} count"
+            );
+            for feature in features {
+                let id = feature.as_str().expect("feature id");
+                assert!(
+                    registry::by_checkbox(id).is_some(),
+                    "{expected_id} references unknown checkbox {id}"
+                );
+            }
+        }
+        let full = presets
+            .iter()
+            .find(|item| item["id"] == json!("full"))
+            .expect("full preset");
+        assert_eq!(full["count"], json!(57));
+        let full_features: Vec<&str> = full["features"]
+            .as_array()
+            .expect("full features")
+            .iter()
+            .map(|value| value.as_str().expect("feature id"))
+            .collect();
+        assert_eq!(full_features.len(), 57);
+        for feature in FEATURES {
+            assert!(
+                full_features.contains(&feature.checkbox),
+                "full preset missing {}",
+                feature.checkbox
+            );
+        }
+        assert_eq!(body["features"].as_array().unwrap().len(), 57);
+        assert_eq!(body["categories"].as_array().unwrap().len(), 14);
+        assert_eq!(body["initial"], json!({"pcap": "", "features": []}));
     }
 
     #[tokio::test]

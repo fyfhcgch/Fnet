@@ -223,6 +223,8 @@
           <button id="toggle-all" class="ghost small" type="button" data-i18n="select_all">全选</button>
         </span>
       </div>
+      <div id="feature-presets" class="feature-presets hidden" role="group"
+           aria-label="场景预设" data-i18n-aria-label="presets_label"></div>
       <div id="recent-features" class="recent-features hidden"></div>
       <div id="features" class="features"></div>
       <div id="feature-empty" class="feature-empty muted small hidden" data-i18n="feature_empty">没有匹配的功能</div>
@@ -443,6 +445,21 @@
           <button id="download-log" class="ghost small" type="button" data-i18n="download_log">下载日志</button>
           <span class="muted small toolbar-hint" data-i18n="log_frame_hint">帧号可点击定位</span>
         </div>
+        <details id="run-diagnostics" class="run-diagnostics hidden" open
+                 aria-label="运行诊断" data-i18n-aria-label="diagnostics_title">
+          <summary>
+            <span class="diagnostics-title" data-i18n="diagnostics_title">运行诊断</span>
+            <span id="diagnostics-summary" class="diagnostics-summary muted small"></span>
+          </summary>
+          <div class="diagnostics-body">
+            <div class="diagnostics-head">
+              <span class="muted small" data-i18n="diagnostics_hint">按耗时降序排列</span>
+              <span id="diagnostics-total" class="diagnostics-total mono"></span>
+            </div>
+            <div id="diagnostics-list" class="diagnostics-list" role="list"
+                 aria-label="功能耗时列表" data-i18n-aria-label="diagnostics_list_label"></div>
+          </div>
+        </details>
         <div class="log-console">
           <div id="log-meta" class="log-meta hidden">
             <span id="log-count" class="muted small log-count"></span>

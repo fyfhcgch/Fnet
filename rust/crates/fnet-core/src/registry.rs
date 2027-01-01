@@ -728,6 +728,199 @@ pub const FEATURES: &[Feature] = &[
     },
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Preset {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub title_en: &'static str,
+    pub description: &'static str,
+    pub description_en: &'static str,
+    pub features: &'static [&'static str],
+}
+
+pub const PRESETS: &[Preset] = &[
+    Preset {
+        id: "web",
+        title: "Web 攻击排查",
+        title_en: "Web attack triage",
+        description: "HTTP 提取、下载文件、Shiro/Webshell 与 SQL 盲注排查组合",
+        description_en: "HTTP extraction, downloaded files, Shiro/Webshell and blind SQL injection triage",
+        features: &[
+            "checkBox_10",
+            "checkBox_30",
+            "checkBox_32",
+            "checkBox_42",
+            "checkBox_26",
+            "checkBox_46",
+            "checkBox_34",
+            "checkBox_43",
+            "checkBox_39",
+        ],
+    },
+    Preset {
+        id: "creds",
+        title: "凭据与横向移动",
+        title_en: "Credentials & lateral movement",
+        description: "NTLM、Kerberos、协议凭据与密码候选提取，覆盖 WinRM/SMB 横向移动",
+        description_en: "NTLM, Kerberos, protocol credentials and password candidates across WinRM/SMB lateral movement",
+        features: &[
+            "checkBox_10",
+            "checkBox_30",
+            "checkBox_39",
+            "checkBox_45",
+            "checkBox_48",
+            "checkBox_49",
+            "checkBox_50",
+            "checkBox_51",
+            "checkBox_52",
+            "checkBox_53",
+            "checkBox_57",
+            "checkBox_58",
+            "checkBox_60",
+            "checkBox_43",
+        ],
+    },
+    Preset {
+        id: "c2",
+        title: "C2 与远控",
+        title_en: "C2 & remote access",
+        description: "Cobalt Strike、Meterpreter/Sliver 远控识别与解密，结合 HTTP/NTLM/WinRM 线索",
+        description_en: "Cobalt Strike, Meterpreter/Sliver C2 detection and decryption with HTTP/NTLM/WinRM clues",
+        features: &[
+            "checkBox_10",
+            "checkBox_30",
+            "checkBox_15",
+            "checkBox_55",
+            "checkBox_56",
+            "checkBox_39",
+            "checkBox_43",
+            "checkBox_45",
+        ],
+    },
+    Preset {
+        id: "ics",
+        title: "工控与物联",
+        title_en: "ICS & IoT",
+        description: "工控协议（Modbus/S7comm/MMS 等）、USB 外设与无线蓝牙分析组合",
+        description_en: "Industrial protocols (Modbus/S7comm/MMS etc.), USB peripherals and wireless/Bluetooth analysis",
+        features: &[
+            "checkBox_10",
+            "checkBox_11",
+            "checkBox_12",
+            "checkBox_13",
+            "checkBox_14",
+            "checkBox_22",
+            "checkBox_29",
+            "checkBox_38",
+            "checkBox_67",
+            "checkBox_16",
+            "checkBox_17",
+            "checkBox_21",
+            "checkBox_18",
+        ],
+    },
+    Preset {
+        id: "logs",
+        title: "日志审计",
+        title_en: "Log audit",
+        description: "日志概览、实体统计、异常检测、IOC 与跨源执行溯源",
+        description_en: "Log overview, entity stats, anomaly detection, IOCs and cross-source execution tracing",
+        features: &[
+            "checkBox_61",
+            "checkBox_62",
+            "checkBox_63",
+            "checkBox_64",
+            "checkBox_65",
+        ],
+    },
+    Preset {
+        id: "full",
+        title: "全量深度分析",
+        title_en: "Full deep analysis",
+        description: "启用全部 57 个功能，适合不确定输入类型时做全量深度排查",
+        description_en: "Enable all 57 features for exhaustive deep triage when the input type is uncertain",
+        features: &[
+            "checkBox_10",
+            "checkBox_30",
+            "checkBox_32",
+            "checkBox_42",
+            "checkBox_26",
+            "checkBox_46",
+            "checkBox_34",
+            "checkBox_15",
+            "checkBox_43",
+            "checkBox_39",
+            "checkBox_45",
+            "checkBox_20",
+            "checkBox_19",
+            "checkBox_27",
+            "checkBox_37",
+            "checkBox_28",
+            "checkBox_23",
+            "checkBox_41",
+            "checkBox_35",
+            "checkBox_33",
+            "checkBox_66",
+            "checkBox_67",
+            "checkBox_44",
+            "checkBox_29",
+            "checkBox_11",
+            "checkBox_12",
+            "checkBox_13",
+            "checkBox_22",
+            "checkBox_14",
+            "checkBox_38",
+            "checkBox_16",
+            "checkBox_17",
+            "checkBox_40",
+            "checkBox_21",
+            "checkBox_18",
+            "checkBox_24",
+            "checkBox_47",
+            "checkBox_36",
+            "checkBox_31",
+            "checkBox_48",
+            "checkBox_49",
+            "checkBox_50",
+            "checkBox_51",
+            "checkBox_52",
+            "checkBox_53",
+            "checkBox_54",
+            "checkBox_55",
+            "checkBox_56",
+            "checkBox_57",
+            "checkBox_58",
+            "checkBox_59",
+            "checkBox_60",
+            "checkBox_61",
+            "checkBox_62",
+            "checkBox_63",
+            "checkBox_64",
+            "checkBox_65",
+        ],
+    },
+];
+
+pub fn preset(id: &str) -> Option<&'static Preset> {
+    PRESETS.iter().find(|preset| preset.id == id)
+}
+
+pub fn preset_features(id: &str) -> Option<&'static [&'static str]> {
+    preset(id).map(|preset| preset.features)
+}
+
+pub fn preset_dict(preset: &Preset) -> Value {
+    json!({
+        "id": preset.id,
+        "title": preset.title,
+        "title_en": preset.title_en,
+        "description": preset.description,
+        "description_en": preset.description_en,
+        "features": preset.features,
+        "count": preset.features.len(),
+    })
+}
+
 pub fn by_checkbox(checkbox: &str) -> Option<&'static Feature> {
     FEATURES.iter().find(|f| f.checkbox == checkbox)
 }
@@ -846,6 +1039,64 @@ mod tests {
             for need in feature.needs {
                 assert!(known.contains(need), "{} needs {}", feature.checkbox, need);
             }
+        }
+    }
+
+    #[test]
+    fn presets_have_unique_ids_and_valid_features() {
+        assert_eq!(PRESETS.len(), 6);
+        let ids: Vec<&str> = PRESETS.iter().map(|preset| preset.id).collect();
+        assert_eq!(ids, vec!["web", "creds", "c2", "ics", "logs", "full"]);
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), PRESETS.len());
+        for preset in PRESETS {
+            assert!(!preset.title.is_empty(), "{} title", preset.id);
+            assert!(!preset.title_en.is_empty(), "{} title_en", preset.id);
+            assert!(!preset.description.is_empty(), "{} description", preset.id);
+            assert!(!preset.description_en.is_empty(), "{} description_en", preset.id);
+            assert!(!preset.features.is_empty(), "{} features", preset.id);
+            let mut seen = Vec::new();
+            for checkbox in preset.features {
+                assert!(
+                    by_checkbox(checkbox).is_some(),
+                    "preset {} references unknown checkbox {checkbox}",
+                    preset.id
+                );
+                assert!(
+                    !seen.contains(checkbox),
+                    "preset {} repeats checkbox {checkbox}",
+                    preset.id
+                );
+                seen.push(*checkbox);
+            }
+        }
+        let expected_counts = [("web", 9), ("creds", 14), ("c2", 8), ("ics", 13), ("logs", 5), ("full", 57)];
+        for (id, count) in expected_counts {
+            assert_eq!(preset_features(id).expect(id).len(), count, "{id}");
+        }
+        assert!(preset_features("nope").is_none());
+        let dict = preset_dict(preset("web").unwrap());
+        assert_eq!(dict["id"], "web");
+        assert_eq!(dict["title"], "Web 攻击排查");
+        assert_eq!(dict["title_en"], "Web attack triage");
+        assert_eq!(dict["count"], 9);
+        assert_eq!(dict["features"].as_array().unwrap().len(), 9);
+    }
+
+    #[test]
+    fn full_preset_covers_every_feature_and_counts_stay_stable() {
+        assert_eq!(FEATURES.len(), 57);
+        assert_eq!(CATEGORIES.len(), 14);
+        assert_eq!(FEATURES.iter().filter(|feature| feature.default).count(), 2);
+        assert_eq!(default_features_for("log").len(), 5);
+        let full = preset_features("full").expect("full preset");
+        assert_eq!(full.len(), FEATURES.len());
+        let feature_ids: Vec<&str> = FEATURES.iter().map(|feature| feature.checkbox).collect();
+        assert_eq!(full, feature_ids.as_slice());
+        for feature in FEATURES {
+            assert!(full.contains(&feature.checkbox), "{}", feature.checkbox);
         }
     }
 }

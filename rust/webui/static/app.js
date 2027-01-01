@@ -43,6 +43,7 @@
     historySort: "newest",
     historyOptionCache: { feature: "", status: "" },
     features: [],
+    presets: [],
     recentFeatures: [],
     reportSections: [],
     pollTimer: null,
@@ -62,6 +63,7 @@
     featureMap: new Map(),
     kindLabels: {},
     jobMeta: null,
+    diagnostics: { timings: {}, statuses: {}, features: [], titles: [] },
     fileSize: 0,
     uploading: false,
     inputKind: "",
@@ -261,6 +263,8 @@
       close_sidebar: "关闭侧栏", main_menu: "主菜单", tabs_label: "功能面板",
       search_features: "搜索分析功能", settings_title: "参数设置",
       recent_label: "最近使用", select_none: "全不选",
+      presets_label: "场景预设",
+      presets_applied: "已应用场景预设：{name}（{count} 项）",
       feature_empty: "没有匹配的功能",
       path_placeholder: "服务器本地路径，例如 /tmp/capture.pcapng 或 /var/log/auth.log",
       path_label: "服务器本地路径",
@@ -307,6 +311,11 @@
       clear_log: "清空", download_log: "下载日志",
       log_frame_hint: "帧号可点击定位",
       log_empty: "暂无日志。选择一个输入文件和功能后点击“开始分析”。",
+      diagnostics_title: "运行诊断", diagnostics_hint: "按耗时降序排列",
+      diagnostics_list_label: "功能耗时列表",
+      diagnostics_summary: "{count} 个功能 · 总耗时 {total}",
+      diagnostics_total: "总耗时 {total}",
+      diagnostics_ms_unit: "ms",
       log_cleared: "日志已清空。",
       log_load_earlier: "加载更早",
       log_jump_latest: "回到最新",
@@ -920,6 +929,8 @@
       close_sidebar: "Close sidebar", main_menu: "Main menu", tabs_label: "Panels",
       search_features: "Search analysis features", settings_title: "Parameters",
       recent_label: "Recent", select_none: "Clear all",
+      presets_label: "Scene presets",
+      presets_applied: "Applied scene preset: {name} ({count} items)",
       feature_empty: "No matching features",
       path_placeholder: "Server-local path, e.g. /tmp/capture.pcapng or /var/log/auth.log",
       path_label: "Server-local path",
@@ -967,6 +978,11 @@
       clear_log: "Clear", download_log: "Download",
       log_frame_hint: "Frame numbers are clickable",
       log_empty: "No logs yet. Choose an input file and features, then click Start.",
+      diagnostics_title: "Run diagnostics", diagnostics_hint: "Sorted by duration, longest first",
+      diagnostics_list_label: "Feature timing list",
+      diagnostics_summary: "{count} feature(s) · total {total}",
+      diagnostics_total: "Total {total}",
+      diagnostics_ms_unit: "ms",
       log_cleared: "Log cleared.",
       log_load_earlier: "Load earlier",
       log_jump_latest: "Jump to latest",
@@ -1453,6 +1469,7 @@
   function refreshLanguageDependentUI() {
     updateTsharkBadge();
     renderFindingsKindOptions();
+    renderPresets();
     renderRecentFeatures();
     refreshSelected();
     refreshJobStateBadge();
@@ -1461,6 +1478,7 @@
     renderHistory();
     renderBatch();
     renderFindings();
+    renderDiagnostics();
     if (state.jobId) renderArtifacts({ id: state.jobId }, state.artifacts);
     else renderArtifacts(null, []);
     renderTools((state.meta && state.meta.tools) || {});
@@ -1705,8 +1723,10 @@
 
     // Feature list grouped by category.
     state.features = meta.features || [];
+    state.presets = meta.presets || [];
     renderFeatures();
     renderSamples();
+    renderPresets();
 
     // Config derived defaults.
     const cfg = (meta.config && meta.config.config) || {};
@@ -2589,6 +2609,111 @@
     };
   }
 
+  function presetTitle(preset) {
+    const english = (state.language || "zh") === "en";
+    return english ? (preset.title_en || preset.title) : preset.title;
+  }
+
+  function presetDescription(preset) {
+    const english = (state.language || "zh") === "en";
+    return (english ? (preset.description_en || preset.description)
+      : preset.description) || preset.title;
+  }
+
+  function presetFeatures(preset) {
+    return Array.isArray(preset && preset.features) ? preset.features : [];
+  }
+
+  function matchingPreset() {
+    const selected = selectedFeatures();
+    if (!selected.length) return null;
+    const selectedSet = new Set(selected);
+    const presets = Array.isArray(state.presets) ? state.presets
+      : ((state.meta && state.meta.presets) || []);
+    return presets.find((preset) => {
+      const wanted = new Set(presetFeatures(preset));
+      return wanted.size === selectedSet.size
+        && Array.from(wanted).every((id) => selectedSet.has(id));
+    }) || null;
+  }
+
+  function refreshPresetState() {
+    const active = matchingPreset();
+    $$("#feature-presets .preset-chip").forEach((chip) => {
+      const pressed = Boolean(active && chip.dataset.presetId === active.id);
+      chip.classList.toggle("active", pressed);
+      chip.setAttribute("aria-pressed", String(pressed));
+    });
+  }
+
+  function renderPresets() {
+    const box = $("#feature-presets");
+    if (!box) return;
+    const presets = Array.isArray(state.presets) ? state.presets
+      : ((state.meta && state.meta.presets) || []);
+    const active = matchingPreset();
+    box.innerHTML = "";
+    box.classList.toggle("hidden", !presets.length);
+    if (!presets.length) return;
+    const label = document.createElement("span");
+    label.className = "preset-label";
+    label.textContent = t("presets_label");
+    box.appendChild(label);
+    presets.forEach((preset) => {
+      const title = presetTitle(preset);
+      const description = presetDescription(preset);
+      const count = presetFeatures(preset).length;
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = `preset-chip${active && active.id === preset.id ? " active" : ""}`;
+      chip.setAttribute("data-preset-id", preset.id);
+      chip.title = description;
+      chip.setAttribute("aria-pressed",
+        String(Boolean(active && active.id === preset.id)));
+      chip.setAttribute("aria-label", `${title}: ${description}`);
+      const name = document.createElement("span");
+      name.className = "preset-name";
+      name.textContent = title;
+      const badge = document.createElement("span");
+      badge.className = "preset-count";
+      badge.textContent = String(count);
+      chip.appendChild(name);
+      chip.appendChild(badge);
+      chip.addEventListener("click", () => applyPreset(preset.id));
+      box.appendChild(chip);
+    });
+  }
+
+  function expandPresetCategories(features) {
+    const wanted = new Set(features || []);
+    if (!wanted.size) return;
+    $$("#features .feature-group").forEach((group) => {
+      const hasPresetFeature = $$("input[type=checkbox]", group)
+        .some((box) => wanted.has(box.value));
+      if (hasPresetFeature) group.open = true;
+    });
+  }
+
+  function applyPreset(id) {
+    const presets = Array.isArray(state.presets) ? state.presets
+      : ((state.meta && state.meta.presets) || []);
+    const preset = presets.find((item) => item.id === id);
+    if (!preset) return;
+    const features = presetFeatures(preset);
+    const wanted = new Set(features);
+    $$("#features input[type=checkbox]").forEach((box) => {
+      box.checked = wanted.has(box.value);
+    });
+    expandPresetCategories(features);
+    refreshSelected();
+    rememberFeatures(features);
+    refreshPresetState();
+    const title = presetTitle(preset);
+    toast(t("presets_applied")
+      .replace("{name}", title)
+      .replace("{count}", String(features.length)), "good");
+  }
+
   function selectedFeatures() {
     return $$("#features input[type=checkbox]:checked").map((el) => el.value);
   }
@@ -2609,6 +2734,7 @@
       const box = item.querySelector("input[type=checkbox]");
       item.classList.toggle("checked", !!(box && box.checked));
     });
+    refreshPresetState();
     const status = $("#status-selected");
     if (status) {
       status.textContent = t("status_selected").replace("{count}", String(count));
@@ -4669,6 +4795,8 @@
     state.logs = [];
     state.artifacts = [];
     state.jobMeta = null;
+    state.diagnostics = { timings: {}, statuses: {}, features: [], titles: [] };
+    renderDiagnostics();
     resetLogView();
     showLogEmpty("log_empty");
     updateLogMeta();
@@ -4778,6 +4906,94 @@
     }
   }
 
+  function diagnosticsDuration(value) {
+    const ms = Number(value);
+    if (!Number.isFinite(ms) || ms < 0) return "0";
+    return ms >= 100 ? String(Math.round(ms)) : String(Math.round(ms * 10) / 10);
+  }
+
+  function diagnosticsLabel(key, titles) {
+    const feature = state.featureMap.get(key);
+    const fallback = titles.get(key) || (feature && feature.title) || key;
+    return featureTitle({ checkbox: key, feature: fallback }) || fallback;
+  }
+
+  function renderDiagnostics() {
+    const panel = $("#run-diagnostics");
+    if (!panel) return;
+    const data = state.diagnostics || {};
+    const timings = data.timings && typeof data.timings === "object" ? data.timings : {};
+    const statuses = data.statuses && typeof data.statuses === "object" ? data.statuses : {};
+    const features = Array.isArray(data.features) ? data.features : [];
+    const titles = new Map();
+    (Array.isArray(data.titles) ? data.titles : []).forEach((title, index) => {
+      const key = features[index];
+      if (key && title) titles.set(String(key), String(title));
+    });
+    const rows = Object.entries(timings).map(([key, raw]) => {
+      if (raw === null || raw === undefined || raw === "" || typeof raw === "boolean") return null;
+      const ms = Number(raw);
+      if (!Number.isFinite(ms) || ms < 0) return null;
+      return { key, ms };
+    }).filter(Boolean).sort((left, right) =>
+      right.ms - left.ms || left.key.localeCompare(right.key));
+    const list = $("#diagnostics-list");
+    const summary = $("#diagnostics-summary");
+    const totalEl = $("#diagnostics-total");
+    if (!rows.length) {
+      panel.classList.add("hidden");
+      if (list) list.innerHTML = "";
+      if (summary) summary.textContent = "";
+      if (totalEl) totalEl.textContent = "";
+      return;
+    }
+    panel.classList.remove("hidden");
+    const total = rows.reduce((sum, row) => sum + row.ms, 0);
+    const max = Math.max(...rows.map((row) => row.ms), 0);
+    const unit = t("diagnostics_ms_unit");
+    const totalText = `${diagnosticsDuration(total)} ${unit}`;
+    if (summary) {
+      summary.textContent = t("diagnostics_summary")
+        .replace("{count}", String(rows.length))
+        .replace("{total}", totalText);
+    }
+    if (totalEl) {
+      totalEl.textContent = t("diagnostics_total").replace("{total}", totalText);
+    }
+    if (!list) return;
+    list.innerHTML = rows.map((row) => {
+      const status = String(statuses[row.key] || "done");
+      const statusClass = ["done", "error", "cancelled", "running", "paused"].includes(status)
+        ? status : "other";
+      const pct = max > 0 && row.ms > 0
+        ? Math.max(2, Math.round((row.ms / max) * 100)) : 0;
+      const name = diagnosticsLabel(row.key, titles);
+      return `<div class="diagnostics-row" role="listitem">
+        <div class="diagnostics-row-head">
+          <span class="diagnostics-name" title="${esc(name)}">${esc(name)}</span>
+          <span class="diagnostics-meta">
+            <span class="diagnostics-status ${esc(statusClass)}">${esc(statusLabel(status))}</span>
+            <span class="diagnostics-ms">${esc(diagnosticsDuration(row.ms))} ${esc(unit)}</span>
+          </span>
+        </div>
+        <div class="diagnostics-bar-track" aria-hidden="true"><div class="diagnostics-bar-fill" style="width:${pct}%"></div></div>
+      </div>`;
+    }).join("");
+  }
+
+  function updateDiagnostics(job) {
+    const timings = job && job.feature_timings && typeof job.feature_timings === "object"
+      && !Array.isArray(job.feature_timings) ? job.feature_timings : {};
+    state.diagnostics = {
+      timings,
+      statuses: job && job.feature_status && typeof job.feature_status === "object"
+        ? job.feature_status : {},
+      features: job && Array.isArray(job.features) ? job.features : [],
+      titles: job && Array.isArray(job.feature_titles) ? job.feature_titles : [],
+    };
+    renderDiagnostics();
+  }
+
   function updateJob(job, artifacts) {
     setProgress(job.progress);
     state.jobStatus = job.status || state.jobStatus;
@@ -4802,6 +5018,7 @@
       setText("#findings-count", String(job.findings_count));
     }
     if (artifacts && artifacts.length) renderArtifacts(job, artifacts);
+    updateDiagnostics(job);
     updateStatusBar();
   }
 
