@@ -731,3 +731,226 @@ fn timeline_keyboard_drilldown_aria_and_i18n_contract() {
         "both shortcuts_body translations must mention timeline keyboard navigation"
     );
 }
+
+#[test]
+fn history_search_filter_sort_i18n_and_a11y_contract() {
+    for id in [
+        "history-toolbar",
+        "history-search",
+        "history-search-clear",
+        "history-feature",
+        "history-status",
+        "history-sort",
+        "history-clear",
+        "history-visible",
+    ] {
+        assert!(
+            INDEX_HTML.contains(&format!("id=\"{id}\"")),
+            "index.html is missing #{id}"
+        );
+    }
+
+    let toolbar = tag_with_id(INDEX_HTML, "history-toolbar");
+    assert_eq!(attr_value(toolbar, "role"), Some("search"));
+    assert_eq!(attr_value(toolbar, "aria-label"), Some("搜索与筛选历史任务"));
+    assert_eq!(
+        attr_value(toolbar, "data-i18n-aria-label"),
+        Some("history_toolbar_label")
+    );
+
+    let search = tag_with_id(INDEX_HTML, "history-search");
+    assert_eq!(attr_value(search, "type"), Some("text"));
+    assert_eq!(
+        attr_value(search, "placeholder"),
+        Some("搜索任务名 / ID / 功能 / 参数")
+    );
+    assert_eq!(
+        attr_value(search, "data-i18n-placeholder"),
+        Some("history_search_ph")
+    );
+    assert_eq!(
+        attr_value(search, "data-i18n-aria-label"),
+        Some("history_search_label")
+    );
+
+    let search_clear = tag_with_id(INDEX_HTML, "history-search-clear");
+    assert_eq!(attr_value(search_clear, "type"), Some("button"));
+    assert_eq!(
+        attr_value(search_clear, "data-i18n-aria-label"),
+        Some("history_search_clear")
+    );
+    assert_eq!(
+        attr_value(search_clear, "data-i18n-title"),
+        Some("history_search_clear")
+    );
+
+    for (id, key) in [
+        ("history-feature", "history_filter_feature_label"),
+        ("history-status", "history_filter_status_label"),
+        ("history-sort", "history_sort_label"),
+    ] {
+        let tag = tag_with_id(INDEX_HTML, id);
+        assert!(
+            tag.starts_with("<select"),
+            "#{id} should be a native select element"
+        );
+        assert_eq!(
+            attr_value(tag, "data-i18n-aria-label"),
+            Some(key),
+            "#{id} should translate its aria-label with key {key}"
+        );
+    }
+
+    let sort_start = INDEX_HTML
+        .find("id=\"history-sort\"")
+        .expect("missing #history-sort");
+    let sort_end = INDEX_HTML[sort_start..]
+        .find("</select>")
+        .expect("unterminated #history-sort")
+        + sort_start;
+    let sort_html = &INDEX_HTML[sort_start..sort_end];
+    for (value, key) in [
+        ("newest", "history_sort_newest"),
+        ("oldest", "history_sort_oldest"),
+        ("name", "history_sort_name"),
+        ("findings", "history_sort_findings"),
+    ] {
+        assert!(
+            sort_html.contains(&format!("value=\"{value}\"")),
+            "#history-sort is missing option value={value}"
+        );
+        assert!(
+            sort_html.contains(&format!("data-i18n=\"{key}\"")),
+            "#history-sort option {value} should use i18n key {key}"
+        );
+    }
+    assert!(
+        sort_html.contains("value=\"newest\" selected"),
+        "#history-sort should default to newest first"
+    );
+
+    let visible = tag_with_id(INDEX_HTML, "history-visible");
+    assert_eq!(attr_value(visible, "aria-live"), Some("polite"));
+    assert_eq!(attr_value(visible, "aria-atomic"), Some("true"));
+    assert_eq!(
+        attr_value(visible, "data-i18n"),
+        Some("history_count")
+    );
+
+    let clear_filters = tag_with_id(INDEX_HTML, "history-clear");
+    assert_eq!(attr_value(clear_filters, "type"), Some("button"));
+    assert_eq!(
+        attr_value(clear_filters, "data-i18n"),
+        Some("history_clear_filters")
+    );
+
+    for marker in [
+        "function historySearchText(",
+        "function historyFeatureKeys(",
+        "function historyFeatureChoices(",
+        "function historyStatusChoices(",
+        "function historyFiltersActive(",
+        "function filteredHistoryJobs(",
+        "function syncHistorySelect(",
+        "function clearHistorySearch(",
+        "function clearHistoryFilters(",
+        "state.historyQuery",
+        "state.historyFeature",
+        "state.historyStatus",
+        "state.historySort",
+        "historyOptionCache",
+        "feature.handler",
+        "job.params",
+        "findings_count",
+        "a.index - b.index",
+        "mode === \"oldest\"",
+        "mode === \"name\"",
+        "mode === \"findings\"",
+        "history_count",
+        "history_no_match_title",
+        "history_no_match_hint",
+        "history_clear_filters",
+        "data-history-clear",
+        "history-empty-clear",
+        "\"#history-search\"",
+        "\"#history-search-clear\"",
+        "\"#history-feature\"",
+        "\"#history-status\"",
+        "\"#history-sort\"",
+        "\"#history-clear\"",
+        "event.key !== \"Escape\"",
+        "clearHistorySearch(true)",
+        "clearHistoryFilters(true)",
+        "searchClear.classList.toggle(\"hidden\"",
+        "setText(\"#history-visible\"",
+        "historyFeatureTitles(job)",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "app.js is missing history search/filter marker {marker}"
+        );
+    }
+    assert!(
+        APP_JS.contains("openCompareDialog") && APP_JS.contains("let jobs = state.history || [];"),
+        "compare dialog should still read the unfiltered history list"
+    );
+
+    for marker in [
+        ".history-toolbar",
+        ".history-toolbar .search-field",
+        ".history-toolbar select",
+        ".history-toolbar button.small",
+        ".history-toolbar .toolbar-hint",
+        ".history-search-clear",
+        ".history-search-clear:focus-visible",
+        ".history-empty-clear",
+        ".history-toolbar .search-field { flex-basis: 100%; }",
+        ".history-toolbar select { flex: 1 1 40%; }",
+        ".history-toolbar button.small { flex: 1 1 auto; }",
+    ] {
+        assert!(
+            STYLE_CSS.contains(marker),
+            "style.css is missing history toolbar marker {marker}"
+        );
+    }
+
+    let zh = dictionary_keys(i18n_section(APP_JS, "zh"));
+    let en = dictionary_keys(i18n_section(APP_JS, "en"));
+    for key in [
+        "history_search_ph",
+        "history_search_label",
+        "history_search_clear",
+        "history_toolbar_label",
+        "history_filter_feature_label",
+        "history_filter_feature_all",
+        "history_filter_status_label",
+        "history_filter_status_all",
+        "history_sort_label",
+        "history_sort_newest",
+        "history_sort_oldest",
+        "history_sort_name",
+        "history_sort_findings",
+        "history_count",
+        "history_no_match_title",
+        "history_no_match_hint",
+        "history_clear_filters",
+    ] {
+        assert!(zh.contains(key), "missing zh key {key}");
+        assert!(en.contains(key), "missing en key {key}");
+    }
+    let zh_section = i18n_section(APP_JS, "zh");
+    let en_section = i18n_section(APP_JS, "en");
+    assert!(
+        zh_section.contains("显示 {shown} / {total} 条"),
+        "zh history_count template must show matched / total"
+    );
+    assert!(
+        en_section.contains("Showing {shown} / {total}"),
+        "en history_count template must show matched / total"
+    );
+    assert!(
+        zh_section.contains("搜索任务名 / ID / 功能 / 参数")
+            && en_section.contains("Search job name / ID / feature / params"),
+        "search placeholder should mention job name, ID, feature and params in both languages"
+    );
+}

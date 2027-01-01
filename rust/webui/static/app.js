@@ -36,6 +36,11 @@
     findingsVisibleText: "",
     findingsVirtual: null,
     history: [],
+    historyQuery: "",
+    historyFeature: "all",
+    historyStatus: "all",
+    historySort: "newest",
+    historyOptionCache: { feature: "", status: "" },
     features: [],
     recentFeatures: [],
     reportSections: [],
@@ -282,6 +287,23 @@
       history_empty_hint: "完成一次分析后会自动记录。",
       history_view: "查看报告", history_rerun: "重跑", history_delete: "删除",
       history_report_title: "任务报告",
+      history_search_ph: "搜索任务名 / ID / 功能 / 参数",
+      history_search_label: "搜索历史任务",
+      history_search_clear: "清除搜索",
+      history_toolbar_label: "搜索与筛选历史任务",
+      history_filter_feature_label: "按功能过滤",
+      history_filter_feature_all: "全部功能",
+      history_filter_status_label: "按状态过滤",
+      history_filter_status_all: "全部状态",
+      history_sort_label: "排序方式",
+      history_sort_newest: "最新优先",
+      history_sort_oldest: "最早优先",
+      history_sort_name: "按名称",
+      history_sort_findings: "按结果数",
+      history_count: "显示 {shown} / {total} 条",
+      history_no_match_title: "没有匹配的历史任务",
+      history_no_match_hint: "调整搜索关键字或筛选条件，或清除筛选查看全部。",
+      history_clear_filters: "清除筛选",
       viz_loading: "正在统计…",
       viz_metric_label: "统计维度", viz_metric_bytes: "按字节", viz_metric_frames: "按帧数",
       viz_buckets_label: "时间桶数量", viz_buckets_30: "30 桶", viz_buckets_60: "60 桶",
@@ -665,6 +687,23 @@
       history_empty_hint: "Completed runs are recorded automatically.",
       history_view: "View report", history_rerun: "Re-run", history_delete: "Delete",
       history_report_title: "Job report",
+      history_search_ph: "Search job name / ID / feature / params",
+      history_search_label: "Search history jobs",
+      history_search_clear: "Clear search",
+      history_toolbar_label: "Search and filter history jobs",
+      history_filter_feature_label: "Filter by feature",
+      history_filter_feature_all: "All features",
+      history_filter_status_label: "Filter by status",
+      history_filter_status_all: "All statuses",
+      history_sort_label: "Sort order",
+      history_sort_newest: "Newest first",
+      history_sort_oldest: "Oldest first",
+      history_sort_name: "Name (A–Z)",
+      history_sort_findings: "Result count",
+      history_count: "Showing {shown} / {total}",
+      history_no_match_title: "No matching history jobs",
+      history_no_match_hint: "Adjust the search or filters, or clear them to see all jobs.",
+      history_clear_filters: "Clear filters",
       viz_loading: "Computing…",
       viz_metric_label: "Metric", viz_metric_bytes: "By bytes", viz_metric_frames: "By frames",
       viz_buckets_label: "Time buckets", viz_buckets_30: "30 buckets", viz_buckets_60: "60 buckets",
@@ -2158,16 +2197,202 @@
     renderHistory();
   }
 
+  function historyStatusOf(job) {
+    return String((job && job.status) || "interrupted");
+  }
+
+  function historyTime(job) {
+    const raw = (job && (job.created || job.started || job.finished)) || "";
+    const parsed = Date.parse(raw);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+
+  function historyDisplayName(job) {
+    return String((job && (job.pcap_name || job.pcap)) || "").toLowerCase();
+  }
+
+  function historySearchText(job) {
+    const features = Array.isArray(job.features) ? job.features : [];
+    const titles = Array.isArray(job.feature_titles) ? job.feature_titles : [];
+    const parts = [job.id, job.pcap, job.pcap_name, job.kind, ...titles, ...features];
+    features.forEach((id) => {
+      const feature = state.featureMap.get(id);
+      if (!feature) return;
+      parts.push(feature.title, feature.title_en, feature.handler, feature.checkbox);
+    });
+    const params = job.params && typeof job.params === "object" ? job.params : {};
+    Object.entries(params).forEach(([key, value]) => {
+      parts.push(key);
+      if (value === null || value === undefined) return;
+      if (typeof value === "object") {
+        try { parts.push(JSON.stringify(value)); } catch (error) {}
+      } else {
+        parts.push(String(value));
+      }
+    });
+    return parts.filter(Boolean).join(" ").toLowerCase();
+  }
+
+  function historyFeatureKeys(job) {
+    const ids = (Array.isArray(job.features) ? job.features : [])
+      .map((id) => String(id || "").trim()).filter(Boolean);
+    if (ids.length) return ids;
+    return (Array.isArray(job.feature_titles) ? job.feature_titles : [])
+      .map((title) => `title:${title}`).filter((key) => key !== "title:");
+  }
+
+  function historyFeatureChoices() {
+    const entries = new Map();
+    state.history.forEach((job) => {
+      const ids = Array.isArray(job.features) ? job.features : [];
+      const titles = Array.isArray(job.feature_titles) ? job.feature_titles : [];
+      if (ids.length) {
+        ids.forEach((raw, index) => {
+          const key = String(raw || "").trim();
+          if (!key || entries.has(key)) return;
+          const feature = state.featureMap.get(key);
+          const fallback = titles[index] || key;
+          entries.set(key, featureTitle({ checkbox: key, feature: fallback }) || fallback);
+        });
+      } else {
+        titles.forEach((title) => {
+          const key = `title:${title}`;
+          if (!title || entries.has(key)) return;
+          entries.set(key, String(title));
+        });
+      }
+    });
+    const ordered = [];
+    const seen = new Set();
+    (state.features || []).forEach((feature) => {
+      if (!entries.has(feature.checkbox) || seen.has(feature.checkbox)) return;
+      ordered.push({ value: feature.checkbox, label: entries.get(feature.checkbox) });
+      seen.add(feature.checkbox);
+    });
+    const locale = state.language === "en" ? "en" : "zh-CN";
+    Array.from(entries.keys())
+      .filter((key) => !seen.has(key))
+      .sort((a, b) => entries.get(a).localeCompare(entries.get(b), locale))
+      .forEach((key) => ordered.push({ value: key, label: entries.get(key) }));
+    return ordered;
+  }
+
+  const HISTORY_STATUS_ORDER = [
+    "running", "done", "error", "cancelled", "paused", "interrupted", "queued",
+  ];
+
+  function historyStatusChoices() {
+    const present = new Set(state.history.map(historyStatusOf));
+    const ordered = HISTORY_STATUS_ORDER.filter((status) => present.has(status));
+    Array.from(present)
+      .filter((status) => !HISTORY_STATUS_ORDER.includes(status))
+      .sort()
+      .forEach((status) => ordered.push(status));
+    return ordered.map((status) => ({ value: status, label: statusLabel(status) }));
+  }
+
+  function historyFiltersActive() {
+    return !!(state.historyQuery.trim()
+      || state.historyFeature !== "all"
+      || state.historyStatus !== "all");
+  }
+
+  function filteredHistoryJobs() {
+    const query = state.historyQuery.trim().toLowerCase();
+    const feature = state.historyFeature;
+    const status = state.historyStatus;
+    const entries = [];
+    state.history.forEach((job, index) => {
+      if (status !== "all" && historyStatusOf(job) !== status) return;
+      if (feature !== "all" && !historyFeatureKeys(job).includes(feature)) return;
+      if (query && !historySearchText(job).includes(query)) return;
+      entries.push({ job, index });
+    });
+    const mode = ["newest", "oldest", "name", "findings"].includes(state.historySort)
+      ? state.historySort : "newest";
+    const locale = state.language === "en" ? "en" : "zh-CN";
+    entries.sort((a, b) => {
+      let diff = 0;
+      if (mode === "oldest") {
+        diff = historyTime(a.job) - historyTime(b.job);
+      } else if (mode === "name") {
+        diff = historyDisplayName(a.job).localeCompare(historyDisplayName(b.job), locale, {
+          numeric: true, sensitivity: "base",
+        });
+      } else if (mode === "findings") {
+        diff = (Number(b.job.findings_count) || 0) - (Number(a.job.findings_count) || 0);
+      } else {
+        diff = historyTime(b.job) - historyTime(a.job);
+      }
+      return diff !== 0 ? diff : a.index - b.index;
+    });
+    return entries.map((entry) => entry.job);
+  }
+
+  function syncHistorySelect(select, cacheKey, choices, selected, allLabel) {
+    if (!select) return selected;
+    const signature = JSON.stringify([allLabel, choices]);
+    let value = selected;
+    if (value !== "all" && !choices.some((item) => item.value === value)) {
+      value = "all";
+    }
+    if (state.historyOptionCache[cacheKey] !== signature) {
+      const focused = document.activeElement === select;
+      select.innerHTML = `<option value="all">${esc(allLabel)}</option>`
+        + choices.map((item) =>
+          `<option value="${esc(item.value)}">${esc(item.label)}</option>`).join("");
+      state.historyOptionCache[cacheKey] = signature;
+      if (focused) select.focus({ preventScroll: true });
+    }
+    select.value = value;
+    return value;
+  }
+
   function renderHistory() {
     const box = $("#history");
     if (!box) return;
-    if (!state.history.length) {
+    const total = state.history.length;
+    const english = state.language === "en";
+    setText("#history-count", String(total));
+    state.historyFeature = syncHistorySelect(
+      $("#history-feature"), "feature", historyFeatureChoices(),
+      state.historyFeature, t("history_filter_feature_all"));
+    state.historyStatus = syncHistorySelect(
+      $("#history-status"), "status", historyStatusChoices(),
+      state.historyStatus, t("history_filter_status_all"));
+    const sortSelect = $("#history-sort");
+    if (sortSelect) {
+      if (!["newest", "oldest", "name", "findings"].includes(state.historySort)) {
+        state.historySort = "newest";
+      }
+      sortSelect.value = state.historySort;
+    }
+    const searchInput = $("#history-search");
+    const searchClear = $("#history-search-clear");
+    if (searchClear) {
+      searchClear.classList.toggle("hidden", !(searchInput && searchInput.value));
+    }
+    const clearButton = $("#history-clear");
+    if (clearButton) clearButton.disabled = !historyFiltersActive();
+    const jobs = filteredHistoryJobs();
+    setText("#history-visible", t("history_count")
+      .replace("{shown}", String(jobs.length))
+      .replace("{total}", String(total)));
+    if (!total) {
       box.innerHTML = emptyState(t("history_empty_title"), t("history_empty_hint"), "history");
       return;
     }
-    const english = state.language === "en";
+    if (!jobs.length) {
+      box.innerHTML = `<div class="empty-state">
+        <span class="empty-icon" aria-hidden="true">${icon("search")}</span>
+        <div class="empty-title">${esc(t("history_no_match_title"))}</div>
+        <div class="empty-hint">${esc(t("history_no_match_hint"))}</div>
+        <button class="ghost small history-empty-clear" type="button" data-history-clear>${esc(t("history_clear_filters"))}</button>
+      </div>`;
+      return;
+    }
     box.innerHTML = "";
-    state.history.forEach((job) => {
+    jobs.forEach((job) => {
       const row = document.createElement("div");
       row.className = "history-item";
       const status = job.status || "";
@@ -2190,6 +2415,28 @@
         </div>`;
       box.appendChild(row);
     });
+  }
+
+  function clearHistorySearch(focus = true) {
+    state.historyQuery = "";
+    const input = $("#history-search");
+    if (input) input.value = "";
+    renderHistory();
+    if (focus && input) input.focus();
+  }
+
+  function clearHistoryFilters(focus = true) {
+    state.historyQuery = "";
+    state.historyFeature = "all";
+    state.historyStatus = "all";
+    const input = $("#history-search");
+    if (input) input.value = "";
+    const feature = $("#history-feature");
+    if (feature) feature.value = "all";
+    const status = $("#history-status");
+    if (status) status.value = "all";
+    renderHistory();
+    if (focus && input) input.focus();
   }
 
   async function viewHistory(jobId) {
@@ -6721,7 +6968,52 @@
       loadHistory().then(() => toast(msg("任务历史已刷新", "History refreshed"), "good", 1400))
         .catch((error) => toast(error.message, "error", 7000));
     });
+    const historySearch = $("#history-search");
+    if (historySearch) {
+      historySearch.addEventListener("input", () => {
+        state.historyQuery = historySearch.value;
+        renderHistory();
+      });
+      historySearch.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape" || !historySearch.value) return;
+        event.preventDefault();
+        clearHistorySearch(true);
+      });
+    }
+    const historySearchClear = $("#history-search-clear");
+    if (historySearchClear) {
+      historySearchClear.addEventListener("click", () => clearHistorySearch(true));
+    }
+    const historyFeature = $("#history-feature");
+    if (historyFeature) {
+      historyFeature.addEventListener("change", () => {
+        state.historyFeature = historyFeature.value;
+        renderHistory();
+      });
+    }
+    const historyStatus = $("#history-status");
+    if (historyStatus) {
+      historyStatus.addEventListener("change", () => {
+        state.historyStatus = historyStatus.value;
+        renderHistory();
+      });
+    }
+    const historySort = $("#history-sort");
+    if (historySort) {
+      historySort.addEventListener("change", () => {
+        state.historySort = historySort.value;
+        renderHistory();
+      });
+    }
+    const historyClear = $("#history-clear");
+    if (historyClear) {
+      historyClear.addEventListener("click", () => clearHistoryFilters(true));
+    }
     $("#history").addEventListener("click", (event) => {
+      if (event.target.closest("[data-history-clear]")) {
+        clearHistoryFilters(true);
+        return;
+      }
       const button = event.target.closest("button[data-history]");
       if (!button) return;
       const id = button.dataset.id;
