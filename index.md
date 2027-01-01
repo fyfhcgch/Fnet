@@ -32,13 +32,15 @@ description: Rust 重写的 CTF 与流量取证工具箱：把 pcap 或文本日
 - **更快**：10 MB 抓包 `checkBox_10` / 组合 30 / 31 ms，100 MB 抓包
   `checkBox_10` / 组合 43 / 44 ms（原生流式 pcap 扫描 + UDP 预检细化 + 跳过
   不必要的 tshark 探测，210 findings，RSS 14–15 MB），64 MB 日志 4 项功能
-  193 ms、含日志关联 5 项 206 ms；`--all` 暖态、功能并行调度、日志热点优化、
+  194 ms、含日志关联 5 项 203 ms（峰值 RSS 168 / 170 MB）；`--all` 暖态、功能并行调度、日志热点优化、
   tshark 缓存/查询合并与 WebUI 缓存/流式进一步降低多特征与大响应耗时；L4 把合成
   10 MB `--all` 暖态降到 231 ms / 302 MB（耗时 -38%、RSS -51%），M2 审计命令
   单遍扫描把日志关联 5 项从 498 ms 降到 271 ms，R 波日志/审计热点优化（`memchr`
-  流式切行、字段单遍统计与审计扫描并行）进一步降到 193 / 206 ms；静态资源 gzip
-  有界缓存把 `app.js` 压缩响应从 10 ms 降到 0.12 ms。
-- **可验证**：`cargo test --workspace --locked` 712 项测试通过；CI 在 Linux 运行
+  流式切行、字段单遍统计与审计扫描并行）进一步降到 193 / 206 ms；T 波日志内存优化
+  （`FieldMap` 紧凑存储与 summary 单趟在线聚合）把峰值 RSS 从 187 MB 降到
+  168 / 170 MB（-10.1% / -8.9%）；静态资源 gzip 有界缓存把 `app.js` 压缩响应从
+  10 ms 降到 0.12 ms。
+- **可验证**：`cargo test --workspace --locked` 715 项测试通过；CI 在 Linux 运行
   全量测试、release 构建、CLI 冒烟与 Docker 镜像冒烟，macOS arm64 / Windows
   x86_64 做跨平台构建冒烟；标签或手动触发发布多平台归档与 GitHub Release。
 - **怎么用**：见 [Rust 加速版]({{ '/manual/rust/' | relative_url }}) 与
@@ -62,6 +64,7 @@ description: Rust 重写的 CTF 与流量取证工具箱：把 pcap 或文本日
   WebUI 支持完整中英文界面、五套高对比配色、键盘操作与快捷键帮助、findings 虚拟滚动、
   标注筛选与批量标注、配置导入导出、文本工具文件读写与纯前端 JWT 解码、日志分页窗口与全量导出、gzip 压缩与安全
   响应头/ETag 缓存、实时抓包与批量队列；CLI `--compare` 与 WebUI 对比弹窗均支持 text/json/csv/html/markdown 输出与下载，
+  对比弹窗还支持互换基准/目标与全部/仅新增/仅消失/共有筛选，
   `--list-features`/`--list-tools`/`--doctor` 支持 `--json` 机器可读输出。
 
 <p class="shot">

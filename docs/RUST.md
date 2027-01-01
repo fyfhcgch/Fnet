@@ -4,7 +4,7 @@ Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet`），覆盖
 **57 个复选框功能**、9 个 `protocols.*` 协议处理器与 7 个额外处理器（共 73 个
 已注册 handler），以及 WebUI HTTP API、MCP stdio、PCAP-over-IP 与实时抓包。
 
-> 功能覆盖与输出契约由 `cargo test --workspace --locked` 的 712 项单元/集成/
+> 功能覆盖与输出契约由 `cargo test --workspace --locked` 的 715 项单元/集成/
 > 契约/快照测试与 `tests/data` 样例夹具校验；仓库只包含 Rust 实现、WebUI 前端
 > 静态资源与抓包夹具。
 
@@ -14,7 +14,7 @@ Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet`），覆盖
 
 ```bash
 cd rust
-cargo test --workspace --locked        # 712 项单元/集成/契约/快照测试
+cargo test --workspace --locked        # 715 项单元/集成/契约/快照测试
 cargo build --release --workspace --locked  # 产物：rust/target/release/fnet
 cd ..
 
@@ -104,7 +104,7 @@ x86_64，24 线程，tshark 5.0.1，独立 `FNET_HOME`，`tshark_cache=0`，3 �
 | --- | --- | ---: | ---: | ---: |
 | 10 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 30 ms / 31 ms | 14 / 15 MB | 210 |
 | 100 MB 抓包 | `checkBox_10` / `checkBox_10,checkBox_30` | 43 ms / 44 ms | 14 / 15 MB | 210 |
-| 64 MB 日志 | `checkBox_61..64` / `checkBox_61..65` | 193 ms / 206 ms | 187 MB | 32 |
+| 64 MB 日志 | `checkBox_61..64` / `checkBox_61..65` | 194 ms / 203 ms | 168 / 170 MB | 32 |
 
 `--all` 暖态内存/耗时（L4，wait4 maxrss 含子进程峰值，3 次中位）：合成 10 MB
 `synth10.pcap` 冷 4.32→4.05 s、635→337 MB（-47%），暖 371→231 ms（-38%）、
@@ -113,7 +113,10 @@ M2 审计命令单遍扫描把 64 MB 日志 `checkBox_61..65` 从 517 ms 降到 
 （关联额外开销 308→60 ms，-80%），输出/产物与基线一致；R 波日志/审计热点优化
 （`memchr` 流式切行、字段单遍统计、审计扫描并行）把 64 MB 日志
 `checkBox_61..64` / `checkBox_61..65` 进一步降到 193.4 ms / 206.3 ms（-9.1% /
--24.7%，9 次中位数，RSS 持平），产物/报告与基线 parity 一致。
+-24.7%，9 次中位数，RSS 持平），产物/报告与基线 parity 一致；T 波日志内存优化
+（`FieldMap` 紧凑存储、`norm_key_cow` 零分配复用、summary 单趟在线聚合）把
+64 MB 日志 `checkBox_61..64` / `checkBox_61..65` 降到 193.6 ms / 203.0 ms，
+峰值 RSS 187 MB → 168.4 / 170.3 MB（-10.1% / -8.9%），findings/产物 parity 一致。
 
 ## WebUI API、MCP、PCAP-over-IP 与任务控制
 
@@ -181,7 +184,7 @@ M2 审计命令单遍扫描把 64 MB 日志 `checkBox_61..65` 从 517 ms 降到 
   live region 与表格 scope；帮助菜单与 `?` 打开分组快捷键帮助面板（复用弹窗焦点
   陷阱与归还）；帧上下文弹窗支持跟随 TCP/UDP 流（ASCII/Raw）；文本工具新增
   纯前端 JWT 解码（Header/Payload/签名摘要与 `exp`/`iat`/`nbf` 本地/UTC 状态），
-  任务对比弹窗新增 Markdown 导出。
+  任务对比弹窗新增 Markdown 导出、互换基准/目标与全部/仅新增/仅消失/共有筛选。
 
 ## 已知差异与限制
 
@@ -204,7 +207,7 @@ M2 审计命令单遍扫描把 64 MB 日志 `checkBox_61..65` 从 517 ms 降到 
 - 需要 Rust stable 与 `tshark`；依赖已提交 `rust/Cargo.lock`，可锁定构建。
 - CI（`.github/workflows/ci.yml`）：
   - `Rust workspace`：ubuntu-24.04 安装 tshark 后执行
-    `cargo test --workspace --locked`（712 项）、`cargo build --release --workspace
+    `cargo test --workspace --locked`（715 项）、`cargo build --release --workspace
     --locked` 与 `fnet` CLI 冒烟（`--list-features`、`tests/data/http_ntlm.pcap`）；
   - `cross-platform`：macOS arm64 与 Windows x86_64 原生 runner 执行 release 构建
     与 `--version`/`--list-features`/`--doctor` 冒烟；
