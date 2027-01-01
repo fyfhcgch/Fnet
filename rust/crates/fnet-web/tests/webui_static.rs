@@ -1,6 +1,6 @@
 //! Static WebUI contract checks for the log viewer and its i18n keys.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const INDEX_HTML: &str = include_str!("../../../webui/static/index.html");
 const APP_JS: &str = include_str!("../../../webui/static/app.js");
@@ -4845,5 +4845,342 @@ fn jwt_text_tool_signature_verify_i18n_and_responsive_css_contract() {
             mobile.contains(marker),
             "mobile breakpoint is missing JWT verify responsive marker {marker}"
         );
+    }
+}
+
+#[test]
+fn visual_polish_round2_tokens_typography_and_elevation_contract() {
+    for marker in [
+        "--font-xs: 11px;",
+        "--font-sm: 12px;",
+        "--font-base: 13.5px;",
+        "--font-md: 14.5px;",
+        "--font-lg: 16px;",
+        "--leading-tight: 1.25;",
+        "--leading-normal: 1.55;",
+        "--leading-relaxed: 1.7;",
+        "--space-1: 4px;",
+        "--space-2: 8px;",
+        "--space-3: 12px;",
+        "--space-4: 16px;",
+        "--radius-xs: 6px;",
+        "--radius-sm: 9px;",
+        "--radius: 13px;",
+        "--radius-lg: 18px;",
+        "--radius-xl: 22px;",
+        "--radius-full: 999px;",
+        "--line-strong: color-mix(in srgb, var(--muted) 34%, var(--border));",
+        "--control-border: color-mix(in srgb, var(--muted) 70%, var(--border));",
+        "--bg-glow-1: color-mix(in srgb, var(--accent) 10%, transparent);",
+        "--bg-glow-2: color-mix(in srgb, var(--accent2) 6%, transparent);",
+        "--topbar-bg: color-mix(in srgb, var(--panel) 88%, transparent);",
+        "--sidebar-bg: color-mix(in srgb, var(--panel) 90%, transparent);",
+        "--field-shadow: inset 0 1px 2px rgba(0, 0, 0, .22);",
+        "--topbar-shadow: 0 10px 30px rgba(0, 0, 0, .18);",
+        "--shadow-card: inset 0 1px 0 rgba(255, 255, 255, .035), 0 1px 2px rgba(0, 0, 0, .24);",
+        "--shadow-focus: 0 0 0 3px var(--accent-ring);",
+        "font-variant-numeric: tabular-nums;",
+        "font-optical-sizing: auto;",
+        "font-kerning: normal;",
+        "::-webkit-scrollbar { width: 8px; height: 8px; }",
+        "scrollbar-color: color-mix(in srgb, var(--muted) 34%, transparent) transparent;",
+        "background: var(--topbar-bg);",
+        "box-shadow: var(--topbar-shadow);",
+        "background: var(--sidebar-bg);",
+        "padding: 14px 14px 12px;",
+        "padding: 14px 16px 12px;",
+        "box-shadow: var(--shadow-card);",
+        "box-shadow: var(--field-shadow);",
+        "box-shadow: 0 0 0 3px var(--accent-ring);",
+        ".feature-group[open] > summary { background: color-mix(in srgb, var(--accent-soft) 26%, transparent); }",
+        "font-variant-ligatures: none;",
+        "font-size: 15px;",
+    ] {
+        assert!(
+            STYLE_CSS.contains(marker),
+            "round 2 visual polish CSS is missing token/style marker {marker}"
+        );
+    }
+
+    let light = slice_between(STYLE_CSS, "html[data-mode=\"light\"] {", "* { box-sizing: border-box; }");
+    for marker in [
+        "--control-border: color-mix(in srgb, var(--muted) 82%, var(--border));",
+        "--bg-glow-1: color-mix(in srgb, var(--accent) 6%, transparent);",
+        "--bg-glow-2: color-mix(in srgb, var(--accent2) 4%, transparent);",
+        "--topbar-bg: color-mix(in srgb, var(--panel) 94%, transparent);",
+        "--sidebar-bg: color-mix(in srgb, var(--panel) 92%, transparent);",
+        "--shadow-card: inset 0 1px 0 rgba(255, 255, 255, .8), 0 1px 2px rgba(15, 23, 42, .04);",
+    ] {
+        assert!(
+            light.contains(marker),
+            "light theme visual polish is missing marker {marker}"
+        );
+    }
+
+    let search = slice_between(STYLE_CSS, ".search-field {", ".search-field:hover {");
+    assert!(search.contains("border: 1px solid var(--control-border);"));
+    assert!(search.contains("box-shadow: var(--field-shadow);"));
+
+    let text_tools = slice_between(STYLE_CSS, ".text-tools {", ".text-tools .panel-head");
+    for marker in [
+        "background: var(--surface);",
+        "border: 1px solid var(--line);",
+        "border-radius: var(--radius);",
+        "box-shadow: var(--shadow-xs);",
+    ] {
+        assert!(
+            text_tools.contains(marker),
+            "text tools card polish is missing {marker}"
+        );
+    }
+
+    let badge = slice_between(STYLE_CSS, ".badge {", ".badge::before {");
+    assert!(badge.contains("border-radius: var(--radius-full);"));
+
+    let modal = slice_between(STYLE_CSS, ".modal-box {", "@keyframes modal-in {");
+    assert!(modal.contains("border-radius: var(--radius-lg);"));
+    assert!(modal.contains("box-shadow: var(--shadow-lg), inset 0 1px 0"));
+
+    let log = slice_between(STYLE_CSS, ".log {", ".log-line {");
+    for marker in [
+        "border-radius: 14px;",
+        "font-size: 12.5px;",
+        "line-height: 1.7;",
+        "font-variant-ligatures: none;",
+    ] {
+        assert!(log.contains(marker), "log panel polish is missing {marker}");
+    }
+
+    let th = slice_between(STYLE_CSS, ".findings-table th {", ".findings-table th:hover {");
+    assert!(th.contains("height: 40px;"));
+    assert!(th.contains("font-size: 11px;"));
+
+    let empty = slice_between(STYLE_CSS, ".empty-icon {", ".empty-icon svg {");
+    assert!(empty.contains("width: 44px;"));
+    assert!(empty.contains("border-radius: 14px;"));
+    assert!(empty.contains("radial-gradient(circle at 30% 20%, var(--accent-soft), transparent 72%)"));
+}
+
+#[test]
+fn visual_polish_round2_responsive_motion_and_interaction_contract() {
+    for marker in [
+        ":focus-visible",
+        "button:focus-visible, a:focus-visible, summary:focus-visible, select:focus-visible,",
+        "input:focus-visible, textarea:focus-visible {",
+        "input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }",
+        "box-shadow: 0 0 0 3px var(--accent-ring);",
+        "transform: translateY(-1px);",
+        "button.primary:active, a.button.primary:active { transform: translateY(0); filter: brightness(.98); }",
+        "button.ghost:active, a.ghost:active, a.button.ghost:active { transform: translateY(1px); }",
+        "transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease),",
+        ".drop-zone:hover, .drop-zone.drag, .drop-zone:focus-visible {",
+        ".history-item:hover {",
+        ".tab.active {",
+        ".badge.ok {",
+    ] {
+        assert!(
+            STYLE_CSS.contains(marker),
+            "round 2 interaction/motion contract is missing {marker}"
+        );
+    }
+
+    let tablet = slice_between(STYLE_CSS, "@media (max-width: 960px)", "@media (max-width: 720px)");
+    for marker in [
+        ".topbar { flex-wrap: wrap; gap: 8px; padding: 9px 12px; }",
+        ".main { padding: 12px; min-height: 0; }",
+        "padding: 14px;",
+        ".sidebar-backdrop.hidden { display: none; }",
+    ] {
+        assert!(
+            tablet.contains(marker),
+            "round 2 tablet breakpoint is missing {marker}"
+        );
+    }
+
+    let mobile = slice_between(
+        STYLE_CSS,
+        "@media (max-width: 560px)",
+        "@media (prefers-reduced-motion: reduce)",
+    );
+    for marker in [
+        ".main { padding: 10px; gap: 10px; }",
+        ".main-head { padding: 10px; }",
+        ".run-actions button { flex: 1 1 44%; height: 32px; font-size: 12px; }",
+        ".log { padding: 12px; font-size: 12px; }",
+        ".log-toolbar, .history-toolbar { padding: 8px; }",
+        ".text-tools { padding: 10px; }",
+        ".text-utility { padding: 10px; }",
+        ".modal-foot { padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px)); }",
+        "button.ghost.text-tool-tab { flex: 1 1 calc(25% - 4px); min-width: 0; padding-inline: 6px; }",
+    ] {
+        assert!(
+            mobile.contains(marker),
+            "round 2 mobile breakpoint is missing {marker}"
+        );
+    }
+
+    let rm_start = STYLE_CSS
+        .rfind("@media (prefers-reduced-motion: reduce)")
+        .expect("missing reduced motion breakpoint");
+    let reduced = &STYLE_CSS[rm_start..];
+    for marker in [
+        "animation: none !important;",
+        "html.theme-anim #app, .tab-panel.active, .modal-box, .dropdown, .toast,",
+        "transform: none !important;",
+        "button.primary:hover, a.button.primary:hover, button.primary:active, a.button.primary:active,",
+        ".drop-zone:hover, .artifact:hover, .history-item:hover {",
+    ] {
+        assert!(
+            reduced.contains(marker),
+            "reduced motion block is missing {marker}"
+        );
+    }
+}
+
+fn parse_palette_hex(value: &str) -> (f64, f64, f64) {
+    let hex = value.trim().trim_start_matches('#');
+    assert_eq!(hex.len(), 6, "expected #rrggbb palette colour, got {value}");
+    let r = u8::from_str_radix(&hex[0..2], 16).expect("bad red channel") as f64 / 255.0;
+    let g = u8::from_str_radix(&hex[2..4], 16).expect("bad green channel") as f64 / 255.0;
+    let b = u8::from_str_radix(&hex[4..6], 16).expect("bad blue channel") as f64 / 255.0;
+    (r, g, b)
+}
+
+fn relative_luminance(color: (f64, f64, f64)) -> f64 {
+    fn linearize(value: f64) -> f64 {
+        if value <= 0.03928 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    0.2126 * linearize(color.0) + 0.7152 * linearize(color.1) + 0.0722 * linearize(color.2)
+}
+
+fn contrast_ratio(a: (f64, f64, f64), b: (f64, f64, f64)) -> f64 {
+    let la = relative_luminance(a);
+    let lb = relative_luminance(b);
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+fn mix_palette(a: (f64, f64, f64), b: (f64, f64, f64), weight_a: f64) -> (f64, f64, f64) {
+    (
+        a.0 * weight_a + b.0 * (1.0 - weight_a),
+        a.1 * weight_a + b.1 * (1.0 - weight_a),
+        a.2 * weight_a + b.2 * (1.0 - weight_a),
+    )
+}
+
+fn parse_theme_palettes() -> Vec<(String, BTreeMap<String, String>)> {
+    let start = APP_JS
+        .find("const THEME_PALETTES = {")
+        .expect("missing THEME_PALETTES");
+    let rest = &APP_JS[start..];
+    let end = rest
+        .find("\n  };")
+        .expect("unterminated THEME_PALETTES")
+        + start;
+    let block = &APP_JS[start..end];
+    let mut palettes: Vec<(String, BTreeMap<String, String>)> = Vec::new();
+    let mut current: Option<(String, BTreeMap<String, String>)> = None;
+    for line in block.lines() {
+        let trimmed = line.trim();
+        if trimmed.ends_with(": {") {
+            let key = trimmed
+                .trim_end_matches(": {")
+                .trim()
+                .trim_matches('"')
+                .to_string();
+            current = Some((key, BTreeMap::new()));
+            continue;
+        }
+        if trimmed == "}," {
+            if let Some(palette) = current.take() {
+                palettes.push(palette);
+            }
+            continue;
+        }
+        if let Some((_, map)) = current.as_mut() {
+            let mut rest = trimmed;
+            loop {
+                rest = rest.trim_start_matches(|ch: char| ch == ',' || ch.is_whitespace());
+                let Some(colon) = rest.find(':') else {
+                    break;
+                };
+                let name = rest[..colon].trim().trim_matches('"').to_string();
+                let after = rest[colon + 1..].trim_start();
+                let Some(after_quote) = after.strip_prefix('"') else {
+                    break;
+                };
+                let Some(close) = after_quote.find('"') else {
+                    break;
+                };
+                map.insert(name, after_quote[..close].to_string());
+                rest = &after_quote[close + 1..];
+            }
+        }
+    }
+    palettes
+}
+
+#[test]
+fn theme_palettes_meet_wcag_contrast_contract() {
+    let palettes = parse_theme_palettes();
+    let keys: Vec<&str> = palettes.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(keys, vec!["dark", "light", "pink0", "pink1", "pink2blue"]);
+    for (key, palette) in &palettes {
+        let get = |name: &str| -> (f64, f64, f64) {
+            let value = palette
+                .get(name)
+                .unwrap_or_else(|| panic!("theme {key} missing palette colour {name}"));
+            parse_palette_hex(value)
+        };
+        let text = get("text");
+        let muted = get("muted");
+        let accent = get("accent");
+        let accent2 = get("accent2");
+        let danger = get("danger");
+        let warn = get("warn");
+        let on_accent = get("on-accent");
+        let border = get("border");
+
+        for (fg_name, fg) in [
+            ("text", text),
+            ("muted", muted),
+            ("accent", accent),
+            ("accent2", accent2),
+            ("danger", danger),
+            ("warn", warn),
+        ] {
+            for surface_name in ["panel", "panel2", "input", "log"] {
+                let ratio = contrast_ratio(fg, get(surface_name));
+                assert!(
+                    ratio >= 4.5,
+                    "theme {key}: {fg_name} on {surface_name} contrast {ratio:.2} < 4.5"
+                );
+            }
+        }
+
+        let on_accent_ratio = contrast_ratio(on_accent, accent);
+        assert!(
+            on_accent_ratio >= 4.5,
+            "theme {key}: on-accent on accent contrast {on_accent_ratio:.2} < 4.5"
+        );
+        let primary_top = mix_palette(accent, text, 0.9);
+        let primary_top_ratio = contrast_ratio(on_accent, primary_top);
+        assert!(
+            primary_top_ratio >= 4.5,
+            "theme {key}: primary button top gradient contrast {primary_top_ratio:.2} < 4.5"
+        );
+
+        let light = key == "light" || key == "pink0";
+        let control = mix_palette(muted, border, if light { 0.82 } else { 0.70 });
+        for surface_name in ["input", "panel", "panel2", "log"] {
+            let ratio = contrast_ratio(control, get(surface_name));
+            assert!(
+                ratio >= 3.0,
+                "theme {key}: control border on {surface_name} contrast {ratio:.2} < 3.0"
+            );
+        }
     }
 }
