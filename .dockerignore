@@ -1,10 +1,25 @@
 .git
 .github
+.gitignore
 rust/target
 data
+captures
 *.pcap.local
 *.pcapng.local
-docs/images
-assets/images
+*.log
+*.pid
+.fnet-home
+# GitHub Pages site sources (not needed to build the image)
+docs
 manual
+assets
+_includes
+_layouts
+_config.yml
+index.md
+_site
+.jekyll-cache
+.sass-cache
+docker-compose.yml
+*.md
 tests

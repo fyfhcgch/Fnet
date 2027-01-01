@@ -10,8 +10,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
   rust:
@@ -23,6 +26,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "rust -> target"
+          cache-on-failure: true
       - name: Install tshark
         run: |
           sudo debconf-set-selections <<< "wireshark-common wireshark-common/install-setuid boolean false"
@@ -41,10 +48,62 @@ jobs:
           FNET_HOME="$(mktemp -d)" rust/target/release/fnet \
             -C tests/data/http_ntlm.pcap --features checkBox_10,checkBox_30 --json >/dev/null
 
+  cross-platform:
+    name: Build & smoke (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            os: macos-latest
+          - name: Windows x86_64
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "rust -> target"
+          key: ${{ matrix.os }}
+          cache-on-failure: true
+      - name: Cargo release build
+        working-directory: rust
+        run: cargo build --release --workspace --locked
+      - name: CLI smoke (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          home="$(mktemp -d)"
+          FNET_HOME="$home" rust/target/release/fnet --version
+          FNET_HOME="$home" rust/target/release/fnet --list-features > /dev/null
+          FNET_HOME="$home" rust/target/release/fnet --doctor > /dev/null
+      - name: CLI smoke (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $smokeHome = Join-Path $env:RUNNER_TEMP "fnet-smoke"
+          New-Item -ItemType Directory -Force -Path $smokeHome | Out-Null
+          $env:FNET_HOME = $smokeHome
+          $version = & rust\target\release\fnet.exe --version
+          if ($LASTEXITCODE -ne 0 -or ($version -join "`n") -notmatch '^Fnet \d') {
+            Write-Error "unexpected --version output: $version"
+            exit 1
+          }
+          $features = & rust\target\release\fnet.exe --list-features
+          if ($LASTEXITCODE -ne 0 -or ($features -join "`n") -notmatch 'checkBox_10') {
+            Write-Error "unexpected --list-features output"
+            exit 1
+          }
+          & rust\target\release\fnet.exe --doctor | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
   docker:
     name: Docker image
     runs-on: ubuntu-latest
     needs: rust
+    env:
+      DOCKER_BUILDKIT: "1"
     steps:
       - uses: actions/checkout@v4
       - name: Build image

@@ -20,7 +20,7 @@ pub mod rules;
 pub mod tshark;
 pub mod webapi;
 
-pub const VERSION: &str = "2.21.3";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const APP_NAME: &str = "Fnet";
 pub const APP_DISPLAY_NAME: &str = "Fnet - CTF 流量分析工具箱";
 

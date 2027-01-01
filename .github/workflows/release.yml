@@ -1,0 +1,212 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "发布 tag（留空则使用 v<rust/Cargo.toml 版本>）"
+        required: false
+        default: ""
+        type: string
+      prerelease:
+        description: "标记为预发布（pre-release）"
+        required: false
+        default: false
+        type: boolean
+      draft:
+        description: "创建为草稿发布（draft）"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prepare:
+    name: Resolve release metadata
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Resolve version and tag
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="$(awk -F'"' '/^version = "/{print $2; exit}' rust/Cargo.toml)"
+          if [ -z "$version" ]; then
+            echo "无法从 rust/Cargo.toml 读取 workspace 版本" >&2
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            tag="v${version}"
+          else
+            tag="$REF_NAME"
+          fi
+          case "$tag" in
+            v*) ;;
+            *) echo "发布 tag 必须以 v 开头: $tag" >&2; exit 1 ;;
+          esac
+          expected="v${version}"
+          if [ "$tag" != "$expected" ] && [[ "$tag" != "$expected"-* ]]; then
+            echo "tag $tag 与 rust/Cargo.toml 版本 $version 不一致（期望 $expected 或 $expected-*）" >&2
+            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            tag_commit="$(git rev-list -n1 "refs/tags/$tag")"
+            head_commit="$(git rev-parse HEAD)"
+            if [ "$tag_commit" != "$head_commit" ]; then
+              echo "tag $tag 已存在且指向 $tag_commit，与当前提交 $head_commit 不一致；请检出该 tag 或改用新 tag" >&2
+              exit 1
+            fi
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "发布版本: $version，tag: $tag"
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-24.04
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+          - target: aarch64-apple-darwin
+            os: macos-15
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "rust -> target"
+          key: release-${{ matrix.target }}
+      - name: Build release workspace
+        working-directory: rust
+        run: cargo build --release --workspace --locked
+      - name: Package (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          name="fnet-${VERSION}-${TARGET}"
+          stage="dist/${name}"
+          mkdir -p "${stage}/rust/webui"
+          cp "rust/target/release/fnet" "${stage}/fnet"
+          chmod 0755 "${stage}/fnet"
+          cp -R "rust/assets" "${stage}/rust/assets"
+          cp -R "rust/webui/static" "${stage}/rust/webui/static"
+          cp README.md "${stage}/README.md"
+          if [ -f LICENSE ]; then cp LICENSE "${stage}/LICENSE"; fi
+          home="$(mktemp -d)"
+          FNET_HOME="$home" "${stage}/fnet" --version
+          FNET_HOME="$home" "${stage}/fnet" --list-features > /dev/null
+          (cd dist && tar -czf "${name}.tar.gz" "${name}")
+          if command -v sha256sum > /dev/null 2>&1; then
+            (cd dist && sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256")
+          else
+            (cd dist && shasum -a 256 "${name}.tar.gz" > "${name}.tar.gz.sha256")
+          fi
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = "fnet-$env:VERSION-$env:TARGET"
+          $stage = Join-Path "dist" $name
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage "rust\webui") | Out-Null
+          Copy-Item "rust\target\release\fnet.exe" (Join-Path $stage "fnet.exe")
+          Copy-Item "rust\assets" (Join-Path $stage "rust") -Recurse
+          Copy-Item "rust\webui\static" (Join-Path $stage "rust\webui") -Recurse
+          Copy-Item "README.md" $stage
+          if (Test-Path "LICENSE") { Copy-Item "LICENSE" $stage }
+          $env:FNET_HOME = Join-Path $env:RUNNER_TEMP "fnet-release-smoke"
+          New-Item -ItemType Directory -Force -Path $env:FNET_HOME | Out-Null
+          & (Join-Path $stage "fnet.exe") --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $stage "fnet.exe") --list-features | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $archiveName = "$name.zip"
+          $archive = Join-Path "dist" $archiveName
+          Compress-Archive -Path $stage -DestinationPath $archive -CompressionLevel Optimal
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLowerInvariant()
+          "$hash  $archiveName" | Set-Content -Path (Join-Path "dist" "$archiveName.sha256") -Encoding ascii -NoNewline
+      - name: Upload archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Verify release archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -l dist
+          archives="$(find dist -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) | wc -l)"
+          if [ "$archives" -ne 4 ]; then
+            echo "期望 4 个发布包，实际 $archives 个" >&2
+            exit 1
+          fi
+          (cd dist && sha256sum -c *.sha256)
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: Fnet ${{ needs.prepare.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          prerelease: ${{ (github.event_name == 'workflow_dispatch' && inputs.prerelease) || contains(needs.prepare.outputs.tag, '-') }}
+          draft: ${{ github.event_name == 'workflow_dispatch' && inputs.draft || false }}
+          fail_on_unmatched_files: true
+          files: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.sha256
