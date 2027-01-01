@@ -2496,13 +2496,20 @@ fn job_payload(state: &AppState, job_id: &str, cursor: u64) -> Response {
     };
     let (status, job_dict, last_seq, logs_bytes) = {
         let guard = job.lock();
-        let logs_bytes = guard.log.with_records_since(cursor, None, |records| {
-            serde_json::to_vec(records).unwrap_or_else(|_| b"[]".to_vec())
-        });
+        let page = services::job_log_page(
+            &guard.log,
+            &services::JobLogQuery {
+                since: cursor,
+                limit: None,
+                level: None,
+                query: None,
+            },
+        );
+        let logs_bytes = serde_json::to_vec(&page.records).unwrap_or_else(|_| b"[]".to_vec());
         (
             guard.status.clone(),
             guard.as_dict(),
-            guard.log.last_seq(),
+            page.log_seq,
             logs_bytes,
         )
     };
@@ -7473,7 +7480,8 @@ mod tests {
                 "get_topology",
                 "get_annotations",
                 "set_annotation",
-                "get_stats"
+                "get_stats",
+                "get_log"
             ]
         );
         let response = server
@@ -7553,7 +7561,24 @@ mod tests {
         assert!(payload["items"].as_array().unwrap().iter().any(|item| item["label"] == "info"));
 
         let response = server
-            .handle_message(json!({"jsonrpc": "2.0", "id": 8, "method": "nope"}))
+            .handle_message(json!({
+                "jsonrpc": "2.0", "id": 8, "method": "tools/call",
+                "params": {"name": "get_log", "arguments": {}}
+            }))
+            .unwrap();
+        assert!(response.get("error").is_none(), "{response}");
+        assert_eq!(response["result"]["isError"], false, "{response}");
+        let payload: Value = serde_json::from_str(
+            response["result"]["content"][0]["text"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(payload, response["result"]["structuredContent"]);
+        assert_eq!(payload["ok"], true, "{payload}");
+        assert_eq!(payload["job_id"], server.last_job_id);
+        assert!(!payload["lines"].as_array().unwrap().is_empty(), "{payload}");
+
+        let response = server
+            .handle_message(json!({"jsonrpc": "2.0", "id": 9, "method": "nope"}))
             .unwrap();
         assert_eq!(response["error"]["code"], -32601);
 
