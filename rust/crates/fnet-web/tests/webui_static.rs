@@ -177,10 +177,21 @@ fn follow_stream_controls_and_i18n_are_present() {
         "renderPacketStream",
         "copyPacketStream",
         "downloadPacketStream",
+        "packetStreamFormat",
+        "streamFormatToggle",
         "packet-stream-panel",
         "data-stream-action=\"copy\"",
         "data-stream-action=\"download\"",
         "data-stream-action=\"retry\"",
+        "data-stream-format=\"${value}\"",
+        "aria-pressed=\"${current === value ? \"true\" : \"false\"}\"",
+        "stream-formats",
+        "stream-format-btn",
+        "role=\"group\" aria-label=\"${esc(t(\"packet_stream_format_label\"))}\"",
+        "format=${chosen}",
+        "packet_stream_format_label",
+        "\"-raw\"",
+        "ArrowLeft",
         "class=\"stream-pre\"",
     ] {
         assert!(
@@ -188,7 +199,17 @@ fn follow_stream_controls_and_i18n_are_present() {
             "app.js is missing follow stream marker {marker}"
         );
     }
-    for marker in [".stream-panel", ".stream-head", ".stream-actions", ".stream-pre", ".stream-warn", ".stream-error"] {
+    for marker in [
+        ".stream-panel",
+        ".stream-head",
+        ".stream-actions",
+        ".stream-formats",
+        ".stream-format-btn",
+        "button.ghost.stream-format-btn[aria-pressed=\"true\"]",
+        ".stream-pre",
+        ".stream-warn",
+        ".stream-error",
+    ] {
         assert!(
             STYLE_CSS.contains(marker),
             "style.css is missing follow stream marker {marker}"
@@ -204,6 +225,7 @@ fn follow_stream_controls_and_i18n_are_present() {
         "packet_stream_retry",
         "packet_stream_ascii",
         "packet_stream_raw",
+        "packet_stream_format_label",
         "packet_stream_number",
         "packet_stream_bytes",
         "packet_stream_truncated",

@@ -2,11 +2,27 @@
 
 mod common;
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use common::*;
+use fnet_core::tshark::find_tool;
 use fnet_web::mcp::{McpServer, MCP_LIST_JOBS_DEFAULT, MCP_LIST_JOBS_MAX, PROTOCOL_VERSION};
 use serde_json::{json, Value};
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("..")
+        .join("tests")
+        .join("data")
+        .join(name)
+}
+
+fn tshark_available() -> bool {
+    find_tool("tshark", "").is_some()
+}
 
 fn server_with(
     state: &fnet_web::AppState,
@@ -48,6 +64,10 @@ fn mcp_tool_schemas_protocol_errors_and_notifications() {
     assert_eq!(response["result"]["serverInfo"]["name"], "fnet");
     assert_eq!(response["result"]["serverInfo"]["version"], fnet_core::VERSION);
     assert_eq!(response["result"]["capabilities"]["tools"]["listChanged"], false);
+    assert!(response["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("follow_stream"));
     assert!(server
         .handle_message(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
         .is_none());
@@ -70,7 +90,7 @@ fn mcp_tool_schemas_protocol_errors_and_notifications() {
         .handle_message(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list"}))
         .unwrap();
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 8);
+    assert_eq!(tools.len(), 9);
     let by_name = |name: &str| -> &Value {
         tools
             .iter()
@@ -86,6 +106,20 @@ fn mcp_tool_schemas_protocol_errors_and_notifications() {
         assert!(analyze["inputSchema"]["properties"].get(key).is_some(), "{key}");
     }
     assert_eq!(by_name("get_packet")["inputSchema"]["required"], json!(["frame"]));
+    let follow_stream = by_name("follow_stream");
+    assert_eq!(
+        follow_stream["inputSchema"]["required"],
+        json!(["job", "frame"])
+    );
+    assert_eq!(follow_stream["inputSchema"]["properties"]["job"]["type"], "string");
+    assert_eq!(
+        follow_stream["inputSchema"]["properties"]["frame"]["type"],
+        json!(["string", "integer"])
+    );
+    assert_eq!(
+        follow_stream["inputSchema"]["properties"]["format"]["enum"],
+        json!(["ascii", "raw"])
+    );
     assert_eq!(
         by_name("compare_jobs")["inputSchema"]["required"],
         json!(["base", "target"])
@@ -493,4 +527,187 @@ fn mcp_findings_report_jobs_compare_and_resume_contracts() {
     );
     assert_eq!(unknown["ok"], false);
     assert_eq!(unknown["error"], "任务不可恢复或不存在: 0123456789abcdef");
+}
+
+#[test]
+fn mcp_follow_stream_contracts() {
+    if !tshark_available() {
+        return;
+    }
+    let (dir, state) = test_state();
+    let capture = dir.path().join("http_ntlm.pcap");
+    std::fs::copy(fixture("http_ntlm.pcap"), &capture).unwrap();
+    let mut server = server_with(&state, String::new(), None);
+
+    let summary = call_tool(
+        &mut server,
+        "analyze",
+        json!({
+            "pcap_path": capture.to_string_lossy(),
+            "features": ["checkBox_10"],
+        }),
+    );
+    assert_eq!(summary["ok"], true, "{summary}");
+    let job_id = summary["job_id"].as_str().unwrap().to_string();
+
+    let ascii = call_tool(
+        &mut server,
+        "follow_stream",
+        json!({"job": job_id, "frame": 1}),
+    );
+    assert_eq!(ascii["ok"], true, "{ascii}");
+    assert_eq!(ascii["job"], job_id);
+    assert_eq!(ascii["frame"], 1);
+    assert_eq!(ascii["protocol"], "tcp");
+    assert_eq!(ascii["stream"], 0);
+    assert_eq!(ascii["format"], "ascii");
+    assert_eq!(ascii["encoding"], "utf-8");
+    assert_eq!(ascii["truncated"], false);
+    assert_eq!(ascii["limit"], 4 * 1024 * 1024);
+    let text = ascii["text"].as_str().unwrap();
+    assert_eq!(ascii["bytes"], text.len() as u64);
+    assert!(text.contains("Follow: tcp,ascii"), "{text}");
+    assert!(text.contains("GET /admin/ HTTP/1.1"), "{text}");
+    assert!(text.contains("flag{http_basic_auth}"), "{text}");
+
+    let numeric_frame = call_tool(
+        &mut server,
+        "follow_stream",
+        json!({"job": job_id, "frame": "1", "format": "ASCII"}),
+    );
+    assert_eq!(numeric_frame["ok"], true, "{numeric_frame}");
+    assert_eq!(numeric_frame["frame"], 1);
+    assert_eq!(numeric_frame["format"], "ascii");
+    assert_eq!(numeric_frame["stream"], 0);
+
+    let raw = call_tool(
+        &mut server,
+        "follow_stream",
+        json!({"job": job_id, "frame": 1, "format": "raw"}),
+    );
+    assert_eq!(raw["ok"], true, "{raw}");
+    assert_eq!(raw["job"], job_id);
+    assert_eq!(raw["frame"], 1);
+    assert_eq!(raw["protocol"], "tcp");
+    assert_eq!(raw["stream"], 0);
+    assert_eq!(raw["format"], "raw");
+    assert_eq!(raw["encoding"], "hex");
+    assert_eq!(raw["truncated"], false);
+    let raw_text = raw["text"].as_str().unwrap();
+    assert_eq!(raw["bytes"], raw_text.len() as u64);
+    assert!(raw_text.contains("Follow: tcp,raw"), "{raw_text}");
+    assert!(raw_text.contains("474554202f61646d696e2f"), "{raw_text}");
+
+    let missing_job = call_tool(&mut server, "follow_stream", json!({"frame": 1}));
+    assert_eq!(missing_job["ok"], false);
+    assert_eq!(missing_job["error"], "缺少 job 参数");
+
+    let unknown_job = call_tool(
+        &mut server,
+        "follow_stream",
+        json!({"job": "0123456789abcdef", "frame": 1}),
+    );
+    assert_eq!(unknown_job["ok"], false);
+    assert_eq!(unknown_job["error"], "任务不存在或流量包已被删除");
+
+    let no_frame = call_tool(&mut server, "follow_stream", json!({"job": job_id}));
+    assert_eq!(no_frame["ok"], false);
+    assert_eq!(no_frame["error"], "帧号无效");
+    for bad_frame in [json!(0), json!("abc"), json!(-3), json!(null)] {
+        let result = call_tool(
+            &mut server,
+            "follow_stream",
+            json!({"job": job_id, "frame": bad_frame}),
+        );
+        assert_eq!(result["ok"], false, "frame={bad_frame}: {result}");
+        assert_eq!(result["error"], "帧号无效");
+    }
+
+    let bad_format = call_tool(
+        &mut server,
+        "follow_stream",
+        json!({"job": job_id, "frame": 1, "format": "hex"}),
+    );
+    assert_eq!(bad_format["ok"], false);
+    assert_eq!(bad_format["error"], "format 仅支持 ascii 或 raw");
+    let bad_format_type = call_tool(
+        &mut server,
+        "follow_stream",
+        json!({"job": job_id, "frame": 1, "format": 1}),
+    );
+    assert_eq!(bad_format_type["ok"], false);
+    assert_eq!(bad_format_type["error"], "format 仅支持 ascii 或 raw");
+
+    let response = server
+        .handle_message(json!({
+            "jsonrpc": "2.0", "id": 99, "method": "tools/call",
+            "params": {
+                "name": "follow_stream",
+                "arguments": {"job": job_id, "frame": 1, "format": "hex"}
+            }
+        }))
+        .unwrap();
+    assert_eq!(response["result"]["isError"], true);
+    let error_payload: Value = serde_json::from_str(
+        response["result"]["content"][0]["text"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(error_payload["ok"], false);
+    assert_eq!(error_payload["error"], "format 仅支持 ascii 或 raw");
+
+    let missing_frame = call_tool(
+        &mut server,
+        "follow_stream",
+        json!({"job": job_id, "frame": 99999}),
+    );
+    assert_eq!(missing_frame["ok"], false);
+    assert_eq!(missing_frame["error"], "抓包中没有帧 99999");
+
+    let dns_capture = dir.path().join("dns_arp_icmp.pcap");
+    std::fs::copy(fixture("dns_arp_icmp.pcap"), &dns_capture).unwrap();
+    let dns_summary = call_tool(
+        &mut server,
+        "analyze",
+        json!({
+            "pcap_path": dns_capture.to_string_lossy(),
+            "features": ["checkBox_10"],
+        }),
+    );
+    assert_eq!(dns_summary["ok"], true, "{dns_summary}");
+    let dns_job = dns_summary["job_id"].as_str().unwrap().to_string();
+    let udp = call_tool(
+        &mut server,
+        "follow_stream",
+        json!({"job": dns_job, "frame": 1}),
+    );
+    assert_eq!(udp["ok"], true, "{udp}");
+    assert_eq!(udp["protocol"], "udp");
+    assert_eq!(udp["stream"], 0);
+    assert!(udp["text"].as_str().unwrap().contains("Follow: udp,ascii"));
+    let non_stream = call_tool(
+        &mut server,
+        "follow_stream",
+        json!({"job": dns_job, "frame": 4}),
+    );
+    assert_eq!(non_stream["ok"], false, "{non_stream}");
+    assert!(non_stream["error"]
+        .as_str()
+        .unwrap()
+        .contains("不是 TCP/UDP"));
+
+    let log = write_log(dir.path(), "mcp_stream.log", "2026-01-02T03:04:05Z info hello\n");
+    let log_summary = call_tool(
+        &mut server,
+        "analyze",
+        json!({"pcap_path": log.to_string_lossy(), "features": ["checkBox_61"]}),
+    );
+    assert_eq!(log_summary["ok"], true, "{log_summary}");
+    let log_job = log_summary["job_id"].as_str().unwrap().to_string();
+    let log_stream = call_tool(
+        &mut server,
+        "follow_stream",
+        json!({"job": log_job, "frame": 1}),
+    );
+    assert_eq!(log_stream["ok"], false, "{log_stream}");
+    assert!(log_stream["error"].as_str().unwrap().contains("无法读取抓包"));
 }

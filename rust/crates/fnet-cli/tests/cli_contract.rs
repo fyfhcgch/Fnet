@@ -979,6 +979,7 @@ fn mcp_stdio_cli_handles_initialize_tools_and_analyze() {
             "analyze",
             "get_findings",
             "get_packet",
+            "follow_stream",
             "compare_jobs",
             "get_report",
             "resume_job",
