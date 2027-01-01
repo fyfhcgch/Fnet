@@ -4,12 +4,12 @@
 //! failure/anomaly detection and IOC extraction.  Everything runs on the
 //! shared parsed-log cache in [`fnet_core::logfile`] and never calls tshark.
 
-use std::collections::{HashMap, HashSet};
+
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, OnceLock};
 
 use fnet_core::context::FeatureContext;
-use fnet_core::logfile::{self, LogFile, LogRecord};
+use fnet_core::logfile::{self, FxHashMap, FxHashSet, LogFile, LogRecord};
 use regex::{Regex, RegexBuilder, RegexSet};
 use serde_json::Value;
 
@@ -456,7 +456,7 @@ const RECORD_SOURCE_KEYS: &[&str] = &[
 
 fn compute_entity_dimensions(log: &LogFile) -> Vec<String> {
     let fields = log.fields_ref();
-    let available: HashSet<&str> = fields.iter().map(|item| item.as_str()).collect();
+    let available: FxHashSet<&str> = fields.iter().map(|item| item.as_str()).collect();
     let has_ips = log.records.iter().any(|record| !record.ips.is_empty());
     let mut dimensions: Vec<String> = Vec::new();
     for name in PREFERRED_ENTITIES {
@@ -465,16 +465,26 @@ fn compute_entity_dimensions(log: &LogFile) -> Vec<String> {
         }
     }
     if dimensions.len() < 8 {
-        let mut distinct: HashMap<&str, HashSet<&str>> = HashMap::new();
+        let mut distinct: FxHashMap<&str, FxHashSet<&str>> = FxHashMap::default();
         for record in &log.records {
             for (key, value) in record.fields.iter() {
-                let trimmed = value.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let entry = distinct.entry(key).or_default();
-                if entry.len() <= 30 {
-                    entry.insert(trimmed);
+                match distinct.get_mut(key) {
+                    Some(values) => {
+                        if values.len() <= 30 {
+                            let trimmed = value.trim();
+                            if !trimmed.is_empty() {
+                                values.insert(trimmed);
+                            }
+                        }
+                    }
+                    None => {
+                        let trimmed = value.trim();
+                        if !trimmed.is_empty() {
+                            let mut values = FxHashSet::default();
+                            values.insert(trimmed);
+                            distinct.insert(key, values);
+                        }
+                    }
                 }
             }
         }
@@ -527,6 +537,76 @@ impl Entry {
     }
 }
 
+const IP_DIM_KEYS: &[&str] = &["ip", "client_ip", "src_ip", "remote_ip", "source_ip"];
+const SUBNET_DIM_KEYS: &[&str] = &["client_ip", "ip", "src_ip", "remote_ip", "source_ip"];
+
+fn first_value_for_keys<'a>(record: &'a LogRecord, keys: &[&str]) -> Option<&'a str> {
+    for key in keys {
+        if let Some(value) = record.value_for_key(key) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn add_aggregate_value(
+    entries: &mut Vec<Entry>,
+    index: &mut FxHashMap<String, usize>,
+    record: &LogRecord,
+    is_failed: bool,
+    is_success: bool,
+    value: &str,
+) {
+    let position = match index.get(value) {
+        Some(position) => *position,
+        None => {
+            let position = entries.len();
+            index.insert(value.to_string(), position);
+            entries.push(Entry {
+                value: value.to_string(),
+                count: 0,
+                fail: 0,
+                success: 0,
+                first: record.time.clone(),
+                last: record.time.clone(),
+                first_epoch: record.epoch,
+                last_epoch: record.epoch,
+                raw: record.raw.clone(),
+                raw_line: record.line,
+                fail_raw: String::new(),
+                fail_line: 0,
+            });
+            position
+        }
+    };
+    let entry = &mut entries[position];
+    entry.count += 1;
+    if is_failed {
+        entry.fail += 1;
+        if entry.fail_raw.is_empty() {
+            entry.fail_raw = record.raw.clone();
+            entry.fail_line = record.line;
+        }
+    }
+    if is_success {
+        entry.success += 1;
+    }
+    if !record.time.is_empty() {
+        let before_first = entry.first_epoch.is_none()
+            || (record.epoch.is_some() && record.epoch.unwrap() < entry.first_epoch.unwrap());
+        if before_first {
+            entry.first = record.time.clone();
+            entry.first_epoch = record.epoch;
+        }
+        let after_last = entry.last_epoch.is_none()
+            || (record.epoch.is_some() && record.epoch.unwrap() > entry.last_epoch.unwrap());
+        if after_last {
+            entry.last = record.time.clone();
+            entry.last_epoch = record.epoch;
+        }
+    }
+}
+
 fn aggregate_with_flags(
     log: &LogFile,
     dimension: &str,
@@ -535,106 +615,103 @@ fn aggregate_with_flags(
     subnet_prefix: u8,
 ) -> Vec<Entry> {
     let mut entries: Vec<Entry> = Vec::new();
-    let mut index: HashMap<String, usize> = HashMap::new();
-    let mut subnet_cache: HashMap<String, String> = HashMap::new();
+    let mut index: FxHashMap<String, usize> = FxHashMap::default();
+    let mut subnet_cache: FxHashMap<String, String> = FxHashMap::default();
+    let normalized_dimension = logfile::norm_key(dimension);
     for (record_index, record) in log.records.iter().enumerate() {
         let is_failed = failed.get(record_index).copied().unwrap_or(false);
         let is_success = succeeded.get(record_index).copied().unwrap_or(false);
-        let values: Vec<&str> = match dimension {
+        match dimension {
             "ip" => {
-                if let Some(value) =
-                    record.value_ref(&["ip", "client_ip", "src_ip", "remote_ip", "source_ip"])
-                {
-                    vec![value]
+                if let Some(value) = first_value_for_keys(record, IP_DIM_KEYS) {
+                    add_aggregate_value(
+                        &mut entries,
+                        &mut index,
+                        record,
+                        is_failed,
+                        is_success,
+                        value,
+                    );
                 } else {
-                    record.ips.iter().map(String::as_str).collect()
+                    for value in &record.ips {
+                        add_aggregate_value(
+                            &mut entries,
+                            &mut index,
+                            record,
+                            is_failed,
+                            is_success,
+                            value.as_str(),
+                        );
+                    }
                 }
             }
             "网段" => {
-                let ip_text = record
-                    .value_ref(&["client_ip", "ip", "src_ip", "remote_ip", "source_ip"])
+                let ip_text = first_value_for_keys(record, SUBNET_DIM_KEYS)
                     .or_else(|| record.ips.first().map(|item| item.as_str()));
-                match ip_text {
-                    Some(ip_text) if !ip_text.is_empty() => {
+                if let Some(ip_text) = ip_text {
+                    if !ip_text.is_empty() {
                         let ip = ip_text.trim();
-                        if !subnet_cache.contains_key(ip) {
-                            subnet_cache.insert(ip.to_string(), subnet_label(ip, subnet_prefix));
-                        }
-                        let label = subnet_cache.get(ip).map(String::as_str).unwrap_or("");
-                        if label.is_empty() {
-                            Vec::new()
-                        } else {
-                            vec![label]
+                        if !ip.is_empty() {
+                            if let Some(label) = subnet_cache.get(ip) {
+                                if !label.is_empty() {
+                                    add_aggregate_value(
+                                        &mut entries,
+                                        &mut index,
+                                        record,
+                                        is_failed,
+                                        is_success,
+                                        label.as_str(),
+                                    );
+                                }
+                            } else {
+                                let label = subnet_label(ip, subnet_prefix);
+                                if !label.is_empty() {
+                                    add_aggregate_value(
+                                        &mut entries,
+                                        &mut index,
+                                        record,
+                                        is_failed,
+                                        is_success,
+                                        label.as_str(),
+                                    );
+                                }
+                                subnet_cache.insert(ip.to_string(), label);
+                            }
                         }
                     }
-                    _ => Vec::new(),
                 }
             }
-            "source" => record
-                .value_ref(RECORD_SOURCE_KEYS)
-                .map(|value| vec![value])
-                .or_else(|| {
-                    if record.source.is_empty() {
-                        None
-                    } else {
-                        Some(vec![record.source.as_str()])
-                    }
-                })
-                .unwrap_or_default(),
-            _ => record
-                .value_ref(&[dimension])
-                .map(|value| vec![value])
-                .unwrap_or_default(),
-        };
-        for value in values {
-            let position = match index.get(value) {
-                Some(position) => *position,
-                None => {
-                    let position = entries.len();
-                    index.insert(value.to_string(), position);
-                    entries.push(Entry {
-                        value: value.to_string(),
-                        count: 0,
-                        fail: 0,
-                        success: 0,
-                        first: record.time.clone(),
-                        last: record.time.clone(),
-                        first_epoch: record.epoch,
-                        last_epoch: record.epoch,
-                        raw: record.raw.clone(),
-                        raw_line: record.line,
-                        fail_raw: String::new(),
-                        fail_line: 0,
-                    });
-                    position
-                }
-            };
-            let entry = &mut entries[position];
-            entry.count += 1;
-            if is_failed {
-                entry.fail += 1;
-                if entry.fail_raw.is_empty() {
-                    entry.fail_raw = record.raw.clone();
-                    entry.fail_line = record.line;
+            "source" => {
+                if let Some(value) = first_value_for_keys(record, RECORD_SOURCE_KEYS) {
+                    add_aggregate_value(
+                        &mut entries,
+                        &mut index,
+                        record,
+                        is_failed,
+                        is_success,
+                        value,
+                    );
+                } else if !record.source.is_empty() {
+                    add_aggregate_value(
+                        &mut entries,
+                        &mut index,
+                        record,
+                        is_failed,
+                        is_success,
+                        record.source.as_str(),
+                    );
                 }
             }
-            if is_success {
-                entry.success += 1;
-            }
-            if !record.time.is_empty() {
-                let before_first = entry.first_epoch.is_none()
-                    || (record.epoch.is_some()
-                        && record.epoch.unwrap() < entry.first_epoch.unwrap());
-                if before_first {
-                    entry.first = record.time.clone();
-                    entry.first_epoch = record.epoch;
-                }
-                let after_last = entry.last_epoch.is_none()
-                    || (record.epoch.is_some()
-                        && record.epoch.unwrap() > entry.last_epoch.unwrap());
-                if after_last {
-                    entry.last = record.time.clone();
-                    entry.last_epoch = record.epoch;
+            _ => {
+                if let Some(value) = record.value_for_key(&normalized_dimension) {
+                    add_aggregate_value(
+                        &mut entries,
+                        &mut index,
+                        record,
+                        is_failed,
+                        is_success,
+                        value,
+                    );
                 }
             }
         }
@@ -1019,7 +1096,7 @@ pub fn summary(ctx: &mut FeatureContext) {
     );
 
     let sources = log.sources_ordered();
-    let mut first_source_time: HashMap<&str, &str> = HashMap::new();
+    let mut first_source_time: FxHashMap<&str, &str> = FxHashMap::default();
     for record in &log.records {
         let name = if !record.source.is_empty() {
             record.source.as_str()
@@ -1057,27 +1134,27 @@ pub fn summary(ctx: &mut FeatureContext) {
         20,
     );
 
-    let fields = log.fields();
-    let top_fields: Vec<String> = fields.iter().take(40).cloned().collect();
+    let fields = log.fields_ref();
+    let top_fields: Vec<&str> = fields.iter().take(40).map(String::as_str).collect();
     let mut field_rows: Vec<Vec<String>> = Vec::new();
     if !top_fields.is_empty() {
-        let mut key_indices: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut key_indices: FxHashMap<String, Vec<usize>> = FxHashMap::default();
         for (index, name) in top_fields.iter().enumerate() {
             key_indices
                 .entry(logfile::norm_key(name))
                 .or_default()
                 .push(index);
         }
-        struct FieldAcc {
+        struct FieldAcc<'a> {
             nonempty: usize,
-            unique: HashMap<String, (usize, usize)>,
+            unique: FxHashMap<&'a str, (usize, usize)>,
             sequence: usize,
         }
-        let mut accs: Vec<FieldAcc> = top_fields
+        let mut accs: Vec<FieldAcc<'_>> = top_fields
             .iter()
             .map(|_| FieldAcc {
                 nonempty: 0,
-                unique: HashMap::new(),
+                unique: FxHashMap::default(),
                 sequence: 0,
             })
             .collect();
@@ -1096,7 +1173,7 @@ pub fn summary(ctx: &mut FeatureContext) {
                         } else {
                             let seq = acc.sequence;
                             acc.sequence += 1;
-                            acc.unique.insert(trimmed.to_string(), (1, seq));
+                            acc.unique.insert(trimmed, (1, seq));
                         }
                     }
                 }
@@ -1107,21 +1184,21 @@ pub fn summary(ctx: &mut FeatureContext) {
             if acc.nonempty == 0 {
                 continue;
             }
-            let mut best_value = String::new();
+            let mut best_value = "";
             let mut best_count = 0usize;
             let mut best_seq = usize::MAX;
             for (value, (count, seq)) in &acc.unique {
                 if *count > best_count || (*count == best_count && *seq < best_seq) {
-                    best_value = value.clone();
+                    best_value = *value;
                     best_count = *count;
                     best_seq = *seq;
                 }
             }
             field_rows.push(vec![
-                name.clone(),
+                (*name).to_string(),
                 acc.nonempty.to_string(),
                 acc.unique.len().to_string(),
-                format!("{} ×{}", clean_cell(&best_value, 80), best_count),
+                format!("{} ×{}", clean_cell(best_value, 80), best_count),
             ]);
         }
     }
@@ -1133,7 +1210,7 @@ pub fn summary(ctx: &mut FeatureContext) {
         40,
     );
     if !fields.is_empty() {
-        let shown: Vec<&str> = fields.iter().take(60).map(|item| item.as_str()).collect();
+        let shown: Vec<&str> = fields.iter().take(60).map(String::as_str).collect();
         ctx.report(&format!("可用字段: {}", shown.join("、")), "debug");
     }
     if !field_rows.is_empty() {
@@ -1308,7 +1385,7 @@ pub fn entities(ctx: &mut FeatureContext) {
             .collect(),
         None => failed.iter().map(|value| !*value).collect(),
     };
-    let mut aggregated: HashMap<String, Vec<ShapedEntry>> = HashMap::new();
+    let mut aggregated: FxHashMap<String, Vec<ShapedEntry>> = FxHashMap::default();
     let mut artifact_rows: Vec<Vec<String>> = Vec::new();
     for dimension in &dimensions {
         if ctx.check_cancel().is_err() {
@@ -1770,37 +1847,33 @@ pub fn anomalies(ctx: &mut FeatureContext) {
     }
 
     let mut rare_rows: Vec<Vec<String>> = Vec::new();
-    let all_fields = log.fields();
-    for name in &all_fields {
+    let all_fields = log.fields_ref();
+    for name in all_fields.iter() {
         if ctx.check_cancel().is_err() {
             return;
         }
         let key = logfile::norm_key(name);
-        let mut values: Vec<&str> = Vec::new();
+        let mut counts: FxHashMap<&str, usize> = FxHashMap::default();
+        let mut order: Vec<&str> = Vec::new();
+        let mut total = 0usize;
         for record in &log.records {
             if let Some(value) = record.value_for_key(&key) {
-                if !value.is_empty() {
-                    values.push(value);
+                total += 1;
+                if let Some(count) = counts.get_mut(value) {
+                    *count += 1;
+                } else {
+                    counts.insert(value, 1);
+                    order.push(value);
+                    if counts.len() > 40 {
+                        break;
+                    }
                 }
             }
         }
-        if values.len() < 20 {
+        if total < 20 || counts.len() < 2 || counts.len() > 40 {
             continue;
         }
-        let mut counts: HashMap<&str, usize> = HashMap::new();
-        let mut order: Vec<&str> = Vec::new();
-        for &value in &values {
-            if let Some(count) = counts.get_mut(value) {
-                *count += 1;
-            } else {
-                counts.insert(value, 1);
-                order.push(value);
-            }
-        }
-        if counts.len() < 2 || counts.len() > 40 {
-            continue;
-        }
-        let limit = ((values.len() as f64 * 0.005) as i64).max(1) as usize;
+        let limit = ((total as f64 * 0.005) as i64).max(1) as usize;
         for value in order {
             let count = counts[value];
             if count <= limit {
@@ -1987,59 +2060,49 @@ pub fn iocs(ctx: &mut FeatureContext) {
     let Some(log) = load(ctx) else { return };
     let patterns = ioc_patterns();
     let set = ioc_set();
-    let mut hits: Vec<HashMap<String, IocEntry>> = vec![HashMap::new(); patterns.len()];
+    let mut hits: Vec<FxHashMap<String, IocEntry>> = vec![FxHashMap::default(); patterns.len()];
     let mut hit_order: Vec<Vec<String>> = vec![Vec::new(); patterns.len()];
     let mut public_counts: Vec<(String, usize)> = Vec::new();
     let mut private_counts: Vec<(String, usize)> = Vec::new();
-    let mut public_index: HashMap<String, usize> = HashMap::new();
-    let mut private_index: HashMap<String, usize> = HashMap::new();
-    let mut ip_public_cache: HashMap<String, bool> = HashMap::new();
+    let mut ip_index: FxHashMap<String, (bool, usize)> = FxHashMap::default();
     for record in &log.records {
         if ctx.check_cancel().is_err() {
             return;
         }
         for address in &record.ips {
-            let is_public = match ip_public_cache.get(address) {
-                Some(value) => *value,
-                None => {
-                    let value = is_public_ip(address);
-                    ip_public_cache.insert(address.clone(), value);
-                    value
-                }
-            };
-            if is_public {
-                if let Some(position) = public_index.get(address) {
-                    public_counts[*position].1 += 1;
+            if let Some(&(is_public, position)) = ip_index.get(address) {
+                if is_public {
+                    public_counts[position].1 += 1;
                 } else {
-                    public_index.insert(address.clone(), public_counts.len());
-                    public_counts.push((address.clone(), 1));
+                    private_counts[position].1 += 1;
                 }
-            } else if let Some(position) = private_index.get(address) {
-                private_counts[*position].1 += 1;
             } else {
-                private_index.insert(address.clone(), private_counts.len());
-                private_counts.push((address.clone(), 1));
+                let is_public = is_public_ip(address);
+                if is_public {
+                    let position = public_counts.len();
+                    public_counts.push((address.clone(), 1));
+                    ip_index.insert(address.clone(), (true, position));
+                } else {
+                    let position = private_counts.len();
+                    private_counts.push((address.clone(), 1));
+                    ip_index.insert(address.clone(), (false, position));
+                }
             }
         }
         for index in set.matches(&record.raw).iter() {
             let pattern = &patterns[index];
             let bucket = &mut hits[index];
             let order = &mut hit_order[index];
-            for captures in pattern.regex.captures_iter(&record.raw) {
-                let matched = if pattern.group1 {
-                    captures.get(1).map(|item| item.as_str()).unwrap_or("")
-                } else {
-                    captures.get(0).map(|item| item.as_str()).unwrap_or("")
-                };
+            let mut accept = |matched: &str| {
                 let value = matched.trim();
                 if value.is_empty() {
-                    continue;
+                    return;
                 }
                 if let Some(entry) = bucket.get_mut(value) {
                     entry.count += 1;
                 } else {
                     if bucket.len() >= MAX_IOC_VALUES {
-                        continue;
+                        return;
                     }
                     bucket.insert(
                         value.to_string(),
@@ -2051,6 +2114,15 @@ pub fn iocs(ctx: &mut FeatureContext) {
                         },
                     );
                     order.push(value.to_string());
+                }
+            };
+            if pattern.group1 {
+                for captures in pattern.regex.captures_iter(&record.raw) {
+                    accept(captures.get(1).map(|item| item.as_str()).unwrap_or(""));
+                }
+            } else {
+                for matched in pattern.regex.find_iter(&record.raw) {
+                    accept(matched.as_str());
                 }
             }
         }
@@ -2377,6 +2449,85 @@ mod tests {
         values.sort_unstable();
         assert_eq!(values, vec!["10.0.0.1", "10.0.0.2"]);
         assert!(entries.iter().all(|item| item.fail == 1));
+    }
+
+    #[test]
+    fn aggregate_handles_normalized_dimension_and_source() {
+        let log = fnet_core::logfile::parse_text(
+            "2026-01-02T03:04:05Z Client IP: 10.0.0.9\n",
+            "x.log",
+        );
+        let entries = aggregate_with_flags(&log, "Client IP", &[false], &[true], 24);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].value, "10.0.0.9");
+        assert_eq!(entries[0].success, 1);
+        let sshd = fnet_core::logfile::parse_text(
+            "Jan  2 03:04:05 host sshd[1]: Failed password for root from 10.0.0.7 port 22 ssh2\n",
+            "auth.log",
+        );
+        let source = aggregate_with_flags(&sshd, "source", &[true], &[false], 24);
+        assert_eq!(source.len(), 1);
+        assert_eq!(source[0].value, "sshd");
+    }
+
+    #[test]
+    fn handlers_cover_borrowed_field_stats_rare_values_and_ioc_ips() {
+        use fnet_core::config::Config;
+        use fnet_core::context::{CancelToken, FeatureContext};
+        use fnet_core::logger::NullLog;
+
+        let dir = tempfile::tempdir().unwrap();
+        let log_path = dir.path().join("sample.log");
+        let mut content = String::new();
+        for index in 0..50 {
+            let user = if index == 0 { "bob" } else { "alice" };
+            content.push_str(&format!(
+                "2026-01-02T03:04:05Z high=value{index} user={user} ip=10.0.0.1 failed from 8.8.8.8\n"
+            ));
+        }
+        std::fs::write(&log_path, content).unwrap();
+        let config = Arc::new(Config::new(Some(dir.path().join("config.ini"))));
+        let output_dir = dir.path().join("out");
+        std::fs::create_dir_all(&output_dir).unwrap();
+        let make_ctx = |pcap: &str| {
+            FeatureContext::new(
+                config.clone(),
+                Arc::new(NullLog),
+                None,
+                pcap.to_string(),
+                serde_json::Map::new(),
+                None,
+                CancelToken::new(),
+                output_dir.clone(),
+                "log".to_string(),
+            )
+        };
+        let path = log_path.to_string_lossy().to_string();
+
+        let mut ctx = make_ctx(&path);
+        summary(&mut ctx);
+        let fields_csv = std::fs::read_to_string(output_dir.join("log_fields.csv")).unwrap();
+        assert!(fields_csv.contains("user,50,2,alice,49"), "{fields_csv}");
+        assert!(fields_csv.contains("high,50,50,"), "{fields_csv}");
+
+        let mut ctx = make_ctx(&path);
+        entities(&mut ctx);
+        let entities_csv = std::fs::read_to_string(output_dir.join("log_entities.csv")).unwrap();
+        assert!(entities_csv.contains("user,alice,49,"), "{entities_csv}");
+        assert!(entities_csv.contains("user,bob,1,"), "{entities_csv}");
+        assert!(entities_csv.contains("ip,10.0.0.1,50,"), "{entities_csv}");
+
+        let mut ctx = make_ctx(&path);
+        anomalies(&mut ctx);
+        let anomalies_csv = std::fs::read_to_string(output_dir.join("log_anomalies.csv")).unwrap();
+        assert!(anomalies_csv.contains("低频值,user=bob,1"), "{anomalies_csv}");
+        assert!(!anomalies_csv.contains("high="), "{anomalies_csv}");
+
+        let mut ctx = make_ctx(&path);
+        iocs(&mut ctx);
+        let iocs_csv = std::fs::read_to_string(output_dir.join("log_iocs.csv")).unwrap();
+        assert!(iocs_csv.contains("公网IP,8.8.8.8,50"), "{iocs_csv}");
+        assert!(iocs_csv.contains("内网IP,10.0.0.1,50"), "{iocs_csv}");
     }
 
     #[test]
