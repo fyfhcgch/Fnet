@@ -387,11 +387,13 @@
       text_tool_base64: "Base64", text_tool_url: "URL", text_tool_hex: "Hex",
       text_tool_rot13: "ROT13", text_tool_json: "JSON",
       text_tool_sha1: "SHA-1", text_tool_sha256: "SHA-256",
+      text_tool_jwt: "JWT", text_tool_jwt_aria: "JWT 解码工具",
       text_tool_op_encode: "编码", text_tool_op_decode: "解码",
       text_tool_op_format: "格式化", text_tool_op_minify: "压缩",
       text_tool_action_encode: "编码", text_tool_action_decode: "解码",
       text_tool_action_format: "格式化", text_tool_action_minify: "压缩",
       text_tool_action_rot13: "ROT13 转换", text_tool_action_hash: "计算哈希",
+      text_tool_action_jwt: "解码 JWT",
       text_tool_running: "计算中…",
       text_tool_input_label: "输入文本",
       text_tool_input_ph: "输入要编码、解码或格式化的文本…",
@@ -420,6 +422,7 @@
       text_tool_hint_json: "格式化使用 2 空格缩进；压缩移除多余空白；非法 JSON 会提示位置与原因。",
       text_tool_hint_sha1: "按 UTF-8 编码输入文本，使用 Web Crypto 输出小写十六进制 SHA-1 摘要。",
       text_tool_hint_sha256: "按 UTF-8 编码输入文本，使用 Web Crypto 输出小写十六进制 SHA-256 摘要。",
+      text_tool_hint_jwt: "输入标准三段 JWT（header.payload.signature），忽略空白；允许空签名（如 alg=none，需保留末尾点号），拒绝两段或五段 JWE；按 base64url（有无 = 填充均可）解码并校验 UTF-8 JSON 对象；exp/iat/nbf 按浏览器本地时区与 UTC 显示并判断状态。",
       text_tool_err_empty: "请先输入要处理的文本",
       text_tool_err_generic: "处理失败：{error}",
       text_tool_err_base64_chars: "Base64 解码失败：包含非法字符（仅允许 A–Z、a–z、0–9、+、/、= 与空白）",
@@ -448,6 +451,34 @@
       text_tool_json_err_generic: "语法错误",
       text_tool_err_hash_unavailable: "当前环境不支持 Web Crypto，无法计算哈希（需在 HTTPS 或 localhost 下使用）",
       text_tool_err_hash_failed: "哈希计算失败：{error}",
+      text_tool_err_jwt_segments: "JWT 格式错误：需要 3 段（header.payload.signature），实际为 {count} 段",
+      text_tool_err_jwt_empty_segment: "JWT 解码失败：{segment} 段为空",
+      text_tool_err_jwt_base64_chars: "JWT 解码失败：{segment} 段包含非法 base64url 字符“{char}”（位置 {index}）",
+      text_tool_err_jwt_base64_padding: "JWT 解码失败：{segment} 段的 = 填充位置或数量不合法",
+      text_tool_err_jwt_base64_length: "JWT 解码失败：{segment} 段 base64url 数据长度不合法",
+      text_tool_err_jwt_base64_invalid: "JWT 解码失败：{segment} 段 base64url 数据无效",
+      text_tool_err_jwt_utf8: "JWT 解码失败：{segment} 段解码后不是有效的 UTF-8 文本",
+      text_tool_err_jwt_json: "JWT 解码失败：{segment} 段不是有效的 JSON：{reason}（第 {line} 行第 {column} 列，位置 {index}）",
+      text_tool_err_jwt_header_object: "JWT 解码失败：Header 段必须是 JSON 对象",
+      text_tool_err_jwt_payload_object: "JWT 解码失败：Payload 段必须是 JSON 对象",
+      text_tool_swap_jwt_disabled: "JWT 解码结果为分节报告，不支持交换回输入",
+      text_tool_jwt_section_time: "时间声明",
+      text_tool_jwt_label_local: "本地时间",
+      text_tool_jwt_label_utc: "UTC 时间",
+      text_tool_jwt_label_status: "状态",
+      text_tool_jwt_time_note: "说明：本地时间使用浏览器时区 {zone}（每条标注 UTC 偏移），并同时给出 UTC 时间。",
+      text_tool_jwt_status_exp_expired: "已过期（当前时间已达到或超过 exp）",
+      text_tool_jwt_status_exp_valid: "未过期（当前时间早于 exp）",
+      text_tool_jwt_status_nbf_pending: "尚未生效（当前时间早于 nbf）",
+      text_tool_jwt_status_nbf_active: "已生效（当前时间不早于 nbf）",
+      text_tool_jwt_status_iat_issued: "已签发（当前时间不早于 iat）",
+      text_tool_jwt_status_iat_future: "签发时间晚于当前时间",
+      text_tool_jwt_time_not_number: "不是有限数字，无法解析为时间",
+      text_tool_jwt_time_out_of_range: "超出可表示的时间范围",
+      text_tool_jwt_sig_raw: "原始签名",
+      text_tool_jwt_sig_bytes: "签名字节数",
+      text_tool_jwt_sig_hex: "签名十六进制",
+      text_tool_jwt_sig_empty: "（空签名：未签名令牌，常见于 alg=none）",
       about_tagline: "面向 CTF 与流量取证的开源工具箱",
       about_p1: "Fnet 是一个面向 CTF 与流量取证的开源工具箱，把协议解析、凭据提取、文件还原、隐写/隐蔽信道检测与解密流程集中到一个本地 WebUI 和对应的命令行里。输入既可以是 pcap / pcapng 抓包，也可以是 <code>.log</code> / <code>.txt</code> / <code>.jsonl</code> / <code>.csv</code> 文本日志；抓包解析交给 tshark，日志由内置解析器处理。Fnet 使用 Rust 实现，运行时不需要任何第三方依赖。",
       about_p2: "分析全部在本机完成，不上传任何文件，也不执行抓包或日志中的代码。",
@@ -973,11 +1004,13 @@
       text_tool_base64: "Base64", text_tool_url: "URL", text_tool_hex: "Hex",
       text_tool_rot13: "ROT13", text_tool_json: "JSON",
       text_tool_sha1: "SHA-1", text_tool_sha256: "SHA-256",
+      text_tool_jwt: "JWT", text_tool_jwt_aria: "JWT decoder",
       text_tool_op_encode: "Encode", text_tool_op_decode: "Decode",
       text_tool_op_format: "Format", text_tool_op_minify: "Minify",
       text_tool_action_encode: "Encode", text_tool_action_decode: "Decode",
       text_tool_action_format: "Format", text_tool_action_minify: "Minify",
       text_tool_action_rot13: "Apply ROT13", text_tool_action_hash: "Compute hash",
+      text_tool_action_jwt: "Decode JWT",
       text_tool_running: "Computing…",
       text_tool_input_label: "Input text",
       text_tool_input_ph: "Enter text to encode, decode or format…",
@@ -1006,6 +1039,7 @@
       text_tool_hint_json: "Formatting uses 2-space indentation; minifying removes extra whitespace; invalid JSON reports position and reason.",
       text_tool_hint_sha1: "Hashes UTF-8 input with Web Crypto and outputs a lowercase hex SHA-1 digest.",
       text_tool_hint_sha256: "Hashes UTF-8 input with Web Crypto and outputs a lowercase hex SHA-256 digest.",
+      text_tool_hint_jwt: "Enter a standard three-segment JWT (header.payload.signature); whitespace is ignored. An empty signature (e.g. alg=none, keep the trailing dot) is allowed; two-segment tokens and five-segment JWE are rejected. Segments are decoded as base64url (padded or unpadded) and must be UTF-8 JSON objects; exp/iat/nbf are shown in the browser's local time zone and UTC with status.",
       text_tool_err_empty: "Enter some text first",
       text_tool_err_generic: "Processing failed: {error}",
       text_tool_err_base64_chars: "Base64 decode failed: invalid character (only A–Z, a–z, 0–9, +, /, = and whitespace are allowed)",
@@ -1034,6 +1068,34 @@
       text_tool_json_err_generic: "syntax error",
       text_tool_err_hash_unavailable: "Web Crypto is unavailable, so hashing cannot run (requires HTTPS or localhost)",
       text_tool_err_hash_failed: "Hashing failed: {error}",
+      text_tool_err_jwt_segments: "JWT format error: expected 3 segments (header.payload.signature), got {count}",
+      text_tool_err_jwt_empty_segment: "JWT decode failed: {segment} segment is empty",
+      text_tool_err_jwt_base64_chars: "JWT decode failed: {segment} segment contains invalid base64url character “{char}” (position {index})",
+      text_tool_err_jwt_base64_padding: "JWT decode failed: {segment} segment has misplaced or excessive = padding",
+      text_tool_err_jwt_base64_length: "JWT decode failed: {segment} segment has an invalid base64url length",
+      text_tool_err_jwt_base64_invalid: "JWT decode failed: {segment} segment is not valid base64url data",
+      text_tool_err_jwt_utf8: "JWT decode failed: {segment} segment is not valid UTF-8 text",
+      text_tool_err_jwt_json: "JWT decode failed: {segment} segment is not valid JSON: {reason} (line {line}, column {column}, position {index})",
+      text_tool_err_jwt_header_object: "JWT decode failed: Header segment must be a JSON object",
+      text_tool_err_jwt_payload_object: "JWT decode failed: Payload segment must be a JSON object",
+      text_tool_swap_jwt_disabled: "JWT output is a sectioned report and cannot be swapped back as input",
+      text_tool_jwt_section_time: "Time Claims",
+      text_tool_jwt_label_local: "Local time",
+      text_tool_jwt_label_utc: "UTC time",
+      text_tool_jwt_label_status: "Status",
+      text_tool_jwt_time_note: "Note: local times use the browser time zone {zone} (UTC offset shown per value); UTC times are also provided.",
+      text_tool_jwt_status_exp_expired: "Expired (current time is at or after exp)",
+      text_tool_jwt_status_exp_valid: "Not expired (current time is before exp)",
+      text_tool_jwt_status_nbf_pending: "Not yet valid (current time is before nbf)",
+      text_tool_jwt_status_nbf_active: "Active (current time is at or after nbf)",
+      text_tool_jwt_status_iat_issued: "Issued (current time is at or after iat)",
+      text_tool_jwt_status_iat_future: "Issued in the future",
+      text_tool_jwt_time_not_number: "not a finite number; cannot be interpreted as a time",
+      text_tool_jwt_time_out_of_range: "outside the representable time range",
+      text_tool_jwt_sig_raw: "Raw",
+      text_tool_jwt_sig_bytes: "Bytes",
+      text_tool_jwt_sig_hex: "Hex",
+      text_tool_jwt_sig_empty: "(empty signature: unsigned token, usually alg=none)",
       about_tagline: "Open-source toolkit for CTF and traffic forensics",
       about_p1: "Fnet is an open-source toolkit for CTF and traffic forensics. It brings protocol parsing, credential extraction, file recovery, steganography/covert-channel detection and decryption into one local WebUI and matching CLI. Inputs can be pcap / pcapng captures or <code>.log</code> / <code>.txt</code> / <code>.jsonl</code> / <code>.csv</code> text logs; captures are parsed with tshark and logs by the built-in parser. Fnet is written in Rust and needs no third-party runtime dependencies.",
       about_p2: "All analysis runs locally. No files are uploaded and no code from captures or logs is executed.",
@@ -9515,7 +9577,7 @@
   }
 
   /* ---------------------------------------------------------- text tools */
-  const TEXT_TOOLS = ["base64", "url", "hex", "rot13", "json", "sha1", "sha256"];
+  const TEXT_TOOLS = ["base64", "url", "hex", "rot13", "json", "sha1", "sha256", "jwt"];
   const TEXT_TOOL_MAX_FILE_BYTES = 2 * 1024 * 1024;
   const TEXT_TOOL_OPS = {
     base64: ["encode", "decode"],
@@ -9525,10 +9587,11 @@
     json: ["format", "minify"],
     sha1: [],
     sha256: [],
+    jwt: [],
   };
   const TEXT_TOOL_DEFAULT_OP = {
     base64: "encode", url: "encode", hex: "encode",
-    rot13: "rot13", json: "format", sha1: "sha1", sha256: "sha256",
+    rot13: "rot13", json: "format", sha1: "sha1", sha256: "sha256", jwt: "jwt",
   };
   const TEXT_TOOL_HINTS = {
     base64: "text_tool_hint_base64",
@@ -9538,6 +9601,7 @@
     json: "text_tool_hint_json",
     sha1: "text_tool_hint_sha1",
     sha256: "text_tool_hint_sha256",
+    jwt: "text_tool_hint_jwt",
   };
   const TEXT_TOOL_ACTIONS = {
     encode: "text_tool_action_encode",
@@ -9547,6 +9611,7 @@
     rot13: "text_tool_action_rot13",
     sha1: "text_tool_action_hash",
     sha256: "text_tool_action_hash",
+    jwt: "text_tool_action_jwt",
   };
 
   class TextToolError extends Error {
@@ -9815,7 +9880,7 @@
     return null;
   }
 
-  function jsonParseError(text, error) {
+  function jsonErrorDetails(text, error) {
     let info = scanJsonError(text);
     if (!info) {
       const message = String((error && error.message) || "");
@@ -9829,13 +9894,17 @@
     for (let i = 0; i < index; i++) {
       if (text[i] === "\n") { line += 1; column = 1; } else column += 1;
     }
-    return new TextToolError("text_tool_err_json", {
+    return {
       reasonKey: info.reasonKey,
       char: info.char || "",
       line,
       column,
       index,
-    });
+    };
+  }
+
+  function jsonParseError(text, error) {
+    return new TextToolError("text_tool_err_json", jsonErrorDetails(text, error));
   }
 
   function jsonTransform(text, op) {
@@ -9867,6 +9936,197 @@
       out += bytes[i].toString(16).padStart(2, "0");
     }
     return out;
+  }
+
+  const JWT_TIME_CLAIMS = ["exp", "iat", "nbf"];
+
+  function base64UrlToBytes(segment, name) {
+    if (!segment) {
+      throw new TextToolError("text_tool_err_jwt_empty_segment", { segment: name });
+    }
+    for (let i = 0; i < segment.length; i++) {
+      if (!/[A-Za-z0-9_=-]/.test(segment[i])) {
+        throw new TextToolError("text_tool_err_jwt_base64_chars", {
+          segment: name,
+          char: segment[i],
+          index: i + 1,
+        });
+      }
+    }
+    const firstPad = segment.indexOf("=");
+    if (firstPad !== -1) {
+      if (!/^={1,2}$/.test(segment.slice(firstPad)) || segment.length % 4 !== 0) {
+        throw new TextToolError("text_tool_err_jwt_base64_padding", { segment: name });
+      }
+    }
+    if (segment.length % 4 === 1) {
+      throw new TextToolError("text_tool_err_jwt_base64_length", { segment: name });
+    }
+    const normalized = segment.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = normalized.length % 4 === 0
+      ? normalized : normalized + "=".repeat(4 - (normalized.length % 4));
+    let binary;
+    try {
+      binary = atob(padded);
+    } catch (error) {
+      throw new TextToolError("text_tool_err_jwt_base64_invalid", { segment: name });
+    }
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  }
+
+  function base64UrlDecodeText(segment, name) {
+    const bytes = base64UrlToBytes(segment, name);
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch (error) {
+      throw new TextToolError("text_tool_err_jwt_utf8", { segment: name });
+    }
+  }
+
+  function parseJwtJson(text, segment) {
+    let value;
+    try {
+      value = JSON.parse(text);
+    } catch (error) {
+      throw new TextToolError("text_tool_err_jwt_json", {
+        segment,
+        ...jsonErrorDetails(text, error),
+      });
+    }
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      throw new TextToolError(
+        segment === "Header" ? "text_tool_err_jwt_header_object" : "text_tool_err_jwt_payload_object"
+      );
+    }
+    return value;
+  }
+
+  function pad2(value) {
+    return String(value).padStart(2, "0");
+  }
+
+  function formatJwtDate(date, utc) {
+    const year = utc ? date.getUTCFullYear() : date.getFullYear();
+    const month = (utc ? date.getUTCMonth() : date.getMonth()) + 1;
+    const day = utc ? date.getUTCDate() : date.getDate();
+    const hour = utc ? date.getUTCHours() : date.getHours();
+    const minute = utc ? date.getUTCMinutes() : date.getMinutes();
+    const second = utc ? date.getUTCSeconds() : date.getSeconds();
+    const ms = date.getMilliseconds();
+    const base = `${String(year).padStart(4, "0")}-${pad2(month)}-${pad2(day)} `
+      + `${pad2(hour)}:${pad2(minute)}:${pad2(second)}`;
+    return ms ? `${base}.${String(ms).padStart(3, "0")}` : base;
+  }
+
+  function jwtTimezoneOffset(date) {
+    const offset = -date.getTimezoneOffset();
+    const sign = offset >= 0 ? "+" : "-";
+    const abs = Math.abs(offset);
+    return `UTC${sign}${pad2(Math.floor(abs / 60))}:${pad2(abs % 60)}`;
+  }
+
+  function jwtTimeZoneName() {
+    try {
+      const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      if (zone) return zone;
+    } catch (error) {}
+    return "";
+  }
+
+  function formatJwtTime(ms) {
+    if (!Number.isFinite(ms)) return null;
+    const date = new Date(ms);
+    if (Number.isNaN(date.getTime())) return null;
+    return {
+      local: `${formatJwtDate(date, false)} (${jwtTimezoneOffset(date)})`,
+      utc: `${formatJwtDate(date, true)} UTC`,
+    };
+  }
+
+  function jwtTimeStatusKey(key, ms, now) {
+    if (key === "exp") {
+      return now >= ms ? "text_tool_jwt_status_exp_expired" : "text_tool_jwt_status_exp_valid";
+    }
+    if (key === "nbf") {
+      return now < ms ? "text_tool_jwt_status_nbf_pending" : "text_tool_jwt_status_nbf_active";
+    }
+    return now < ms ? "text_tool_jwt_status_iat_future" : "text_tool_jwt_status_iat_issued";
+  }
+
+  function renderJwtTimeClaims(payload, now) {
+    const present = JWT_TIME_CLAIMS.filter((key) =>
+      Object.prototype.hasOwnProperty.call(payload, key));
+    if (!present.length) return [];
+    const zone = jwtTimeZoneName() || jwtTimezoneOffset(new Date(now));
+    const lines = [formatMessage("text_tool_jwt_time_note", { zone })];
+    for (const key of present) {
+      const raw = payload[key];
+      if (typeof raw !== "number" || !Number.isFinite(raw)) {
+        lines.push(`${key}: ${JSON.stringify(raw)} — ${t("text_tool_jwt_time_not_number")}`);
+        continue;
+      }
+      const formatted = formatJwtTime(raw * 1000);
+      if (!formatted) {
+        lines.push(`${key}: ${raw} — ${t("text_tool_jwt_time_out_of_range")}`);
+        continue;
+      }
+      lines.push(`${key}: ${raw}`);
+      lines.push(`  ${t("text_tool_jwt_label_local")}: ${formatted.local}`);
+      lines.push(`  ${t("text_tool_jwt_label_utc")}: ${formatted.utc}`);
+      lines.push(`  ${t("text_tool_jwt_label_status")}: ${t(jwtTimeStatusKey(key, raw * 1000, now))}`);
+    }
+    return lines;
+  }
+
+  function decodeJwt(input, now = Date.now()) {
+    const compact = String(input).replace(/\s+/g, "");
+    if (!compact) throw new TextToolError("text_tool_err_empty");
+    const segments = compact.split(".");
+    if (segments.length !== 3) {
+      throw new TextToolError("text_tool_err_jwt_segments", { count: segments.length });
+    }
+    const headerSeg = segments[0];
+    const payloadSeg = segments[1];
+    const signatureSeg = segments[2];
+    if (!headerSeg) {
+      throw new TextToolError("text_tool_err_jwt_empty_segment", { segment: "Header" });
+    }
+    if (!payloadSeg) {
+      throw new TextToolError("text_tool_err_jwt_empty_segment", { segment: "Payload" });
+    }
+    const header = parseJwtJson(base64UrlDecodeText(headerSeg, "Header"), "Header");
+    const payload = parseJwtJson(base64UrlDecodeText(payloadSeg, "Payload"), "Payload");
+    let signature = null;
+    if (signatureSeg) {
+      const bytes = base64UrlToBytes(signatureSeg, "Signature");
+      let hex = "";
+      for (let i = 0; i < bytes.length; i++) {
+        hex += bytes[i].toString(16).padStart(2, "0");
+      }
+      signature = { raw: signatureSeg, bytes: bytes.length, hex };
+    }
+    const lines = [
+      "=== Header ===",
+      JSON.stringify(header, null, 2),
+      "",
+      "=== Payload ===",
+      JSON.stringify(payload, null, 2),
+    ];
+    const timeLines = renderJwtTimeClaims(payload, now);
+    if (timeLines.length) {
+      lines.push("", `=== ${t("text_tool_jwt_section_time")} ===`, ...timeLines);
+    }
+    lines.push("", "=== Signature ===");
+    if (signature) {
+      lines.push(`${t("text_tool_jwt_sig_raw")}: ${signature.raw}`);
+      lines.push(`${t("text_tool_jwt_sig_bytes")}: ${signature.bytes}`);
+      lines.push(`${t("text_tool_jwt_sig_hex")}: ${signature.hex}`);
+    } else {
+      lines.push(t("text_tool_jwt_sig_empty"));
+    }
+    return lines.join("\n");
   }
 
   function renderTextToolOutput() {
@@ -9918,10 +10178,20 @@
     const copy = $("#text-tool-copy");
     const swap = $("#text-tool-swap");
     const download = $("#text-tool-download");
+    const output = $("#text-tool-output");
+    if (output) output.dataset.tool = tool;
     const hasResult = typeof state.textToolResult === "string" && !state.textToolError;
     if (copy) copy.disabled = !hasResult;
     if (swap) swap.disabled = !hasResult;
     if (download) download.disabled = !hasResult;
+    if (swap) {
+      if (tool === "jwt") {
+        swap.disabled = true;
+        swap.title = t("text_tool_swap_jwt_disabled");
+      } else {
+        swap.title = t("text_tool_swap");
+      }
+    }
     renderTextToolOutput();
   }
 
@@ -10002,6 +10272,7 @@
       else if (tool === "hex") result = op === "decode" ? hexDecode(input) : hexEncode(input);
       else if (tool === "rot13") result = rot13(input);
       else if (tool === "json") result = jsonTransform(input, op);
+      else if (tool === "jwt") result = decodeJwt(input);
       if (seq !== state.textToolSeq) return;
       setTextToolSuccess(result);
     } catch (error) {
@@ -10011,6 +10282,7 @@
   }
 
   function swapTextTool() {
+    if (state.textTool === "jwt") return;
     if (typeof state.textToolResult !== "string" || state.textToolError) return;
     const input = $("#text-tool-input");
     if (input) input.value = state.textToolResult;

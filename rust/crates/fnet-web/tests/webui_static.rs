@@ -1204,7 +1204,7 @@ fn text_tools_dom_and_existing_decode_controls_contract() {
         attr_value(tabs, "data-i18n-aria-label"),
         Some("text_tool_tabs_label")
     );
-    for tool in ["base64", "url", "hex", "rot13", "json", "sha1", "sha256"] {
+    for tool in ["base64", "url", "hex", "rot13", "json", "sha1", "sha256", "jwt"] {
         let id = format!("text-tool-tab-{tool}");
         let tag = tag_with_id(INDEX_HTML, &id);
         assert_eq!(attr_value(tag, "type"), Some("button"), "#{id} type");
@@ -1337,7 +1337,7 @@ fn text_tools_dom_and_existing_decode_controls_contract() {
 #[test]
 fn text_tools_js_encoding_hash_and_ui_contract() {
     for marker in [
-        "const TEXT_TOOLS = [\"base64\", \"url\", \"hex\", \"rot13\", \"json\", \"sha1\", \"sha256\"];",
+        "const TEXT_TOOLS = [\"base64\", \"url\", \"hex\", \"rot13\", \"json\", \"sha1\", \"sha256\", \"jwt\"];",
         "const TEXT_TOOL_OPS = {",
         "class TextToolError extends Error {",
         "function formatMessage(key, params = {}) {",
@@ -1568,6 +1568,531 @@ fn text_tools_css_layout_focus_and_mobile_contract() {
     }
     assert!(STYLE_CSS.contains("button:focus-visible"));
     assert!(STYLE_CSS.contains("textarea:focus-visible"));
+}
+
+#[test]
+fn jwt_text_tool_dom_tab_and_controls_contract() {
+    let tab = tag_with_id(INDEX_HTML, "text-tool-tab-jwt");
+    assert!(
+        tab.starts_with("<button"),
+        "#text-tool-tab-jwt should be a button"
+    );
+    assert_eq!(attr_value(tab, "type"), Some("button"));
+    assert_eq!(
+        attr_value(tab, "class"),
+        Some("ghost small text-tool-tab"),
+        "JWT tab should reuse the text-tool-tab styling"
+    );
+    assert_eq!(attr_value(tab, "data-text-tool"), Some("jwt"));
+    assert_eq!(attr_value(tab, "aria-pressed"), Some("false"));
+    assert_eq!(attr_value(tab, "data-i18n"), Some("text_tool_jwt"));
+    assert_eq!(
+        attr_value(tab, "aria-label"),
+        Some("JWT 解码工具"),
+        "JWT tab should expose a descriptive Chinese aria-label"
+    );
+    assert_eq!(
+        attr_value(tab, "data-i18n-aria-label"),
+        Some("text_tool_jwt_aria")
+    );
+    assert_eq!(
+        attr_value(tab, "title"),
+        Some("JWT 解码工具"),
+        "JWT tab should expose a descriptive Chinese title"
+    );
+    assert_eq!(
+        attr_value(tab, "data-i18n-title"),
+        Some("text_tool_jwt_aria")
+    );
+    assert_eq!(
+        attr_value(tab, "aria-describedby"),
+        Some("text-tool-hint"),
+        "JWT tab should point assistive tech at the tool hint"
+    );
+
+    let tabs = slice_between(
+        INDEX_HTML,
+        "id=\"text-tool-tabs\"",
+        "class=\"text-tool-controls\"",
+    );
+    assert_eq!(
+        tabs.matches("data-text-tool=\"").count(),
+        8,
+        "text tool tab bar should expose 8 tools (7 existing + JWT)"
+    );
+    for tool in [
+        "base64", "url", "hex", "rot13", "json", "sha1", "sha256", "jwt",
+    ] {
+        assert!(
+            tabs.contains(&format!("data-text-tool=\"{tool}\"")),
+            "text tool tab bar is missing {tool}"
+        );
+    }
+
+    let swap = tag_with_id(INDEX_HTML, "text-tool-swap");
+    assert_eq!(attr_value(swap, "title"), Some("交换输入/输出"));
+    assert_eq!(attr_value(swap, "data-i18n-title"), Some("text_tool_swap"));
+    let status = tag_with_id(INDEX_HTML, "text-tool-status");
+    assert_eq!(attr_value(status, "role"), Some("status"));
+    assert_eq!(attr_value(status, "aria-live"), Some("polite"));
+    assert_eq!(attr_value(status, "aria-atomic"), Some("true"));
+
+    for marker in [
+        "jwt: [],",
+        "jwt: \"jwt\",",
+        "jwt: \"text_tool_hint_jwt\",",
+        "jwt: \"text_tool_action_jwt\",",
+        "else if (tool === \"jwt\") result = decodeJwt(input);",
+        "if (output) output.dataset.tool = tool;",
+        "if (tool === \"jwt\") {",
+        "swap.disabled = true;",
+        "swap.title = t(\"text_tool_swap_jwt_disabled\");",
+        "swap.title = t(\"text_tool_swap\");",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "app.js is missing JWT UI marker {marker}"
+        );
+    }
+
+    let swap_fn = slice_between(
+        APP_JS,
+        "function swapTextTool() {",
+        "async function copyTextTool() {",
+    );
+    let jwt_guard = swap_fn
+        .find("if (state.textTool === \"jwt\") return;")
+        .expect("swapTextTool should guard JWT output");
+    let result_guard = swap_fn
+        .find("if (typeof state.textToolResult !== \"string\" || state.textToolError) return;")
+        .expect("swapTextTool should guard missing results");
+    assert!(
+        jwt_guard < result_guard,
+        "JWT swap guard should run before result checks"
+    );
+
+    let sync_fn = slice_between(
+        APP_JS,
+        "function syncTextToolUI() {",
+        "function setTextToolBusy(busy) {",
+    );
+    let generic_swap = sync_fn
+        .find("if (swap) swap.disabled = !hasResult;")
+        .expect("syncTextToolUI should still gate swap on results");
+    let jwt_disable = sync_fn
+        .find("if (tool === \"jwt\") {")
+        .expect("syncTextToolUI should special-case JWT swap");
+    let hard_disable = sync_fn
+        .find("swap.disabled = true;")
+        .expect("syncTextToolUI should keep swap disabled for JWT output");
+    assert!(
+        generic_swap < jwt_disable && jwt_disable < hard_disable,
+        "JWT swap disable should override the generic hasResult state"
+    );
+    assert!(
+        sync_fn.contains("swap.title = t(\"text_tool_swap_jwt_disabled\");"),
+        "JWT swap should explain why swapping is disabled"
+    );
+    assert!(
+        sync_fn.contains("if (output) output.dataset.tool = tool;"),
+        "output should expose the active tool for JWT-specific wrapping CSS"
+    );
+
+    for marker in [
+        "copy.addEventListener(\"click\", copyTextTool);",
+        "swap.addEventListener(\"click\", swapTextTool);",
+        "clear.addEventListener(\"click\", clearTextTool);",
+        "download.addEventListener(\"click\", downloadTextTool);",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "text tool control binding is missing {marker}"
+        );
+    }
+    let filename_fn = slice_between(
+        APP_JS,
+        "function textToolDownloadFilename(tool, now = new Date()) {",
+        "function textToolFileSize(bytes) {",
+    );
+    assert!(
+        filename_fn.contains("const safeTool = TEXT_TOOLS.includes(tool) ? tool : \"base64\";")
+            && filename_fn.contains("fnet-text-${safeTool}-${stamp}.txt"),
+        "JWT results should download as fnet-text-jwt-<timestamp>.txt through the shared filename helper"
+    );
+}
+
+#[test]
+fn jwt_text_tool_decode_logic_and_error_contract() {
+    let jwt_core = slice_between(
+        APP_JS,
+        "const JWT_TIME_CLAIMS = [\"exp\", \"iat\", \"nbf\"];",
+        "function renderTextToolOutput() {",
+    );
+    for marker in [
+        "function base64UrlToBytes(segment, name) {",
+        "function base64UrlDecodeText(segment, name) {",
+        "function parseJwtJson(text, segment) {",
+        "function formatJwtDate(date, utc) {",
+        "function jwtTimezoneOffset(date) {",
+        "function jwtTimeZoneName() {",
+        "function formatJwtTime(ms) {",
+        "function jwtTimeStatusKey(key, ms, now) {",
+        "function renderJwtTimeClaims(payload, now) {",
+        "function decodeJwt(input, now = Date.now()) {",
+        // Segment contract: exactly header.payload.signature, empty signature allowed.
+        "const compact = String(input).replace(/\\s+/g, \"\");",
+        "if (!compact) throw new TextToolError(\"text_tool_err_empty\");",
+        "const segments = compact.split(\".\");",
+        "if (segments.length !== 3) {",
+        "new TextToolError(\"text_tool_err_jwt_segments\", { count: segments.length })",
+        "const headerSeg = segments[0];",
+        "const payloadSeg = segments[1];",
+        "const signatureSeg = segments[2];",
+        "if (!headerSeg) {",
+        "if (!payloadSeg) {",
+        "text_tool_err_jwt_empty_segment",
+        "if (signatureSeg) {",
+        "text_tool_jwt_sig_empty",
+        // base64url: unpadded or padded, url alphabet, strict length/padding/char errors.
+        "if (!/[A-Za-z0-9_=-]/.test(segment[i])) {",
+        "text_tool_err_jwt_base64_chars",
+        "const firstPad = segment.indexOf(\"=\");",
+        "if (!/^={1,2}$/.test(segment.slice(firstPad)) || segment.length % 4 !== 0) {",
+        "text_tool_err_jwt_base64_padding",
+        "if (segment.length % 4 === 1) {",
+        "text_tool_err_jwt_base64_length",
+        "segment.replace(/-/g, \"+\").replace(/_/g, \"/\")",
+        "atob(padded)",
+        "text_tool_err_jwt_base64_invalid",
+        // UTF-8 Unicode and JSON object validation with position details.
+        "new TextDecoder(\"utf-8\", { fatal: true }).decode(bytes)",
+        "text_tool_err_jwt_utf8",
+        "JSON.parse(text)",
+        "text_tool_err_jwt_json",
+        "jsonErrorDetails(text, error)",
+        "typeof value !== \"object\" || value === null || Array.isArray(value)",
+        "text_tool_err_jwt_header_object",
+        "text_tool_err_jwt_payload_object",
+        "JSON.stringify(header, null, 2)",
+        "JSON.stringify(payload, null, 2)",
+        // Sectioned output.
+        "\"=== Header ===\"",
+        "\"=== Payload ===\"",
+        "\"=== Signature ===\"",
+        "t(\"text_tool_jwt_section_time\")",
+        "t(\"text_tool_jwt_sig_raw\")",
+        "t(\"text_tool_jwt_sig_bytes\")",
+        "t(\"text_tool_jwt_sig_hex\")",
+        "bytes[i].toString(16).padStart(2, \"0\")",
+        // Time claims exp/iat/nbf: numeric guard, local + UTC formatting, status.
+        "const present = JWT_TIME_CLAIMS.filter((key) =>",
+        "Object.prototype.hasOwnProperty.call(payload, key)",
+        "formatMessage(\"text_tool_jwt_time_note\", { zone })",
+        "typeof raw !== \"number\" || !Number.isFinite(raw)",
+        "text_tool_jwt_time_not_number",
+        "formatJwtTime(raw * 1000)",
+        "text_tool_jwt_time_out_of_range",
+        "t(\"text_tool_jwt_label_local\")",
+        "t(\"text_tool_jwt_label_utc\")",
+        "t(\"text_tool_jwt_label_status\")",
+        "jwtTimeStatusKey(key, raw * 1000, now)",
+        "now >= ms ? \"text_tool_jwt_status_exp_expired\" : \"text_tool_jwt_status_exp_valid\"",
+        "now < ms ? \"text_tool_jwt_status_nbf_pending\" : \"text_tool_jwt_status_nbf_active\"",
+        "now < ms ? \"text_tool_jwt_status_iat_future\" : \"text_tool_jwt_status_iat_issued\"",
+        "const offset = -date.getTimezoneOffset();",
+        "return `UTC${sign}${pad2(Math.floor(abs / 60))}:${pad2(abs % 60)}`;",
+        "Intl.DateTimeFormat().resolvedOptions().timeZone",
+        "if (!Number.isFinite(ms)) return null;",
+        "Number.isNaN(date.getTime())",
+        "local: `${formatJwtDate(date, false)} (${jwtTimezoneOffset(date)})`",
+        "utc: `${formatJwtDate(date, true)} UTC`",
+        "date.getUTCFullYear()",
+        "date.getFullYear()",
+        "date.getUTCMonth()",
+        "date.getMonth()",
+        "date.getUTCDate()",
+        "date.getDate()",
+        "date.getUTCHours()",
+        "date.getHours()",
+        "date.getUTCMinutes()",
+        "date.getMinutes()",
+        "date.getUTCSeconds()",
+        "date.getSeconds()",
+    ] {
+        assert!(
+            jwt_core.contains(marker),
+            "JWT decode implementation is missing {marker}"
+        );
+    }
+
+    let base64_fn = slice_between(
+        &jwt_core,
+        "function base64UrlToBytes(segment, name) {",
+        "function base64UrlDecodeText(segment, name) {",
+    );
+    let empty_check = base64_fn
+        .find("if (!segment) {")
+        .expect("base64UrlToBytes should reject empty segments");
+    let chars_check = base64_fn
+        .find("if (!/[A-Za-z0-9_=-]/.test(segment[i])) {")
+        .expect("base64UrlToBytes should validate base64url characters");
+    let pad_check = base64_fn
+        .find("const firstPad = segment.indexOf(\"=\");")
+        .expect("base64UrlToBytes should check padding");
+    let length_check = base64_fn
+        .find("if (segment.length % 4 === 1) {")
+        .expect("base64UrlToBytes should reject impossible lengths");
+    let alphabet = base64_fn
+        .find("segment.replace(/-/g, \"+\").replace(/_/g, \"/\")")
+        .expect("base64UrlToBytes should translate the base64url alphabet");
+    let decode_call = base64_fn
+        .find("atob(padded)")
+        .expect("base64UrlToBytes should decode padded base64");
+    assert!(
+        empty_check < chars_check
+            && chars_check < pad_check
+            && pad_check < length_check
+            && length_check < alphabet
+            && alphabet < decode_call,
+        "base64url validation order must be empty -> chars -> padding -> length -> alphabet -> atob"
+    );
+
+    let decode_fn = slice_between(
+        APP_JS,
+        "function decodeJwt(input, now = Date.now()) {",
+        "function renderTextToolOutput() {",
+    );
+    let segments_check = decode_fn
+        .find("if (segments.length !== 3) {")
+        .expect("decodeJwt should require exactly 3 segments");
+    let header_decode = decode_fn
+        .find("base64UrlDecodeText(headerSeg, \"Header\")")
+        .expect("decodeJwt should decode Header");
+    let payload_decode = decode_fn
+        .find("base64UrlDecodeText(payloadSeg, \"Payload\")")
+        .expect("decodeJwt should decode Payload");
+    let signature_branch = decode_fn
+        .find("if (signatureSeg) {")
+        .expect("decodeJwt should handle an optional signature");
+    let header_section = decode_fn
+        .find("\"=== Header ===\"")
+        .expect("decodeJwt should print the Header section");
+    let payload_section = decode_fn
+        .find("\"=== Payload ===\"")
+        .expect("decodeJwt should print the Payload section");
+    let time_section = decode_fn
+        .find("renderJwtTimeClaims(payload, now)")
+        .expect("decodeJwt should render time claims");
+    let signature_section = decode_fn
+        .find("\"=== Signature ===\"")
+        .expect("decodeJwt should print the Signature section");
+    assert!(
+        segments_check < header_decode
+            && header_decode < payload_decode
+            && payload_decode < signature_branch
+            && signature_branch < header_section
+            && header_section < payload_section
+            && payload_section < time_section
+            && time_section < signature_section,
+        "decodeJwt should validate segments, decode header/payload, then render sectioned output with time claims"
+    );
+
+    let json_core = slice_between(
+        APP_JS,
+        "function jsonErrorDetails(text, error) {",
+        "function jsonTransform(text, op) {",
+    );
+    for marker in [
+        "let info = scanJsonError(text);",
+        "message.match(/position (\\d+)/)",
+        "reasonKey: \"text_tool_json_err_generic\"",
+        "return new TextToolError(\"text_tool_err_json\", jsonErrorDetails(text, error));",
+    ] {
+        assert!(
+            json_core.contains(marker),
+            "shared JSON error helper is missing {marker}"
+        );
+    }
+}
+
+#[test]
+fn jwt_text_tool_i18n_and_responsive_css_contract() {
+    let zh = dictionary_keys(i18n_section(APP_JS, "zh"));
+    let en = dictionary_keys(i18n_section(APP_JS, "en"));
+    for key in [
+        "text_tool_jwt",
+        "text_tool_jwt_aria",
+        "text_tool_action_jwt",
+        "text_tool_hint_jwt",
+        "text_tool_err_jwt_segments",
+        "text_tool_err_jwt_empty_segment",
+        "text_tool_err_jwt_base64_chars",
+        "text_tool_err_jwt_base64_padding",
+        "text_tool_err_jwt_base64_length",
+        "text_tool_err_jwt_base64_invalid",
+        "text_tool_err_jwt_utf8",
+        "text_tool_err_jwt_json",
+        "text_tool_err_jwt_header_object",
+        "text_tool_err_jwt_payload_object",
+        "text_tool_swap_jwt_disabled",
+        "text_tool_jwt_section_time",
+        "text_tool_jwt_label_local",
+        "text_tool_jwt_label_utc",
+        "text_tool_jwt_label_status",
+        "text_tool_jwt_time_note",
+        "text_tool_jwt_status_exp_expired",
+        "text_tool_jwt_status_exp_valid",
+        "text_tool_jwt_status_nbf_pending",
+        "text_tool_jwt_status_nbf_active",
+        "text_tool_jwt_status_iat_issued",
+        "text_tool_jwt_status_iat_future",
+        "text_tool_jwt_time_not_number",
+        "text_tool_jwt_time_out_of_range",
+        "text_tool_jwt_sig_raw",
+        "text_tool_jwt_sig_bytes",
+        "text_tool_jwt_sig_hex",
+        "text_tool_jwt_sig_empty",
+    ] {
+        assert!(zh.contains(key), "missing zh key {key}");
+        assert!(en.contains(key), "missing en key {key}");
+    }
+    let zh_section = i18n_section(APP_JS, "zh");
+    let en_section = i18n_section(APP_JS, "en");
+    for (zh_line, en_line) in [
+        (
+            "text_tool_jwt_aria: \"JWT 解码工具\"",
+            "text_tool_jwt_aria: \"JWT decoder\"",
+        ),
+        (
+            "text_tool_action_jwt: \"解码 JWT\"",
+            "text_tool_action_jwt: \"Decode JWT\"",
+        ),
+        (
+            "text_tool_err_jwt_segments: \"JWT 格式错误：需要 3 段（header.payload.signature），实际为 {count} 段\"",
+            "text_tool_err_jwt_segments: \"JWT format error: expected 3 segments (header.payload.signature), got {count}\"",
+        ),
+        (
+            "text_tool_err_jwt_empty_segment: \"JWT 解码失败：{segment} 段为空\"",
+            "text_tool_err_jwt_empty_segment: \"JWT decode failed: {segment} segment is empty\"",
+        ),
+        (
+            "text_tool_err_jwt_base64_chars: \"JWT 解码失败：{segment} 段包含非法 base64url 字符“{char}”（位置 {index}）\"",
+            "text_tool_err_jwt_base64_chars: \"JWT decode failed: {segment} segment contains invalid base64url character “{char}” (position {index})\"",
+        ),
+        (
+            "text_tool_err_jwt_json: \"JWT 解码失败：{segment} 段不是有效的 JSON：{reason}（第 {line} 行第 {column} 列，位置 {index}）\"",
+            "text_tool_err_jwt_json: \"JWT decode failed: {segment} segment is not valid JSON: {reason} (line {line}, column {column}, position {index})\"",
+        ),
+        (
+            "text_tool_err_jwt_header_object: \"JWT 解码失败：Header 段必须是 JSON 对象\"",
+            "text_tool_err_jwt_header_object: \"JWT decode failed: Header segment must be a JSON object\"",
+        ),
+        (
+            "text_tool_err_jwt_payload_object: \"JWT 解码失败：Payload 段必须是 JSON 对象\"",
+            "text_tool_err_jwt_payload_object: \"JWT decode failed: Payload segment must be a JSON object\"",
+        ),
+        (
+            "text_tool_swap_jwt_disabled: \"JWT 解码结果为分节报告，不支持交换回输入\"",
+            "text_tool_swap_jwt_disabled: \"JWT output is a sectioned report and cannot be swapped back as input\"",
+        ),
+        (
+            "text_tool_jwt_time_note: \"说明：本地时间使用浏览器时区 {zone}（每条标注 UTC 偏移），并同时给出 UTC 时间。\"",
+            "text_tool_jwt_time_note: \"Note: local times use the browser time zone {zone} (UTC offset shown per value); UTC times are also provided.\"",
+        ),
+        (
+            "text_tool_jwt_status_exp_expired: \"已过期（当前时间已达到或超过 exp）\"",
+            "text_tool_jwt_status_exp_expired: \"Expired (current time is at or after exp)\"",
+        ),
+        (
+            "text_tool_jwt_status_nbf_pending: \"尚未生效（当前时间早于 nbf）\"",
+            "text_tool_jwt_status_nbf_pending: \"Not yet valid (current time is before nbf)\"",
+        ),
+        (
+            "text_tool_jwt_status_iat_issued: \"已签发（当前时间不早于 iat）\"",
+            "text_tool_jwt_status_iat_issued: \"Issued (current time is at or after iat)\"",
+        ),
+        (
+            "text_tool_jwt_sig_empty: \"（空签名：未签名令牌，常见于 alg=none）\"",
+            "text_tool_jwt_sig_empty: \"(empty signature: unsigned token, usually alg=none)\"",
+        ),
+    ] {
+        assert!(
+            zh_section.contains(zh_line),
+            "zh dictionary is missing JWT text {zh_line}"
+        );
+        assert!(
+            en_section.contains(en_line),
+            "en dictionary is missing JWT text {en_line}"
+        );
+    }
+    assert!(
+        zh_section.contains("text_tool_hint_jwt: \"输入标准三段 JWT（header.payload.signature），忽略空白；允许空签名（如 alg=none，需保留末尾点号），拒绝两段或五段 JWE；按 base64url（有无 = 填充均可）解码并校验 UTF-8 JSON 对象；exp/iat/nbf 按浏览器本地时区与 UTC 显示并判断状态。\"")
+            && en_section.contains("text_tool_hint_jwt: \"Enter a standard three-segment JWT (header.payload.signature); whitespace is ignored. An empty signature (e.g. alg=none, keep the trailing dot) is allowed; two-segment tokens and five-segment JWE are rejected. Segments are decoded as base64url (padded or unpadded) and must be UTF-8 JSON objects; exp/iat/nbf are shown in the browser's local time zone and UTC with status.\""),
+        "JWT hint must document the segment/signature/base64url/timezone rules in both languages"
+    );
+
+    for marker in [
+        ".text-tool-output { background: var(--log); }",
+        ".text-tool-output[data-tool=\"jwt\"] {",
+        "white-space: pre-wrap;",
+        "overflow-wrap: anywhere;",
+        "word-break: break-word;",
+        ".text-tool-output[data-state=\"error\"] {",
+        "background: var(--danger-soft);",
+        "color: var(--danger);",
+        "outline: 2px solid var(--accent);",
+        "button:focus-visible, a:focus-visible, summary:focus-visible, select:focus-visible,",
+        "input:focus-visible, textarea:focus-visible {",
+        ".text-tool-hint { margin: 0; line-height: 1.6; overflow-wrap: anywhere; }",
+    ] {
+        assert!(
+            STYLE_CSS.contains(marker),
+            "style.css is missing JWT theme/focus marker {marker}"
+        );
+    }
+    let jwt_css = slice_between(
+        STYLE_CSS,
+        ".text-tool-output[data-tool=\"jwt\"] {",
+        "}",
+    );
+    assert!(
+        !jwt_css.contains("color:")
+            && !jwt_css.contains("background:")
+            && !jwt_css.contains("#")
+            && !jwt_css.contains("rgb("),
+        "JWT output CSS should rely on theme tokens instead of hard-coded colors"
+    );
+    let output_css = slice_between(STYLE_CSS, ".text-tool-input, .text-tool-output {", "}");
+    assert!(
+        output_css.contains("width: 100%;")
+            && output_css.contains("min-width: 0;")
+            && output_css.contains("resize: vertical;"),
+        "text tool textareas should shrink and stay inside the 390px viewport"
+    );
+
+    let mobile = slice_between(
+        STYLE_CSS,
+        "@media (max-width: 560px)",
+        "@media (prefers-reduced-motion: reduce)",
+    );
+    for marker in [
+        ".text-utility { padding: 10px; }",
+        ".text-utility .findings-actions button.small { flex: 1 1 calc(50% - 4px); min-width: 0; white-space: normal; }",
+        ".text-tool-tabs { flex-wrap: wrap; }",
+        "button.ghost.text-tool-tab { flex: 1 1 calc(25% - 4px); min-width: 0; padding-inline: 6px; }",
+        "button.ghost.text-tool-op { flex: 1 1 auto; }",
+        ".text-tool-controls > .primary { flex: 1 1 100%; }",
+        ".text-tool-input, .text-tool-output { min-height: 84px; }",
+    ] {
+        assert!(
+            mobile.contains(marker),
+            "style.css mobile breakpoint is missing JWT responsive marker {marker}"
+        );
+    }
+    assert!(
+        mobile.contains("button.ghost.text-tool-tab { flex: 1 1 calc(25% - 4px); min-width: 0; padding-inline: 6px; }"),
+        "8 text tool tabs should wrap 4 per row on narrow screens without horizontal overflow"
+    );
 }
 
 #[test]
