@@ -132,6 +132,8 @@
       <div class="menu">
         <button class="menu-btn" type="button" aria-expanded="false" aria-controls="menu-help" data-i18n="menu_help">帮助</button>
         <div class="dropdown" id="menu-help">
+          <button type="button" data-action="command-palette" data-i18n="menu_help_command_palette"
+                  title="命令面板 (Ctrl+Shift+P)" data-i18n-title="command_palette_button">命令面板…</button>
           <button type="button" data-action="shortcuts" data-i18n="menu_help_shortcuts"
                   aria-label="快捷键" data-i18n-aria-label="menu_help_shortcuts"
                   title="快捷键（?）" data-i18n-title="menu_help_shortcuts_title">快捷键</button>
@@ -146,6 +148,14 @@
     </nav>
 
     <div class="top-actions">
+      <button id="command-palette-btn" class="icon-btn" type="button"
+              title="命令面板 (Ctrl+Shift+P)" data-i18n-title="command_palette_button"
+              aria-label="命令面板 (Ctrl+Shift+P)" data-i18n-aria-label="command_palette_button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M9 6.5A2.5 2.5 0 1 0 6.5 9H9m0 0v6m0-6h6m0 0V6.5A2.5 2.5 0 1 1 17.5 9M15 9v6m0 0h2.5A2.5 2.5 0 1 1 15 17.5V15m0 0H9m0 0v2.5A2.5 2.5 0 1 1 6.5 15H9"/>
+        </svg>
+      </button>
       <span id="tshark-badge" class="badge" title="tshark 状态" data-i18n-title="tshark_status">tshark</span>
       <label class="select-wrap" title="界面语言 / UI language" data-i18n-title="language_label">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
@@ -953,6 +963,51 @@
       <button id="live-stop" class="danger" type="button" disabled data-i18n="live_stop">停止</button>
       <button id="live-ok" class="ghost" type="button" data-i18n="close">关闭</button>
     </div>
+  </div>
+</div>
+
+<div id="command-palette" class="modal command-palette hidden" role="dialog" aria-modal="true"
+     aria-labelledby="command-palette-title" aria-describedby="command-palette-hint">
+  <div class="command-box">
+    <div class="command-head">
+      <span class="command-search-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+             stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
+      </span>
+      <h3 id="command-palette-title" class="sr-only" data-i18n="command_palette_title">命令面板</h3>
+      <input id="command-input" type="text" role="combobox" aria-expanded="false"
+             aria-controls="command-list" aria-autocomplete="list"
+             aria-label="搜索命令" data-i18n-aria-label="command_input_label"
+             placeholder="搜索命令、标签页、场景预设或功能…" data-i18n-placeholder="command_placeholder"
+             autocomplete="off" spellcheck="false">
+      <kbd class="command-kbd" aria-hidden="true">Esc</kbd>
+      <button id="command-close" class="icon-btn" type="button"
+              aria-label="关闭命令面板" data-i18n-aria-label="command_close"
+              title="关闭命令面板" data-i18n-title="command_close">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <p id="command-palette-hint" class="sr-only" data-i18n="command_palette_hint">输入关键词筛选命令，使用上下方向键选择，Enter 执行，Esc 关闭</p>
+    <div id="command-list" class="command-list" role="listbox"
+         aria-label="命令列表" data-i18n-aria-label="command_list_label"></div>
+    <div id="command-empty" class="command-empty hidden">
+      <span class="command-empty-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
+      </span>
+      <div class="command-empty-title" data-i18n="command_empty_title">没有匹配的命令</div>
+      <div class="command-empty-hint" data-i18n="command_empty_hint">试试其他关键词，或按 Esc 关闭</div>
+    </div>
+    <div class="command-foot">
+      <div class="command-foot-keys">
+        <span><kbd>↑</kbd><kbd>↓</kbd> <span data-i18n="command_foot_navigate">选择</span></span>
+        <span><kbd>Enter</kbd> <span data-i18n="command_foot_run">执行</span></span>
+        <span><kbd>Esc</kbd> <span data-i18n="command_foot_close">关闭</span></span>
+      </div>
+      <span id="command-overflow" class="command-overflow hidden"></span>
+    </div>
+    <div id="command-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
   </div>
 </div>
 
