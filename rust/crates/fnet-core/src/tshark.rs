@@ -705,6 +705,16 @@ impl QueryMeta {
     }
 }
 
+enum FieldsAttempt {
+    Rows(Vec<Vec<String>>),
+    Failed {
+        code: i32,
+        stderr: String,
+        saw_output: bool,
+        timed_out: bool,
+    },
+}
+
 struct CacheEntry {
     key: String,
     rows: Vec<Vec<String>>,
@@ -1546,9 +1556,14 @@ impl Drop for TSharkPermit<'_> {
 
 static FIELD_CACHE: OnceLock<Mutex<HashMap<String, Arc<HashSet<String>>>>> = OnceLock::new();
 static FIELD_LOAD_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static INVALID_FIELD_CACHE: OnceLock<Mutex<HashMap<String, HashSet<String>>>> = OnceLock::new();
 
 fn field_cache() -> &'static Mutex<HashMap<String, Arc<HashSet<String>>>> {
     FIELD_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn invalid_field_cache() -> &'static Mutex<HashMap<String, HashSet<String>>> {
+    INVALID_FIELD_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn field_load_lock() -> &'static Mutex<()> {
@@ -1953,9 +1968,41 @@ impl TShark {
         (code, out)
     }
 
+    fn tool_cache_key(&self) -> String {
+        sha256_hex(&tool_identity(&self.path))
+    }
+
     fn fields_cache_path(&self) -> PathBuf {
-        let key = sha256_hex(&tool_identity(&self.path));
+        let key = self.tool_cache_key();
         self.cache_dir().join(format!("fields_{key}.fields"))
+    }
+
+    fn invalid_fields_cache_path(&self) -> PathBuf {
+        let key = self.tool_cache_key();
+        self.cache_dir().join(format!("invalid_fields_{key}.txt"))
+    }
+
+    fn load_invalid_fields(&self) -> HashSet<String> {
+        if let Some(names) = invalid_field_cache().lock().get(&self.path).cloned() {
+            return names;
+        }
+        let mut names: HashSet<String> = HashSet::new();
+        if let Ok(text) = fs::read_to_string(self.invalid_fields_cache_path()) {
+            for line in text.lines() {
+                let line = line.trim();
+                if !line.is_empty() {
+                    names.insert(line.to_string());
+                }
+            }
+        }
+        if !names.is_empty() {
+            invalid_field_cache()
+                .lock()
+                .entry(self.path.clone())
+                .or_default()
+                .extend(names.iter().cloned());
+        }
+        names
     }
 
     /// Field names this tshark understands (cached in memory + on disk).
@@ -2087,25 +2134,15 @@ impl TShark {
         (rows, truncated, capped)
     }
 
-    /// Extract ``fields`` for matching frames, with caching and prefiltering.
-    pub fn fields(
+    fn split_fields(
         &self,
-        pcap: &str,
         fields: &[String],
-        display_filter: &str,
-        extra: Option<&[String]>,
-        cancel: Option<&CancelToken>,
-        two_pass: bool,
-    ) -> Vec<Vec<String>> {
-        if cancel.map(|token| token.is_set()).unwrap_or(false) {
-            return Vec::new();
-        }
-        let identity = Self::file_identity(pcap);
-        let known = self.known_fields();
+        known: Option<&HashSet<String>>,
+    ) -> (Vec<String>, Vec<String>) {
         let mut queried: Vec<String> = Vec::new();
         let mut dropped: Vec<String> = Vec::new();
         for name in fields {
-            let ok = match &known {
+            let ok = match known {
                 None => true,
                 Some(set) => set.contains(name),
             };
@@ -2115,16 +2152,102 @@ impl TShark {
                 dropped.push(name.clone());
             }
         }
+        (queried, dropped)
+    }
+
+    fn split_invalid_fields(
+        fields: &[String],
+        invalid: &HashSet<String>,
+    ) -> (Vec<String>, Vec<String>) {
+        let mut queried: Vec<String> = Vec::new();
+        let mut dropped: Vec<String> = Vec::new();
+        for name in fields {
+            if invalid.contains(name) {
+                dropped.push(name.clone());
+            } else {
+                queried.push(name.clone());
+            }
+        }
+        (queried, dropped)
+    }
+
+    /// Field names tshark rejected, printed one per line in its stderr.
+    fn invalid_fields_from_stderr(queried: &[String], stderr: &str) -> Vec<String> {
+        let reported: HashSet<&str> = stderr
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        queried
+            .iter()
+            .filter(|name| reported.contains(name.as_str()))
+            .cloned()
+            .collect()
+    }
+
+    fn record_invalid_fields(&self, names: &[String]) {
+        if names.is_empty() {
+            return;
+        }
+        let mut cache = invalid_field_cache().lock();
+        let entry = cache.entry(self.path.clone()).or_default();
+        let before = entry.len();
+        entry.extend(names.iter().cloned());
+        if entry.len() == before {
+            return;
+        }
+        let mut sorted: Vec<&String> = entry.iter().collect();
+        sorted.sort();
+        let body = sorted
+            .iter()
+            .map(|name| name.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let path = self.invalid_fields_cache_path();
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = crate::report::atomic_write(&path, &format!("{body}\n"));
+    }
+
+    fn log_unsupported_fields(&self, dropped: &[String]) {
         if !dropped.is_empty() {
             self.log_debug(&format!(
                 "tshark 不支持字段，已忽略: {}",
                 dropped.join(", ")
             ));
         }
-        if queried.is_empty() {
-            return Vec::new();
+    }
+
+    fn log_fields_failure(&self, code: i32, stderr: &str, saw_output: bool) {
+        if !saw_output && stderr.trim().is_empty() {
+            self.log_error(&format!("tshark 退出码 {code}"));
+        } else {
+            let diagnostic = first_diagnostic(stderr);
+            if diagnostic.is_empty() {
+                self.log_error(&format!("tshark 退出码 {code}"));
+            } else {
+                self.log_error(&diagnostic);
+            }
         }
-        let extra_slice: &[String] = extra.unwrap_or(&[]);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fields_attempt(
+        &self,
+        identity: &(String, u64, u128),
+        pcap: &str,
+        fields: &[String],
+        queried: &[String],
+        dropped: &[String],
+        display_filter: &str,
+        extra_slice: &[String],
+        cancel: Option<&CancelToken>,
+        two_pass: bool,
+    ) -> FieldsAttempt {
+        if queried.is_empty() {
+            return FieldsAttempt::Rows(Vec::new());
+        }
         let mut cmd: Vec<String> = vec![self.path.clone(), "-r".into(), pcap.to_string()];
         if two_pass {
             cmd.push("-2".into());
@@ -2135,7 +2258,7 @@ impl TShark {
             cmd.push("-Y".into());
             cmd.push(display_filter.to_string());
         }
-        for field in &queried {
+        for field in queried {
             cmd.push("-e".into());
             cmd.push(field.clone());
         }
@@ -2151,16 +2274,16 @@ impl TShark {
             cmd.push(item.clone());
         }
         let memory_key = self.memory_key(
-            &identity,
+            identity,
             fields,
-            &queried,
-            &dropped,
+            queried,
+            dropped,
             display_filter,
             extra_slice,
             two_pass,
         );
         let meta = QueryMeta {
-            pcap_identity: identity,
+            pcap_identity: identity.clone(),
             tshark_path: self.path.clone(),
             fields: fields.to_vec(),
             display_filter: display_filter.to_string(),
@@ -2172,7 +2295,7 @@ impl TShark {
         if let Some(entry) = self.memory_cache.lookup_query(&memory_key, &meta) {
             self.log_debug("tshark 结果内存缓存命中");
             self.log_parse_warnings(entry.truncated, entry.capped);
-            return entry.rows;
+            return FieldsAttempt::Rows(entry.rows);
         }
         if self.protocol_prefilter
             && !display_filter.is_empty()
@@ -2186,7 +2309,7 @@ impl TShark {
                 } else {
                     self.log_debug(&format!("{text}（tshark 查询）"));
                 }
-                return Vec::new();
+                return FieldsAttempt::Rows(Vec::new());
             }
         }
         let gate = self.memory_cache.gate(&format!("fields\n{memory_key}"));
@@ -2194,15 +2317,15 @@ impl TShark {
         if let Some(entry) = self.memory_cache.lookup_query(&memory_key, &meta) {
             self.log_debug("tshark 结果内存缓存命中");
             self.log_parse_warnings(entry.truncated, entry.capped);
-            return entry.rows;
+            return FieldsAttempt::Rows(entry.rows);
         }
         let cache_path = self.cache_path(&cmd);
         if let Some(path) = &cache_path {
             if let Some((rows, truncated, capped)) = Self::parse_cache_file(
                 path,
                 fields,
-                &queried,
-                &dropped,
+                queried,
+                dropped,
                 self.max_field_bytes,
                 self.max_rows,
             ) {
@@ -2218,7 +2341,7 @@ impl TShark {
                     meta,
                 );
                 self.log_parse_warnings(truncated, capped);
-                return rows;
+                return FieldsAttempt::Rows(rows);
             }
         }
         // Stream stdout lines: parse rows and mirror the raw TSV into the disk
@@ -2255,8 +2378,8 @@ impl TShark {
             if let Some(values) = Self::parse_tshark_line(
                 line,
                 fields,
-                &queried,
-                &dropped,
+                queried,
+                dropped,
                 self.max_field_bytes,
                 &mut truncated,
             ) {
@@ -2275,7 +2398,7 @@ impl TShark {
             if let Some(path) = &temp_cache {
                 let _ = fs::remove_file(path);
             }
-            return Vec::new();
+            return FieldsAttempt::Rows(Vec::new());
         }
         let code = result.code;
         if result.timed_out {
@@ -2285,17 +2408,12 @@ impl TShark {
             if let Some(path) = &temp_cache {
                 let _ = fs::remove_file(path);
             }
-            if !saw_output && result.stderr.trim().is_empty() {
-                self.log_error(&format!("tshark 退出码 {code}"));
-            } else {
-                let diagnostic = first_diagnostic(&result.stderr);
-                if diagnostic.is_empty() {
-                    self.log_error(&format!("tshark 退出码 {code}"));
-                } else {
-                    self.log_error(&diagnostic);
-                }
-            }
-            return Vec::new();
+            return FieldsAttempt::Failed {
+                code,
+                stderr: result.stderr,
+                saw_output,
+                timed_out: result.timed_out,
+            };
         }
         if let (Some(temp), Some(final_path)) = (&temp_cache, &cache_path) {
             if fs::rename(temp, final_path).is_err() {
@@ -2307,7 +2425,129 @@ impl TShark {
         self.memory_cache
             .put_query(&memory_key, &rows, truncated, capped, meta);
         self.log_parse_warnings(truncated, capped);
-        rows
+        FieldsAttempt::Rows(rows)
+    }
+
+    fn finish_fields_attempt(&self, attempt: FieldsAttempt) -> Vec<Vec<String>> {
+        match attempt {
+            FieldsAttempt::Rows(rows) => rows,
+            FieldsAttempt::Failed {
+                code,
+                stderr,
+                saw_output,
+                ..
+            } => {
+                self.log_fields_failure(code, &stderr, saw_output);
+                Vec::new()
+            }
+        }
+    }
+
+    /// Extract ``fields`` for matching frames, with caching and prefiltering.
+    pub fn fields(
+        &self,
+        pcap: &str,
+        fields: &[String],
+        display_filter: &str,
+        extra: Option<&[String]>,
+        cancel: Option<&CancelToken>,
+        two_pass: bool,
+    ) -> Vec<Vec<String>> {
+        if cancel.map(|token| token.is_set()).unwrap_or(false) {
+            return Vec::new();
+        }
+        let identity = Self::file_identity(pcap);
+        let extra_slice: &[String] = extra.unwrap_or(&[]);
+        let cached_known = field_cache().lock().get(&self.path).cloned();
+        if let Some(known) = cached_known {
+            let (queried, dropped) = self.split_fields(fields, Some(&known));
+            self.log_unsupported_fields(&dropped);
+            if queried.is_empty() {
+                return Vec::new();
+            }
+            return self.finish_fields_attempt(self.fields_attempt(
+                &identity,
+                pcap,
+                fields,
+                &queried,
+                &dropped,
+                display_filter,
+                extra_slice,
+                cancel,
+                two_pass,
+            ));
+        }
+        // Cold field table: run the query directly with all requested fields.
+        // Unsupported field names are reported by tshark on failure and
+        // dropped before retrying; the full field listing is only loaded when
+        // that fallback cannot identify them.
+        let mut invalid: HashSet<String> = self.load_invalid_fields();
+        let (mut queried, mut dropped) = Self::split_invalid_fields(fields, &invalid);
+        if !dropped.is_empty() {
+            self.log_unsupported_fields(&dropped);
+            if queried.is_empty() {
+                return Vec::new();
+            }
+        }
+        let mut known_fallback = false;
+        loop {
+            let attempt = self.fields_attempt(
+                &identity,
+                pcap,
+                fields,
+                &queried,
+                &dropped,
+                display_filter,
+                extra_slice,
+                cancel,
+                two_pass,
+            );
+            match attempt {
+                FieldsAttempt::Rows(rows) => return rows,
+                FieldsAttempt::Failed {
+                    code,
+                    stderr,
+                    saw_output,
+                    timed_out,
+                } => {
+                    if timed_out {
+                        self.log_fields_failure(code, &stderr, saw_output);
+                        return Vec::new();
+                    }
+                    let rejected = Self::invalid_fields_from_stderr(&queried, &stderr);
+                    if !rejected.is_empty() {
+                        self.record_invalid_fields(&rejected);
+                        invalid.extend(rejected);
+                        let (next_queried, next_dropped) =
+                            Self::split_invalid_fields(fields, &invalid);
+                        queried = next_queried;
+                        dropped = next_dropped;
+                        self.log_unsupported_fields(&dropped);
+                        if queried.is_empty() {
+                            return Vec::new();
+                        }
+                        continue;
+                    }
+                    if dropped.is_empty() && !known_fallback {
+                        known_fallback = true;
+                        let known = self.known_fields();
+                        let (next_queried, next_dropped) =
+                            self.split_fields(fields, known.as_deref());
+                        if !next_dropped.is_empty() {
+                            queried = next_queried;
+                            dropped = next_dropped;
+                            self.log_unsupported_fields(&dropped);
+                            if queried.is_empty() {
+                                return Vec::new();
+                            }
+                            continue;
+                        }
+                    }
+                    self.log_fields_failure(code, &stderr, saw_output);
+                    return Vec::new();
+                }
+            }
+        }
     }
 
     pub fn info(
@@ -2969,6 +3209,164 @@ mod tests {
             1,
             "second call should hit the disk cache"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fields_skip_field_listing_when_all_fields_are_valid() {
+        let dir = tempfile::tempdir().unwrap();
+        let pcap = dir.path().join("cap.pcap");
+        fs::write(&pcap, b"pcap").unwrap();
+        let tool = dir.path().join("tshark");
+        let calls = dir.path().join("calls.log");
+        write_stub_script(
+            &tool,
+            &format!(
+                "if [ \"$1\" = \"-G\" ]; then\n  echo G >> '{}'\n  printf 'F\\tstring\\tframe.number\\nF\\tstring\\thttp.host\\n'\n  exit 0\nfi\necho Q >> '{}'\nprintf '\"1\"\\t\"a.example\"\\n'\n",
+                calls.display(),
+                calls.display()
+            ),
+        );
+        let cache_root = dir.path().join("cache");
+        let fields: Vec<String> = ["frame.number", "http.host"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let pcap_text = pcap.to_string_lossy().to_string();
+        let mut first = test_tshark(&tool, &cache_root);
+        first.protocol_prefilter = false;
+        let rows = first.fields(&pcap_text, &fields, "http", None, None, false);
+        assert_eq!(rows, vec![vec!["1".to_string(), "a.example".to_string()]]);
+        assert_eq!(fs::read_to_string(&calls).unwrap(), "Q\n");
+
+        let mut second = test_tshark(&tool, &cache_root);
+        second.protocol_prefilter = false;
+        let again = second.fields(&pcap_text, &fields, "http", None, None, false);
+        assert_eq!(again, rows);
+        assert_eq!(
+            fs::read_to_string(&calls).unwrap(),
+            "Q\n",
+            "warm disk cache must not list fields or rerun tshark"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fields_unknown_names_are_dropped_without_field_listing() {
+        let dir = tempfile::tempdir().unwrap();
+        let pcap = dir.path().join("cap.pcap");
+        fs::write(&pcap, b"pcap").unwrap();
+        let tool = dir.path().join("tshark");
+        let calls = dir.path().join("calls.log");
+        write_stub_script(
+            &tool,
+            &format!(
+                "if [ \"$1\" = \"-G\" ]; then\n  echo G >> '{calls}'\n  printf 'F\\tstring\\tframe.number\\nF\\tstring\\thttp.host\\n'\n  exit 0\nfi\necho \"Q $*\" >> '{calls}'\ncase \" $* \" in\n  *\" -e bogus.field \"*) printf \"tshark: Some fields aren't valid:\\n\\tbogus.field\\n\" >&2; exit 1 ;;\nesac\nprintf '\"1\"\\t\"a.example\"\\n'\n",
+                calls = calls.display()
+            ),
+        );
+        let cache_root = dir.path().join("cache");
+        let fields: Vec<String> = ["frame.number", "bogus.field", "http.host"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let pcap_text = pcap.to_string_lossy().to_string();
+        let mut first = test_tshark(&tool, &cache_root);
+        first.protocol_prefilter = false;
+        let rows = first.fields(&pcap_text, &fields, "http", None, None, false);
+        assert_eq!(
+            rows,
+            vec![vec![
+                "1".to_string(),
+                String::new(),
+                "a.example".to_string()
+            ]]
+        );
+        let log = fs::read_to_string(&calls).unwrap();
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines.len(), 2, "{log}");
+        assert!(lines[0].contains("-e bogus.field"), "{log}");
+        assert!(lines[1].contains("-e frame.number"), "{log}");
+        assert!(lines[1].contains("-e http.host"), "{log}");
+        assert!(!lines[1].contains("bogus.field"), "{log}");
+        assert!(!lines.iter().any(|line| *line == "G"), "{log}");
+        let cached_invalid = fs::read_to_string(first.invalid_fields_cache_path()).unwrap();
+        assert_eq!(cached_invalid.trim(), "bogus.field");
+
+        let mut second = test_tshark(&tool, &cache_root);
+        second.protocol_prefilter = false;
+        let again = second.fields(&pcap_text, &fields, "http", None, None, false);
+        assert_eq!(again, rows);
+        assert_eq!(
+            fs::read_to_string(&calls).unwrap().lines().count(),
+            2,
+            "cached invalid fields plus disk cache should avoid tshark"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fields_loaded_invalid_cache_skips_failed_attempt() {
+        let dir = tempfile::tempdir().unwrap();
+        let pcap = dir.path().join("cap.pcap");
+        fs::write(&pcap, b"pcap").unwrap();
+        let tool = dir.path().join("tshark");
+        let calls = dir.path().join("calls.log");
+        write_stub_script(
+            &tool,
+            &format!(
+                "echo \"Q $*\" >> '{}'\nprintf '\"1\"\\t\"a.example\"\\n'\n",
+                calls.display()
+            ),
+        );
+        let cache_root = dir.path().join("cache");
+        let fields: Vec<String> = ["frame.number", "bogus.field", "http.host"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let pcap_text = pcap.to_string_lossy().to_string();
+        let mut tshark = test_tshark(&tool, &cache_root);
+        tshark.protocol_prefilter = false;
+        fs::create_dir_all(&cache_root).unwrap();
+        fs::write(tshark.invalid_fields_cache_path(), "bogus.field\n").unwrap();
+        let rows = tshark.fields(&pcap_text, &fields, "http", None, None, false);
+        assert_eq!(
+            rows,
+            vec![vec![
+                "1".to_string(),
+                String::new(),
+                "a.example".to_string()
+            ]]
+        );
+        let log = fs::read_to_string(&calls).unwrap();
+        assert_eq!(log.lines().count(), 1, "{log}");
+        assert!(!log.contains("bogus.field"), "{log}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fields_failure_without_unknown_names_is_not_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let pcap = dir.path().join("cap.pcap");
+        fs::write(&pcap, b"pcap").unwrap();
+        let tool = dir.path().join("tshark");
+        let calls = dir.path().join("calls.log");
+        write_stub_script(
+            &tool,
+            &format!(
+                "if [ \"$1\" = \"-G\" ]; then\n  echo G >> '{}'\n  printf 'F\\tstring\\tframe.number\\n'\n  exit 0\nfi\necho Q >> '{}'\necho 'tshark: bad display filter' >&2\nexit 1\n",
+                calls.display(),
+                calls.display()
+            ),
+        );
+        let cache_root = dir.path().join("cache");
+        let fields: Vec<String> = vec!["frame.number".to_string()];
+        let pcap_text = pcap.to_string_lossy().to_string();
+        let mut tshark = test_tshark(&tool, &cache_root);
+        tshark.protocol_prefilter = false;
+        let rows = tshark.fields(&pcap_text, &fields, "bad filter", None, None, false);
+        assert!(rows.is_empty());
+        assert_eq!(fs::read_to_string(&calls).unwrap(), "Q\nG\n");
     }
 
     fn query_meta(fields: &[&str], filter: &str) -> QueryMeta {
