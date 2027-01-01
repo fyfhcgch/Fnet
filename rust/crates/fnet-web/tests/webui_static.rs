@@ -731,3 +731,192 @@ fn timeline_keyboard_drilldown_aria_and_i18n_contract() {
         "both shortcuts_body translations must mention timeline keyboard navigation"
     );
 }
+
+#[test]
+fn findings_json_export_and_timeline_csv_contract() {
+    for (id, key) in [
+        ("findings-json", "export_json"),
+        ("viz-export-csv", "viz_export_csv"),
+    ] {
+        let tag = tag_with_id(INDEX_HTML, id);
+        assert_eq!(attr_value(tag, "type"), Some("button"), "#{id} type");
+        assert_eq!(attr_value(tag, "data-i18n"), Some(key), "#{id} data-i18n");
+        assert!(
+            tag.contains(" disabled"),
+            "#{id} should start disabled until data is loaded"
+        );
+        assert!(attr_value(tag, "aria-label").is_some(), "#{id} aria-label");
+        assert!(attr_value(tag, "title").is_some(), "#{id} title");
+        assert!(
+            attr_value(tag, "data-i18n-aria-label").is_some(),
+            "#{id} should translate aria-label"
+        );
+        assert!(
+            attr_value(tag, "data-i18n-title").is_some(),
+            "#{id} should translate title"
+        );
+    }
+    let findings_json = tag_with_id(INDEX_HTML, "findings-json");
+    assert_eq!(
+        attr_value(findings_json, "data-i18n-aria-label"),
+        Some("export_json")
+    );
+    assert_eq!(attr_value(findings_json, "data-i18n-title"), Some("export_json"));
+    let timeline_csv = tag_with_id(INDEX_HTML, "viz-export-csv");
+    assert_eq!(
+        attr_value(timeline_csv, "data-i18n-aria-label"),
+        Some("viz_export_csv_title")
+    );
+    assert_eq!(
+        attr_value(timeline_csv, "data-i18n-title"),
+        Some("viz_export_csv_title")
+    );
+    assert!(
+        INDEX_HTML.find("id=\"findings-json\"").unwrap()
+            > INDEX_HTML.find("id=\"findings-csv\"").unwrap(),
+        "findings JSON button should sit next to the CSV export"
+    );
+    assert!(
+        INDEX_HTML.find("id=\"viz-export-csv\"").unwrap()
+            > INDEX_HTML.find("id=\"viz-export-png\"").unwrap(),
+        "timeline CSV button should sit next to the SVG/PNG exports"
+    );
+
+    for marker in [
+        "async function downloadFindingsJson(button)",
+        "/api/findings?job=${encodeURIComponent(job)}&format=json",
+        "\"X-Fnet-Token\": TOKEN",
+        "fnet-findings-${exportFileTag(job)}.json",
+        "findings_json_downloaded",
+        "findings_json_failed",
+        "button.disabled = true",
+        "button.setAttribute(\"aria-busy\", \"true\")",
+        "button.removeAttribute(\"aria-busy\")",
+        "button.disabled = !state.findingsJob",
+        "const restoreFocus = !!button && document.activeElement === button",
+        "button.focus({ preventScroll: true })",
+        "if (jobId && !state.viz.log)",
+        "downloadBlob(`fnet-findings-",
+        "findingsJson.addEventListener(\"click\"",
+        "function csvCell(value)",
+        "function csvSeconds(value)",
+        "function buildTimelineCsv(data)",
+        "function downloadTimelineCsv()",
+        "[\"index\", \"time\", \"elapsed_seconds\", \"frames\", \"bytes\", \"kind\"]",
+        "data && data.kind === \"log\" ? \"log\" : \"pcap\"",
+        "text.replace(/\"/g, '\"\"')",
+        "join(\"\\r\\n\") + \"\\r\\n\"",
+        "fnet-timeline-${exportFileTag(packetJob())}.csv",
+        "text/csv;charset=utf-8",
+        "viz_export_csv_downloaded",
+        "viz_export_csv_empty",
+        "csvButton.disabled = all.length === 0",
+        "$(\"#viz-export-csv\").addEventListener(\"click\", downloadTimelineCsv)",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "app.js is missing findings/timeline export marker {marker}"
+        );
+    }
+    let zh = dictionary_keys(i18n_section(APP_JS, "zh"));
+    let en = dictionary_keys(i18n_section(APP_JS, "en"));
+    for key in [
+        "export_json",
+        "findings_json_downloaded",
+        "findings_json_failed",
+        "viz_export_csv",
+        "viz_export_csv_title",
+        "viz_export_csv_downloaded",
+        "viz_export_csv_failed",
+        "viz_export_csv_empty",
+    ] {
+        assert!(zh.contains(key), "missing zh key {key}");
+        assert!(en.contains(key), "missing en key {key}");
+    }
+    let zh_section = i18n_section(APP_JS, "zh");
+    let en_section = i18n_section(APP_JS, "en");
+    assert!(
+        zh_section.contains("export_json: \"下载 JSON\"")
+            && en_section.contains("export_json: \"Download JSON\""),
+        "findings JSON button label must be translated in both languages"
+    );
+    assert!(
+        zh_section.contains("viz_export_csv: \"导出 CSV\"")
+            && en_section.contains("viz_export_csv: \"Export CSV\""),
+        "timeline CSV button label must be translated in both languages"
+    );
+}
+
+#[test]
+fn history_report_modal_copy_and_download_contract() {
+    for marker in [
+        "async function viewHistory(",
+        "const modalText = ",
+        "extraButtons: [",
+        "id: \"report-copy\"",
+        "id: \"report-html\"",
+        "id: \"report-markdown\"",
+        "i18n: \"report_copy\"",
+        "i18n: \"report_download_html\"",
+        "i18n: \"report_download_markdown\"",
+        "ariaLabelI18n: \"report_copy\"",
+        "titleI18n: \"report_copy\"",
+        "className: \"modal-export-btn\"",
+        "onClick: () => copyReportText(modalText)",
+        "onClick: (button) => downloadReport(jobId, \"html\", button)",
+        "onClick: (button) => downloadReport(jobId, \"markdown\", button)",
+        "async function downloadReport(jobId, format, button)",
+        "reportUrl(jobId, format)",
+        "reportDownloadFilename(",
+        "dispositionFilename(",
+        "content-disposition",
+        "downloadBlob(filename, blob)",
+        "report_download_failed",
+        "report_html_downloaded",
+        "report_markdown_downloaded",
+        "async function copyReportText(text)",
+        "navigator.clipboard.writeText(text)",
+        "report_copied",
+        "report_copy_failed",
+        "hideCancel: true",
+        "modalReturnFocus",
+        "trapFocus(",
+        "button.dataset.i18nTitle",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "app.js is missing report modal export marker {marker}"
+        );
+    }
+    assert!(APP_JS.contains("function compareDownloadFilename("));
+    assert!(
+        APP_JS.contains("return dispositionFilename(header, `fnet-compare-"),
+        "compare export should reuse the shared Content-Disposition parser"
+    );
+    for marker in [
+        ".modal-foot .modal-export-btn",
+        ".modal-export-btn[aria-busy=\"true\"]",
+        "flex: 1 1 calc(50% - 4px)",
+    ] {
+        assert!(
+            STYLE_CSS.contains(marker),
+            "style.css is missing report modal export marker {marker}"
+        );
+    }
+    let zh = dictionary_keys(i18n_section(APP_JS, "zh"));
+    let en = dictionary_keys(i18n_section(APP_JS, "en"));
+    for key in [
+        "report_copy",
+        "report_copied",
+        "report_copy_failed",
+        "report_copy_empty",
+        "report_download_html",
+        "report_download_markdown",
+        "report_html_downloaded",
+        "report_markdown_downloaded",
+        "report_download_failed",
+    ] {
+        assert!(zh.contains(key), "missing zh key {key}");
+        assert!(en.contains(key), "missing en key {key}");
+    }
+}
