@@ -2574,10 +2574,15 @@ pub fn parse_path_shared<P: AsRef<Path>>(path: P, limit: usize) -> Arc<LogFile> 
     let mut carry: Vec<u8> = Vec::new();
     let mut index = 0usize;
     let mut stop = false;
+    let mut read_failed = false;
     'read: loop {
         let available = match reader.fill_buf() {
             Ok(buffer) if !buffer.is_empty() => buffer,
-            _ => break,
+            Ok(_) => break,
+            Err(_) => {
+                read_failed = true;
+                break;
+            }
         };
         let mut pos = 0usize;
         while let Some(rel) = memchr::memchr(b'\n', &available[pos..]) {
@@ -2619,7 +2624,7 @@ pub fn parse_path_shared<P: AsRef<Path>>(path: P, limit: usize) -> Arc<LogFile> 
             break 'read;
         }
     }
-    if !stop && !carry.is_empty() {
+    if !stop && !read_failed && !carry.is_empty() {
         push_log_line(
             &carry,
             &mut index,
@@ -3594,5 +3599,32 @@ mod tests {
         let whole = parse_path(&path, MAX_RECORDS);
         assert_eq!(whole.records.len(), 300);
         assert!(!whole.truncated);
+    }
+
+    #[test]
+    fn parse_path_streaming_handles_exact_buffer_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("boundary.log");
+        let capacity = 256 * 1024;
+        let mut bytes: Vec<u8> = Vec::new();
+        bytes.extend_from_slice("a".repeat(capacity - 1).as_bytes());
+        bytes.push(b'\n');
+        bytes.extend_from_slice("b".repeat(capacity).as_bytes());
+        bytes.extend_from_slice(b"\r\n");
+        bytes.extend_from_slice(b"2026-01-02T03:04:05Z user=alice ip=10.0.0.1\n");
+        bytes.extend_from_slice(b"\n");
+        fs::write(&path, &bytes).unwrap();
+        let parsed = parse_path(&path, MAX_RECORDS);
+        assert_eq!(parsed.total_lines, 4);
+        assert_eq!(parsed.skipped, 1);
+        assert_eq!(parsed.records.len(), 3);
+        assert_eq!(parsed.records[0].raw.chars().count(), MAX_LINE);
+        assert_eq!(parsed.records[1].raw.chars().count(), MAX_LINE);
+        assert_eq!(
+            parsed.records[2].raw,
+            "2026-01-02T03:04:05Z user=alice ip=10.0.0.1"
+        );
+        assert_eq!(parsed.records[2].fields.get("user"), Some("alice"));
+        assert_eq!(parsed.records[2].fields.get("ip"), Some("10.0.0.1"));
     }
 }
