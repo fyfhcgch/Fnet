@@ -59,7 +59,7 @@ WebUI 顶栏可切换中文 / English（菜单、设置、结果表、历史、�
 `Esc` 关闭弹窗/取消拖拽；顶栏菜单、结果表头排序、时间线选桶/缩放/平移/框选与拓扑节点均支持键盘操作。
 WebUI 响应统一带 `X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options`、
 `Permissions-Policy` 安全头；客户端支持时静态资源与 ≥1 KiB JSON API 自动 gzip 压缩
-（`Vary: Accept-Encoding` 与按编码区分的 ETag，流式/小响应/错误不压缩）；`/api/*` 与首页 `Cache-Control: no-store`，静态资源
+（`Vary: Accept-Encoding` 与按编码区分的 ETag，静态资源压缩结果有界缓存，流式/小响应/错误不压缩）；`/api/*` 与首页 `Cache-Control: no-store`，静态资源
 使用 `no-cache` + ETag（未变更返回 304）。回环绑定仅接受
 `localhost`/`127.0.0.1`/`[::1]` 的 Host，并拒绝跨站 Origin 的写请求，防止
 DNS rebinding 读取首页 token 与 CSRF；非回环绑定或本机反代自定义域名可用
@@ -110,7 +110,7 @@ fnet -C capture.pcapng --features checkBox_30 --rules rules.yar
 fnet --resume <job-id>
 fnet --compare <base-job-id> <target-job-id> --json
 
-# MCP stdio 服务器：把功能列表/分析/findings/帧上下文/跟随流/报告/对比/续跑/历史/文本解码/统计/日志/拓扑/标注暴露为 15 个 MCP 工具（JSON-RPC 2.0）
+# MCP stdio 服务器：把功能列表/分析/findings/帧上下文/跟随流/报告/对比/续跑/历史/文本解码/统计/日志/产物/拓扑/标注暴露为 17 个 MCP 工具（JSON-RPC 2.0）
 fnet --mcp
 # 预载默认抓包或日志，analyze 工具可省略 pcap_path
 fnet --mcp capture.pcapng
@@ -153,7 +153,7 @@ fnet --clean-cache
 | 左侧功能栏 | 57 个功能按 14 个分类折叠展示，可全选/全不选                                                                 |
 | 顶部       | 全局功能搜索、文件/统计/设置/工具/专项功能/帮助菜单、tshark 状态、中英文切换、五套主题切换                         |
 | 主区域     | 分析日志、分析结果、产出文件、批量队列、统计图表、任务历史、文本工具、关于                                        |
-| 分析结果   | 凭据、哈希、flag、导出文件等汇总为表格：新增“时间”列、默认按时间倒序，支持筛选、搜索、分页、虚拟滚动、列显示/隐藏、批量复制、按帧号跳转与 CSV/JSON 导出 |
+| 分析结果   | 凭据、哈希、flag、导出文件等汇总为表格：新增“时间”列、默认按时间倒序，支持类别/级别/标注状态筛选、搜索、分页、虚拟滚动、列显示/隐藏、批量复制、按帧号跳转与 CSV/JSON 导出 |
 | 任务历史   | 保存历次分析记录，支持搜索、按功能/状态过滤与排序；可回看报告（复制/下载 HTML/Markdown）、一键重跑、对比 findings diff 或删除 |
 | 文本工具   | 一键解码编码串（Base64/Hex/URL 等）之外，新增纯前端编码/哈希工具：Base64、URL、Hex、ROT13、JSON 格式化/压缩与 SHA-1/SHA-256，支持复制/交换/清空与中文错误提示 |
 | 批量队列   | 一次拖入多个抓包或日志，按并发数排队执行，可暂停/继续、拖拽排序、逐包查看日志、取消并合并报告                        |
@@ -297,16 +297,16 @@ Fnet/
 
 ```bash
 cd rust
-cargo test --workspace --locked   # 643 项单元/集成/契约/快照测试
+cargo test --workspace --locked   # 658 项单元/集成/契约/快照测试
 cargo build --release --workspace --locked  # 产物：rust/target/release/fnet
 cd ..
 node --check rust/webui/static/app.js
 ```
 
-Rust 测试共 643 项：核心基础设施 166 项（含解析器健壮性 9 项与管道安全 4 项）、
+Rust 测试共 658 项：核心基础设施 166 项（含解析器健壮性 9 项与管道安全 4 项）、
 功能处理器与协议/加解密单元测试 319 项 + 日志健壮性 2 项、快照/样例断言 13 项
-（oracle 3、shards 6、w1f 4）、WebUI 113 项（单元 57 + API 契约 10 + MCP 契约 11 +
-压缩契约 6 + 跟随流契约 2 + Host/Origin 3 + 管道安全 3 + 响应加固 3 + 静态契约 18）、CLI 27 项
+（oracle 3、shards 6、w1f 4）、WebUI 128 项（单元 64 + API 契约 10 + MCP 契约 13 +
+压缩契约 9 + 跟随流契约 2 + Host/Origin 3 + 管道安全 3 + 响应加固 3 + 静态契约 21）、CLI 27 项
 （单元 10 + 契约 14 + smoke 2 + shards 1）、fnet-bench 3 项。CI 在 ubuntu-24.04 上安装 `tshark` 后
 运行 `cargo test --workspace --locked`、release 构建与 CLI 冒烟；macOS arm64 与
 Windows x86_64 runner 做 release 构建与 CLI 冒烟；Docker job 构建并冒烟镜像。
