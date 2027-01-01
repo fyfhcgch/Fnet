@@ -42,6 +42,7 @@ const DEFAULT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("port", "8765"),
             ("open_browser", "1"),
             ("max_upload_mb", "1024"),
+            ("allowed_hosts", ""),
             ("sql_success", ""),
             ("sql_time_threshold", "1.0"),
             ("tshark_cache", "1"),
@@ -473,6 +474,7 @@ mod tests {
         assert_eq!(config.get("theme", "config", ""), "dark");
         assert_eq!(config.get("language", "config", ""), "zh");
         assert_eq!(config.get("passwddir", "config", ""), "wordlists/top25000.txt");
+        assert_eq!(config.get("allowed_hosts", "config", ""), "");
         assert_eq!(config.get("rules_file", "paths", ""), "");
         assert_eq!(config.get("execute_cmd", "plugins", ""), "{}");
         assert_eq!(config.get("vt_interval", "intel", ""), "15");
@@ -503,6 +505,20 @@ mod tests {
         assert_eq!(reloaded.get("tls_keylog", "paths", ""), "/tmp/keys.log");
         assert_eq!(reloaded.recent_files(), vec!["/tmp/b.pcap", "/tmp/a.pcap"]);
         assert_eq!(reloaded.regmatch().len(), 95);
+    }
+
+    #[test]
+    fn allowed_hosts_default_and_roundtrip() {
+        let (dir, mut config) = temp_config();
+        assert_eq!(config.get("allowed_hosts", "config", ""), "");
+        config.set("allowed_hosts", "fnet.lan, 10.0.0.5:8765", "config");
+        assert!(config.save(), "{}", config.save_error);
+        let reloaded = Config::new(Some(dir.path().join("config.ini")));
+        assert_eq!(reloaded.load_error, "");
+        assert_eq!(
+            reloaded.get("allowed_hosts", "config", ""),
+            "fnet.lan, 10.0.0.5:8765"
+        );
     }
 
     #[test]

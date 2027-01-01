@@ -25,9 +25,10 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::extract::{OriginalUri, Path as AxumPath, Query, State};
 use axum::http::header::{
-    CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, ETAG, IF_NONE_MATCH,
+    CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, ETAG, HOST, IF_NONE_MATCH,
+    ORIGIN,
 };
-use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -81,6 +82,157 @@ pub struct AppState {
     pub initial_pcap: String,
     pub initial_features: Vec<String>,
     pub shutdown: Arc<tokio::sync::Notify>,
+    host_policy: HostPolicy,
+}
+
+/// Host allow-list policy enforced by the WebUI middleware.
+///
+/// Loopback binds only accept loopback host names unless `allowed_hosts`
+/// adds custom names (for local reverse proxies). Non-loopback binds accept
+/// any Host by default and switch to an explicit allow-list when
+/// `allowed_hosts` is configured.
+#[derive(Debug, Clone)]
+pub struct HostPolicy {
+    loopback_bind: bool,
+    allow_any: bool,
+    configured: bool,
+    allowed: Vec<String>,
+}
+
+impl HostPolicy {
+    pub fn loopback() -> Self {
+        Self::from_bind(true, "")
+    }
+
+    pub fn from_bind(loopback_bind: bool, allowed_hosts: &str) -> Self {
+        let mut configured = false;
+        let mut allow_any = false;
+        let mut allowed = Vec::new();
+        for raw in allowed_hosts.split(',') {
+            let entry = raw.trim();
+            if entry.is_empty() {
+                continue;
+            }
+            configured = true;
+            if entry == "*" {
+                allow_any = true;
+                continue;
+            }
+            if let Some(host) = normalize_host(entry) {
+                if !allowed.iter().any(|item| item == &host) {
+                    allowed.push(host);
+                }
+            }
+        }
+        Self {
+            loopback_bind,
+            allow_any,
+            configured,
+            allowed,
+        }
+    }
+
+    fn allows_normalized(&self, host: &str) -> bool {
+        if self.allow_any {
+            return true;
+        }
+        if self.allowed.iter().any(|item| item == host) {
+            return true;
+        }
+        if self.loopback_bind {
+            return matches!(host, "localhost" | "127.0.0.1" | "::1");
+        }
+        !self.configured
+    }
+
+    pub fn allows_host(&self, raw: &str) -> bool {
+        normalize_host(raw)
+            .map(|host| self.allows_normalized(&host))
+            .unwrap_or(false)
+    }
+
+    pub fn allows_request(&self, host: Option<&str>) -> bool {
+        match host {
+            None => true,
+            Some(raw) => self.allows_host(raw),
+        }
+    }
+}
+
+fn valid_port(port: &str) -> bool {
+    !port.is_empty()
+        && port.len() <= 5
+        && port.chars().all(|c| c.is_ascii_digit())
+        && port.parse::<u16>().is_ok()
+}
+
+fn valid_hostname(host: &str) -> bool {
+    !host.is_empty()
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
+}
+
+/// Extract the normalized hostname from a `Host`-style value (`host[:port]`
+/// or `[ipv6][:port]`). Returns `None` for malformed values.
+fn normalize_host(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if let Some(rest) = raw.strip_prefix('[') {
+        let (inner, tail) = rest.split_once(']')?;
+        let ip = inner.parse::<std::net::Ipv6Addr>().ok()?;
+        if !tail.is_empty() {
+            let port = tail.strip_prefix(':')?;
+            if !valid_port(port) {
+                return None;
+            }
+        }
+        return Some(ip.to_string());
+    }
+    let (host, port) = match raw.split_once(':') {
+        Some((host, port)) => {
+            if port.contains(':') {
+                return raw
+                    .parse::<std::net::Ipv6Addr>()
+                    .ok()
+                    .map(|ip| ip.to_string());
+            }
+            (host, Some(port))
+        }
+        None => (raw, None),
+    };
+    if let Some(port) = port {
+        if !valid_port(port) {
+            return None;
+        }
+    }
+    let host = host.trim_end_matches('.');
+    if !valid_hostname(host) {
+        return None;
+    }
+    Some(host.to_ascii_lowercase())
+}
+
+/// Extract the normalized hostname from an `Origin` header value.
+fn origin_host(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.eq_ignore_ascii_case("null") {
+        return None;
+    }
+    let (scheme, rest) = raw.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let authority = rest
+        .split(|c| matches!(c, '/' | '?' | '#'))
+        .next()
+        .unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    normalize_host(authority)
 }
 
 fn random_token() -> String {
@@ -150,11 +302,22 @@ impl AppState {
             initial_pcap: String::new(),
             initial_features: Vec::new(),
             shutdown: Arc::new(tokio::sync::Notify::new()),
+            host_policy: HostPolicy::loopback(),
         }
     }
 
     pub fn with_token(mut self, token: impl Into<String>) -> Self {
         self.token = token.into();
+        self
+    }
+
+    pub fn with_host_policy(mut self, policy: HostPolicy) -> Self {
+        self.host_policy = policy;
+        self
+    }
+
+    pub fn with_allowed_hosts(mut self, allowed_hosts: &str) -> Self {
+        self.host_policy = HostPolicy::from_bind(self.host_policy.loopback_bind, allowed_hosts);
         self
     }
 
@@ -206,12 +369,75 @@ fn apply_security_headers(headers: &mut HeaderMap) {
     );
 }
 
-/// Middleware that enforces baseline security headers on every response
-/// (including errors, 404/405 and future routes) and prevents browsers or
-/// proxies from caching API results and the token-bearing index page.
-async fn security_headers(req: axum::extract::Request, next: Next) -> Response {
+/// Reject requests whose `Host` violates the configured policy and
+/// cross-site writes whose `Origin` (or `Sec-Fetch-Site`) does not match the
+/// request host. Missing `Host`/`Origin` headers are allowed for HTTP/1.0 and
+/// non-browser clients.
+fn host_origin_rejection(policy: &HostPolicy, req: &axum::extract::Request) -> Option<Response> {
+    let headers = req.headers();
+    let host_raw = match headers.get(HOST) {
+        None => None,
+        Some(value) => match value.to_str() {
+            Ok(text) => Some(text),
+            Err(_) => {
+                return Some(error_response(
+                    StatusCode::FORBIDDEN,
+                    "不允许的主机名（Host）",
+                ))
+            }
+        },
+    };
+    if let Some(raw) = host_raw {
+        if !policy.allows_host(raw) {
+            return Some(error_response(
+                StatusCode::FORBIDDEN,
+                "不允许的主机名（Host）",
+            ));
+        }
+    }
+    if matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
+        return None;
+    }
+    if let Some(site) = headers
+        .get("sec-fetch-site")
+        .and_then(|value| value.to_str().ok())
+    {
+        if site.trim().eq_ignore_ascii_case("cross-site") {
+            return Some(error_response(StatusCode::FORBIDDEN, "跨站请求被拒绝"));
+        }
+    }
+    let Some(origin) = headers.get(ORIGIN) else {
+        return None;
+    };
+    let Ok(origin_raw) = origin.to_str() else {
+        return Some(error_response(StatusCode::FORBIDDEN, "跨站请求被拒绝"));
+    };
+    let Some(origin_host) = origin_host(origin_raw) else {
+        return Some(error_response(StatusCode::FORBIDDEN, "跨站请求被拒绝"));
+    };
+    let Some(host_host) = host_raw.and_then(normalize_host) else {
+        return Some(error_response(StatusCode::FORBIDDEN, "跨站请求被拒绝"));
+    };
+    if origin_host != host_host {
+        return Some(error_response(StatusCode::FORBIDDEN, "跨站请求被拒绝"));
+    }
+    None
+}
+
+/// Middleware that enforces the Host/Origin guard, baseline security headers
+/// on every response (including errors, 404/405 and future routes) and
+/// prevents browsers or proxies from caching API results and the
+/// token-bearing index page.
+async fn security_headers(
+    State(state): State<AppState>,
+    req: axum::extract::Request,
+    next: Next,
+) -> Response {
     let path = req.uri().path().to_string();
-    let mut response = next.run(req).await;
+    let mut response = match host_origin_rejection(&state.host_policy, &req) {
+        Some(rejection) => rejection,
+        None => next.run(req).await,
+    };
     let headers = response.headers_mut();
     apply_security_headers(headers);
     if !headers.contains_key(CACHE_CONTROL)
@@ -5162,7 +5388,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/replay", post(replay_endpoint))
         .fallback(fallback)
         .method_not_allowed_fallback(fallback)
-        .layer(middleware::from_fn(security_headers))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            security_headers,
+        ))
         .with_state(state)
 }
 
@@ -5179,9 +5408,18 @@ fn announce_startup(local: &str, token: &str, mut writer: impl Write) -> output:
 
 pub async fn serve(state: AppState, host: &str, port: u16) -> Result<(), String> {
     let bind_host = if host.is_empty() { "127.0.0.1" } else { host };
-    let addr: SocketAddr = format!("{bind_host}:{port}")
-        .parse()
-        .map_err(|err| format!("无效的监听地址 {bind_host}:{port}: {err}"))?;
+    let addr: SocketAddr = if bind_host.eq_ignore_ascii_case("localhost") {
+        SocketAddr::from(([127, 0, 0, 1], port))
+    } else {
+        let addr_text = if bind_host.contains(':') && !bind_host.starts_with('[') {
+            format!("[{bind_host}]:{port}")
+        } else {
+            format!("{bind_host}:{port}")
+        };
+        addr_text
+            .parse()
+            .map_err(|err| format!("无效的监听地址 {bind_host}:{port}: {err}"))?
+    };
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .map_err(|err| format!("无法在 {bind_host}:{port} 启动服务: {err}"))?;
@@ -5189,6 +5427,11 @@ pub async fn serve(state: AppState, host: &str, port: u16) -> Result<(), String>
         .local_addr()
         .map(|addr| addr.to_string())
         .unwrap_or_else(|_| format!("{bind_host}:{port}"));
+    let allowed_hosts = state.config.lock().get("allowed_hosts", "config", "");
+    let state = state.with_host_policy(HostPolicy::from_bind(
+        addr.ip().is_loopback(),
+        &allowed_hosts,
+    ));
     let _ = announce_startup(&local, &state.token, std::io::stdout().lock());
     let shutdown = state.shutdown.clone();
     let router = build_router(state);
@@ -5293,6 +5536,24 @@ mod tests {
 
     async fn body_bytes(response: Response) -> Vec<u8> {
         response.into_body().collect().await.unwrap().to_bytes().to_vec()
+    }
+
+    async fn request_with(
+        router: &Router,
+        method: &str,
+        uri: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> Response {
+        let mut builder = Request::builder().method(method).uri(uri);
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        router
+            .clone()
+            .oneshot(builder.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap()
     }
 
     #[tokio::test]
@@ -5668,6 +5929,340 @@ mod tests {
             response.headers().get(CACHE_CONTROL).unwrap().to_str().unwrap(),
             "no-store"
         );
+    }
+
+    #[test]
+    fn host_policy_loopback_defaults_allow_loopback_hosts_only() {
+        let policy = HostPolicy::loopback();
+        for host in [
+            "localhost",
+            "LOCALHOST:8765",
+            "127.0.0.1",
+            "127.0.0.1:8765",
+            "[::1]",
+            "[::1]:8765",
+            "localhost.",
+        ] {
+            assert!(policy.allows_host(host), "{host}");
+        }
+        for host in [
+            "evil.com",
+            "evil.com:8765",
+            "localhost.evil.com",
+            "127.0.0.1.evil.com",
+            "127.0.0.1:notaport",
+            "evil.com@localhost",
+            "192.168.1.10:8765",
+            "",
+        ] {
+            assert!(!policy.allows_host(host), "{host}");
+        }
+        assert!(policy.allows_request(None));
+        assert!(policy.allows_request(Some("localhost:8765")));
+        assert!(!policy.allows_request(Some("evil.com:8765")));
+    }
+
+    #[test]
+    fn host_policy_non_loopback_defaults_to_any_and_honours_allow_list() {
+        let open = HostPolicy::from_bind(false, "");
+        assert!(open.allows_host("evil.com:8765"));
+        assert!(open.allows_host("192.168.1.10"));
+        assert!(open.allows_host("[fd00::1]:8765"));
+        let open_blank = HostPolicy::from_bind(false, " , ");
+        assert!(open_blank.allows_host("anything.test"));
+
+        let restricted = HostPolicy::from_bind(false, " FNet.Example , 10.1.2.3:8765, [fd00::1] ");
+        for host in [
+            "fnet.example",
+            "FNET.EXAMPLE:8765",
+            "10.1.2.3",
+            "10.1.2.3:8765",
+            "[fd00::1]",
+            "[fd00::1]:9000",
+        ] {
+            assert!(restricted.allows_host(host), "{host}");
+        }
+        for host in ["evil.com", "fnet.example.evil.com", "10.1.2.4", "[fd00::2]"] {
+            assert!(!restricted.allows_host(host), "{host}");
+        }
+
+        let wildcard = HostPolicy::from_bind(false, "example.com, *");
+        assert!(wildcard.allows_host("anything.test:1234"));
+
+        let loopback_with_extra = HostPolicy::from_bind(true, "fnet.lan, 10.0.0.5:8765");
+        for host in [
+            "localhost:8765",
+            "127.0.0.1",
+            "[::1]:8765",
+            "fnet.lan",
+            "FNET.LAN:8765",
+            "10.0.0.5",
+        ] {
+            assert!(loopback_with_extra.allows_host(host), "{host}");
+        }
+        assert!(!loopback_with_extra.allows_host("evil.com"));
+
+        let loopback_wildcard = HostPolicy::from_bind(true, "*");
+        assert!(loopback_wildcard.allows_host("anything.test"));
+
+        let canonical_v6 = HostPolicy::from_bind(true, "[0:0:0:0:0:0:0:1]");
+        assert!(canonical_v6.allows_host("[::1]:8765"));
+    }
+
+    #[test]
+    fn origin_host_parsing_extracts_hostname_and_rejects_invalid() {
+        assert_eq!(
+            origin_host("http://localhost:8765").as_deref(),
+            Some("localhost")
+        );
+        assert_eq!(
+            origin_host("https://LOCALHOST").as_deref(),
+            Some("localhost")
+        );
+        assert_eq!(
+            origin_host("http://127.0.0.1:8765/").as_deref(),
+            Some("127.0.0.1")
+        );
+        assert_eq!(origin_host("http://[::1]:8765").as_deref(), Some("::1"));
+        assert_eq!(origin_host("http://[::1]").as_deref(), Some("::1"));
+        assert_eq!(
+            origin_host("https://Example.COM:443").as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(origin_host("null"), None);
+        assert_eq!(origin_host("NULL"), None);
+        assert_eq!(origin_host("http://"), None);
+        assert_eq!(origin_host("http://user@localhost"), None);
+        assert_eq!(origin_host("file://localhost"), None);
+        assert_eq!(origin_host("localhost:8765"), None);
+        assert_eq!(origin_host(""), None);
+    }
+
+    #[tokio::test]
+    async fn host_guard_blocks_dns_rebinding_and_preserves_security_headers() {
+        let (_dir, state) = test_state();
+        let router = build_router(state);
+
+        for host in [
+            "localhost",
+            "localhost:8765",
+            "127.0.0.1",
+            "127.0.0.1:8765",
+            "[::1]",
+            "[::1]:8765",
+        ] {
+            let response = request_with(&router, "GET", "/", &[("Host", host)], "").await;
+            assert_eq!(response.status(), StatusCode::OK, "{host}");
+            let bytes = body_bytes(response).await;
+            assert!(
+                String::from_utf8_lossy(&bytes).contains("test-token"),
+                "{host}"
+            );
+        }
+
+        let response =
+            request_with(&router, "GET", "/", &[("Host", "evil.com:8765")], "").await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_security_headers(response.headers());
+        assert_eq!(
+            response.headers().get(CACHE_CONTROL).unwrap().to_str().unwrap(),
+            "no-store"
+        );
+        let body = body_json(response).await;
+        assert_eq!(body["ok"], false);
+        assert!(!body.to_string().contains("test-token"));
+
+        let response =
+            request_with(&router, "GET", "/api/health", &[("Host", "evil.com")], "").await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_security_headers(response.headers());
+        assert_eq!(
+            response.headers().get(CACHE_CONTROL).unwrap().to_str().unwrap(),
+            "no-store"
+        );
+
+        let response = request_with(&router, "GET", "/api/health", &[], "").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["ok"], true);
+    }
+
+    #[tokio::test]
+    async fn host_guard_honours_allowed_hosts_and_non_loopback_bind() {
+        let (_dir, state) = test_state();
+        let router = build_router(state.with_allowed_hosts("fnet.lan, 10.0.0.5:8765"));
+        let response =
+            request_with(&router, "GET", "/api/health", &[("Host", "fnet.lan:8765")], "").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = request_with(
+            &router,
+            "GET",
+            "/api/health",
+            &[("Host", "10.0.0.5")],
+            "",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let response =
+            request_with(&router, "GET", "/api/health", &[("Host", "evil.com")], "").await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        let (_dir2, state2) = test_state();
+        let router2 = build_router(state2.with_host_policy(HostPolicy::from_bind(false, "")));
+        let response = request_with(
+            &router2,
+            "GET",
+            "/api/health",
+            &[("Host", "evil.com:8765")],
+            "",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let (_dir3, state3) = test_state();
+        let router3 = build_router(
+            state3.with_host_policy(HostPolicy::from_bind(false, "fnet.example, 10.0.0.5")),
+        );
+        let response = request_with(
+            &router3,
+            "GET",
+            "/api/health",
+            &[("Host", "fnet.example:443")],
+            "",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let response =
+            request_with(&router3, "GET", "/api/health", &[("Host", "evil.com")], "").await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        let (_dir4, state4) = test_state();
+        let router4 = build_router(state4.with_host_policy(HostPolicy::from_bind(true, "*")));
+        let response =
+            request_with(&router4, "GET", "/api/health", &[("Host", "anything.test")], "").await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn origin_guard_blocks_cross_site_and_null_origin_writes() {
+        let (_dir, state) = test_state();
+        let router = build_router(state);
+        let token = ("X-Fnet-Token", "test-token");
+        let json = ("Content-Type", "application/json");
+        let host = ("Host", "127.0.0.1:8765");
+        let body = "{\"values\":{}}";
+
+        let response = request_with(
+            &router,
+            "POST",
+            "/api/config",
+            &[host, token, json, ("Origin", "http://127.0.0.1:8765")],
+            body,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await["ok"], true);
+
+        let response = request_with(
+            &router,
+            "POST",
+            "/api/config",
+            &[host, token, json],
+            body,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        for origin in [
+            "http://evil.com",
+            "http://evil.com:8765",
+            "http://localhost:8765",
+            "null",
+            "not-an-origin",
+        ] {
+            let response = request_with(
+                &router,
+                "POST",
+                "/api/config",
+                &[host, token, json, ("Origin", origin)],
+                body,
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{origin}");
+            assert_security_headers(response.headers());
+            assert_eq!(
+                response.headers().get(CACHE_CONTROL).unwrap().to_str().unwrap(),
+                "no-store"
+            );
+            let parsed = body_json(response).await;
+            assert_eq!(parsed["ok"], false, "{origin}");
+        }
+
+        let response = request_with(
+            &router,
+            "POST",
+            "/api/config",
+            &[host, token, json, ("Sec-Fetch-Site", "cross-site")],
+            body,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        let response = request_with(
+            &router,
+            "POST",
+            "/api/config",
+            &[
+                host,
+                token,
+                json,
+                ("Sec-Fetch-Site", "same-origin"),
+                ("Origin", "http://127.0.0.1:8765"),
+            ],
+            body,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let response = request_with(
+            &router,
+            "GET",
+            "/api/health",
+            &[host, ("Sec-Fetch-Site", "cross-site")],
+            "",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let host6 = ("Host", "[::1]:8765");
+        let response = request_with(
+            &router,
+            "POST",
+            "/api/config",
+            &[host6, token, json, ("Origin", "http://[::1]:8765")],
+            body,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = request_with(
+            &router,
+            "POST",
+            "/api/config",
+            &[host6, token, json, ("Origin", "http://127.0.0.1:8765")],
+            body,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        let response = request_with(
+            &router,
+            "POST",
+            "/api/config",
+            &[token, json, ("Origin", "http://127.0.0.1:8765")],
+            body,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]
