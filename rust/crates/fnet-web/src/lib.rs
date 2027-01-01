@@ -22,11 +22,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::Body;
+use axum::body::{Body, HttpBody};
 use axum::extract::{DefaultBodyLimit, OriginalUri, Path as AxumPath, Query, State};
 use axum::http::header::{
-    CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, ETAG, HOST, IF_NONE_MATCH,
-    ORIGIN,
+    ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_ENCODING, CONTENT_LENGTH,
+    CONTENT_TYPE, ETAG, HOST, IF_NONE_MATCH, ORIGIN, VARY,
 };
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
@@ -459,6 +459,175 @@ async fn security_headers(
         headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     response
+}
+
+const MIN_GZIP_JSON_BYTES: usize = 1024;
+
+fn parse_qvalue(raw: &str) -> Option<f32> {
+    let value = raw.trim().parse::<f32>().ok()?;
+    if value.is_finite() && (0.0..=1.0).contains(&value) {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+/// Whether the request's `Accept-Encoding` header allows a gzip response.
+///
+/// Missing headers are treated as "no gzip" so identity clients and tests keep
+/// receiving the original bytes. `q=0` (including on `gzip` or `*`) disables
+/// gzip; coding names and parameters are matched case-insensitively.
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    let mut explicit: Option<f32> = None;
+    let mut wildcard: Option<f32> = None;
+    let mut saw_header = false;
+    for value in headers.get_all(ACCEPT_ENCODING) {
+        let Ok(text) = value.to_str() else { continue };
+        for item in text.split(',') {
+            let item = item.trim();
+            if item.is_empty() {
+                continue;
+            }
+            saw_header = true;
+            let mut parts = item.split(';');
+            let coding = parts.next().unwrap_or("").trim();
+            if coding.is_empty() {
+                continue;
+            }
+            let mut q = 1.0f32;
+            for param in parts {
+                let param = param.trim();
+                if let Some((name, value)) = param.split_once('=') {
+                    if name.trim().eq_ignore_ascii_case("q") {
+                        q = parse_qvalue(value).unwrap_or(0.0);
+                        break;
+                    }
+                }
+            }
+            if coding.eq_ignore_ascii_case("gzip") || coding.eq_ignore_ascii_case("x-gzip") {
+                explicit = Some(explicit.map_or(q, |prev| prev.max(q)));
+            } else if coding == "*" {
+                wildcard = Some(wildcard.map_or(q, |prev| prev.max(q)));
+            }
+        }
+    }
+    if !saw_header {
+        return false;
+    }
+    explicit.or(wildcard).map(|q| q > 0.0).unwrap_or(false)
+}
+
+fn gzip_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(bytes).ok()?;
+    encoder.finish().ok()
+}
+
+fn media_type(content_type: &str) -> &str {
+    content_type.split(';').next().unwrap_or("").trim()
+}
+
+fn is_json_content_type(content_type: &str) -> bool {
+    media_type(content_type).eq_ignore_ascii_case("application/json")
+}
+
+fn is_compressible_content_type(content_type: &str) -> bool {
+    let media = media_type(content_type).to_ascii_lowercase();
+    media.starts_with("text/")
+        || matches!(
+            media.as_str(),
+            "application/json"
+                | "application/javascript"
+                | "application/xml"
+                | "application/xhtml+xml"
+                | "image/svg+xml"
+                | "image/x-icon"
+        )
+}
+
+fn add_vary_accept_encoding(headers: &mut HeaderMap) {
+    let mut tokens: Vec<String> = Vec::new();
+    for value in headers.get_all(VARY) {
+        let Ok(text) = value.to_str() else { continue };
+        for token in text.split(',') {
+            let token = token.trim();
+            if token.is_empty() {
+                continue;
+            }
+            if token == "*" || token.eq_ignore_ascii_case("accept-encoding") {
+                return;
+            }
+            tokens.push(token.to_string());
+        }
+    }
+    tokens.push("Accept-Encoding".to_string());
+    if let Ok(value) = HeaderValue::from_str(&tokens.join(", ")) {
+        headers.insert(VARY, value);
+    }
+}
+
+fn content_length_value(len: usize) -> HeaderValue {
+    HeaderValue::from_str(&len.to_string()).unwrap_or_else(|_| HeaderValue::from_static("0"))
+}
+
+/// Candidate size for gzip-compressing an API JSON response, or `None` when
+/// the response must stay untouched (errors, small bodies, streaming bodies,
+/// non-JSON downloads and already-encoded responses).
+fn large_json_candidate(response: &Response) -> Option<usize> {
+    if !response.status().is_success() {
+        return None;
+    }
+    if response.headers().contains_key(CONTENT_ENCODING) {
+        return None;
+    }
+    let is_json = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(is_json_content_type)
+        .unwrap_or(false);
+    if !is_json {
+        return None;
+    }
+    let len = response.body().size_hint().exact()?;
+    let len = usize::try_from(len).ok()?;
+    (len >= MIN_GZIP_JSON_BYTES).then_some(len)
+}
+
+async fn compress_api_json(req: axum::extract::Request, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    let eligible_path = path.starts_with("/api/") && path != "/api/stream";
+    let gzip_ok = eligible_path && accepts_gzip(req.headers());
+    let response = next.run(req).await;
+    if !eligible_path {
+        return response;
+    }
+    let Some(expected_len) = large_json_candidate(&response) else {
+        return response;
+    };
+    let (mut parts, body) = response.into_parts();
+    add_vary_accept_encoding(&mut parts.headers);
+    if !gzip_ok {
+        return Response::from_parts(parts, body);
+    }
+    let bytes = match axum::body::to_bytes(body, expected_len).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR, "响应压缩失败")
+        }
+    };
+    let compressed = match gzip_bytes(&bytes) {
+        Some(compressed) if compressed.len() < bytes.len() => compressed,
+        _ => return Response::from_parts(parts, Body::from(bytes)),
+    };
+    let compressed_len = compressed.len();
+    parts
+        .headers
+        .insert(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    parts
+        .headers
+        .insert(CONTENT_LENGTH, content_length_value(compressed_len));
+    Response::from_parts(parts, Body::from(compressed))
 }
 
 fn json_response_with(status: StatusCode, value: &Value) -> Response {
@@ -1997,7 +2166,7 @@ async fn health() -> Response {
     json_reply(json!({"ok": true, "version": VERSION}))
 }
 
-async fn index(State(state): State<AppState>) -> Response {
+async fn index(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let template = match fs::read_to_string(state.static_dir.join("index.html")) {
         Ok(text) => text,
         Err(_) => return error_response(StatusCode::NOT_FOUND, "未找到"),
@@ -2011,6 +2180,15 @@ async fn index(State(state): State<AppState>) -> Response {
     let csp = format!(
         "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'nonce-{nonce}'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'"
     );
+    let html_bytes = html.into_bytes();
+    let compressed = if accepts_gzip(&headers) {
+        gzip_bytes(&html_bytes).filter(|body| body.len() < html_bytes.len())
+    } else {
+        None
+    };
+    let encoded = compressed.is_some();
+    let body = compressed.unwrap_or(html_bytes);
+    let body_len = body.len();
     let mut response = (
         StatusCode::OK,
         [
@@ -2018,10 +2196,16 @@ async fn index(State(state): State<AppState>) -> Response {
             (CACHE_CONTROL, "no-store".to_string()),
             (HeaderName::from_static("content-security-policy"), csp),
         ],
-        html,
+        body,
     )
         .into_response();
-    apply_security_headers(response.headers_mut());
+    let response_headers = response.headers_mut();
+    add_vary_accept_encoding(response_headers);
+    if encoded {
+        response_headers.insert(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        response_headers.insert(CONTENT_LENGTH, content_length_value(body_len));
+    }
+    apply_security_headers(response_headers);
     response
 }
 
@@ -2062,6 +2246,13 @@ fn etag_for(bytes: &[u8]) -> String {
     format!("\"{}\"", hex::encode(Md5::digest(bytes)))
 }
 
+fn etag_for_gzip(identity_etag: &str) -> String {
+    match identity_etag.strip_suffix('"') {
+        Some(prefix) => format!("{prefix}-gzip\""),
+        None => format!("{identity_etag}-gzip"),
+    }
+}
+
 fn etag_matches(header: Option<&HeaderValue>, etag: &str) -> bool {
     let Some(value) = header.and_then(|value| value.to_str().ok()) else {
         return false;
@@ -2075,12 +2266,27 @@ fn etag_matches(header: Option<&HeaderValue>, etag: &str) -> bool {
 /// Serve a static asset with `Cache-Control: no-cache` plus a strong ETag so
 /// browsers always revalidate (hot updates apply immediately) while unchanged
 /// files are answered with `304 Not Modified`.
+///
+/// Compressible assets are gzip-encoded when the client allows it and gzip
+/// actually shrinks the payload. The gzip representation gets a distinct
+/// `-gzip` ETag plus `Vary: Accept-Encoding` so caches never mix encodings.
 fn cached_asset_response(
     request_headers: &HeaderMap,
     bytes: Vec<u8>,
     content_type: &str,
 ) -> Response {
-    let etag = etag_for(&bytes);
+    let compressible = is_compressible_content_type(content_type);
+    let identity_etag = etag_for(&bytes);
+    let compressed = if compressible && accepts_gzip(request_headers) {
+        gzip_bytes(&bytes).filter(|body| body.len() < bytes.len())
+    } else {
+        None
+    };
+    let encoded = compressed.is_some();
+    let (body, etag) = match compressed {
+        Some(compressed) => (compressed, etag_for_gzip(&identity_etag)),
+        None => (bytes, identity_etag),
+    };
     if etag_matches(request_headers.get(IF_NONE_MATCH), &etag) {
         let mut response = StatusCode::NOT_MODIFIED.into_response();
         let headers = response.headers_mut();
@@ -2089,9 +2295,13 @@ fn cached_asset_response(
             ETAG,
             HeaderValue::from_str(&etag).unwrap_or_else(|_| HeaderValue::from_static("\"0\"")),
         );
+        if compressible {
+            add_vary_accept_encoding(headers);
+        }
         apply_security_headers(headers);
         return response;
     }
+    let body_len = body.len();
     let mut response = (
         StatusCode::OK,
         [
@@ -2099,10 +2309,18 @@ fn cached_asset_response(
             (CACHE_CONTROL, "no-cache".to_string()),
             (ETAG, etag),
         ],
-        bytes,
+        body,
     )
         .into_response();
-    apply_security_headers(response.headers_mut());
+    let headers = response.headers_mut();
+    if compressible {
+        add_vary_accept_encoding(headers);
+    }
+    if encoded {
+        headers.insert(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        headers.insert(CONTENT_LENGTH, content_length_value(body_len));
+    }
+    apply_security_headers(headers);
     response
 }
 
@@ -5621,6 +5839,7 @@ pub fn build_router(state: AppState) -> Router {
         .fallback(fallback)
         .method_not_allowed_fallback(fallback)
         .layer(DefaultBodyLimit::max(MAX_JSON))
+        .layer(middleware::from_fn(compress_api_json))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             security_headers,
@@ -9153,5 +9372,158 @@ esac
         assert!(html.contains("（无）"));
         assert!(html.contains("Fnet 任务对比报告"));
         assert!(html.contains("base1234") && html.contains("target5678"));
+    }
+
+    #[test]
+    fn accept_encoding_parser_handles_qvalues_case_wildcards_and_multi_headers() {
+        let mut headers = HeaderMap::new();
+        assert!(!accepts_gzip(&headers));
+        headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+        assert!(accepts_gzip(&headers));
+
+        let cases: &[(&str, bool)] = &[
+            ("", false),
+            ("identity", false),
+            ("br", false),
+            ("gzip", true),
+            ("GZip", true),
+            ("x-gzip", true),
+            ("gzip, deflate, br", true),
+            ("br;q=1.0, gzip;q=0.5", true),
+            ("*", true),
+            ("*;q=0.5", true),
+            ("gzip;q=0", false),
+            ("gzip;q=0.000", false),
+            ("GZIP;Q=0", false),
+            ("gzip;q=0, *", false),
+            ("*;q=0, gzip", true),
+            ("*;q=0", false),
+            ("gzip;q=0.001", true),
+            ("gzip;q=1.5", false),
+            ("gzip;q=bogus", false),
+            ("gzip ; q = 0", false),
+            ("gzip ; q = 0.25", true),
+            ("deflate;q=0.5, gzip;q=0.4", true),
+            ("gzip;q=0.4, deflate;q=0.5", true),
+        ];
+        for (value, expected) in cases {
+            let mut headers = HeaderMap::new();
+            headers.insert(ACCEPT_ENCODING, HeaderValue::from_str(value).unwrap());
+            assert_eq!(accepts_gzip(&headers), *expected, "{value}");
+        }
+
+        let mut multi = HeaderMap::new();
+        multi.append(ACCEPT_ENCODING, HeaderValue::from_static("deflate"));
+        multi.append(ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+        assert!(accepts_gzip(&multi));
+        let mut multi_zero = HeaderMap::new();
+        multi_zero.append(ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+        multi_zero.append(ACCEPT_ENCODING, HeaderValue::from_static("gzip;q=0"));
+        assert!(accepts_gzip(&multi_zero));
+    }
+
+    #[test]
+    fn gzip_helpers_roundtrip_and_etag_vary_contract() {
+        let raw = b"fn main() { println!(\"fnet gzip\"); }\n".repeat(32);
+        let compressed = gzip_bytes(&raw).expect("gzip");
+        assert_eq!(&compressed[..2], &[0x1f, 0x8b]);
+        assert!(compressed.len() < raw.len());
+        let mut decoder = flate2::read::GzDecoder::new(compressed.as_slice());
+        let mut out = Vec::new();
+        std::io::Read::read_to_end(&mut decoder, &mut out).unwrap();
+        assert_eq!(out, raw);
+
+        let identity = etag_for(&raw);
+        let gzip = etag_for_gzip(&identity);
+        assert!(identity.starts_with('"') && identity.ends_with('"'));
+        assert_eq!(gzip, format!("{}-gzip\"", identity.trim_end_matches('"')));
+        assert_ne!(gzip, identity);
+        assert!(is_compressible_content_type("text/javascript; charset=utf-8"));
+        assert!(is_compressible_content_type("application/json; charset=utf-8"));
+        assert!(is_compressible_content_type("image/svg+xml"));
+        assert!(!is_compressible_content_type("image/png"));
+        assert!(!is_compressible_content_type("application/octet-stream"));
+        assert!(!is_compressible_content_type("font/woff2"));
+        assert!(is_json_content_type("application/json; charset=utf-8"));
+        assert!(!is_json_content_type("text/csv; charset=utf-8"));
+
+        let mut headers = HeaderMap::new();
+        add_vary_accept_encoding(&mut headers);
+        assert_eq!(headers.get(VARY).unwrap(), "Accept-Encoding");
+        headers.insert(VARY, HeaderValue::from_static("Origin"));
+        add_vary_accept_encoding(&mut headers);
+        assert_eq!(headers.get(VARY).unwrap(), "Origin, Accept-Encoding");
+        add_vary_accept_encoding(&mut headers);
+        assert_eq!(headers.get(VARY).unwrap(), "Origin, Accept-Encoding");
+        headers.insert(VARY, HeaderValue::from_static("accept-encoding"));
+        add_vary_accept_encoding(&mut headers);
+        assert_eq!(headers.get(VARY).unwrap(), "accept-encoding");
+    }
+
+    #[test]
+    fn large_json_candidate_skips_small_errors_streaming_and_non_json() {
+        let response = |status: StatusCode, content_type: &str, body: Vec<u8>| {
+            Response::builder()
+                .status(status)
+                .header(CONTENT_TYPE, content_type)
+                .body(Body::from(body))
+                .unwrap()
+        };
+        let large = vec![b'x'; MIN_GZIP_JSON_BYTES];
+        assert_eq!(
+            large_json_candidate(&response(
+                StatusCode::OK,
+                "application/json; charset=utf-8",
+                large.clone()
+            )),
+            Some(MIN_GZIP_JSON_BYTES)
+        );
+        assert_eq!(
+            large_json_candidate(&response(
+                StatusCode::OK,
+                "application/json",
+                vec![b'x'; MIN_GZIP_JSON_BYTES - 1]
+            )),
+            None
+        );
+        assert_eq!(
+            large_json_candidate(&response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "application/json",
+                large.clone()
+            )),
+            None
+        );
+        assert_eq!(
+            large_json_candidate(&response(
+                StatusCode::OK,
+                "text/event-stream",
+                large.clone()
+            )),
+            None
+        );
+        assert_eq!(
+            large_json_candidate(&response(
+                StatusCode::OK,
+                "application/octet-stream",
+                large.clone()
+            )),
+            None
+        );
+        let already_encoded = Response::builder()
+            .status(StatusCode::OK)
+            .header(CONTENT_TYPE, "application/json")
+            .header(CONTENT_ENCODING, "gzip")
+            .body(Body::from(large.clone()))
+            .unwrap();
+        assert_eq!(large_json_candidate(&already_encoded), None);
+        let streaming = Response::builder()
+            .status(StatusCode::OK)
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from_stream(futures_util::stream::iter(vec![
+                Ok::<_, std::io::Error>(axum::body::Bytes::from(large)),
+            ])))
+            .unwrap();
+        assert_eq!(large_json_candidate(&streaming), None);
     }
 }
