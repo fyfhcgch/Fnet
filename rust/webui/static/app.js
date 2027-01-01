@@ -382,6 +382,17 @@
       text_tool_output_label: "输出结果",
       text_tool_output_ph: "结果会显示在这里",
       text_tool_copy: "复制结果", text_tool_swap: "交换输入/输出", text_tool_clear: "清空",
+      text_tool_load: "载入文件",
+      text_tool_load_aria: "载入文件（最大 2 MiB）",
+      text_tool_download: "下载结果",
+      text_tool_download_aria: "下载结果（UTF-8 文本文件）",
+      text_tool_downloaded: "结果已下载",
+      text_tool_download_empty: "还没有可下载的结果",
+      text_tool_file_loading: "正在读取文件…",
+      text_tool_file_loaded: "已载入文件：{name}",
+      text_tool_err_file_too_large: "文件过大：{size}（{bytes} 字节），最大支持 {limit}",
+      text_tool_err_file_utf8: "文件不是有效的 UTF-8 文本",
+      text_tool_err_file_read: "读取文件失败：{error}",
       text_tool_copied: "结果已复制",
       text_tool_copy_failed: "复制失败，请手动选择文本",
       text_tool_copy_empty: "还没有可复制的结果",
@@ -942,6 +953,17 @@
       text_tool_output_label: "Output",
       text_tool_output_ph: "Result appears here",
       text_tool_copy: "Copy result", text_tool_swap: "Swap input/output", text_tool_clear: "Clear",
+      text_tool_load: "Load file",
+      text_tool_load_aria: "Load file (max 2 MiB)",
+      text_tool_download: "Download result",
+      text_tool_download_aria: "Download result (UTF-8 text file)",
+      text_tool_downloaded: "Result downloaded",
+      text_tool_download_empty: "Nothing to download yet",
+      text_tool_file_loading: "Reading file…",
+      text_tool_file_loaded: "Loaded file: {name}",
+      text_tool_err_file_too_large: "File is too large: {size} ({bytes} bytes); maximum is {limit}",
+      text_tool_err_file_utf8: "File is not valid UTF-8 text",
+      text_tool_err_file_read: "Failed to read file: {error}",
       text_tool_copied: "Result copied",
       text_tool_copy_failed: "Copy failed; select the text manually",
       text_tool_copy_empty: "Nothing to copy yet",
@@ -9345,6 +9367,7 @@
 
   /* ---------------------------------------------------------- text tools */
   const TEXT_TOOLS = ["base64", "url", "hex", "rot13", "json", "sha1", "sha256"];
+  const TEXT_TOOL_MAX_FILE_BYTES = 2 * 1024 * 1024;
   const TEXT_TOOL_OPS = {
     base64: ["encode", "decode"],
     url: ["encode", "decode"],
@@ -9745,9 +9768,11 @@
     }
     const copy = $("#text-tool-copy");
     const swap = $("#text-tool-swap");
+    const download = $("#text-tool-download");
     const hasResult = typeof state.textToolResult === "string" && !state.textToolError;
     if (copy) copy.disabled = !hasResult;
     if (swap) swap.disabled = !hasResult;
+    if (download) download.disabled = !hasResult;
     renderTextToolOutput();
   }
 
@@ -9868,6 +9893,120 @@
     if (input) input.focus();
   }
 
+  function textToolDownloadFilename(tool, now = new Date()) {
+    const safeTool = TEXT_TOOLS.includes(tool) ? tool : "base64";
+    const stamp = now.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+    return `fnet-text-${safeTool}-${stamp}.txt`;
+  }
+
+  function textToolFileSize(bytes) {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+  }
+
+  function textToolStatus(message) {
+    const status = $("#text-tool-status");
+    if (status) status.textContent = message || "";
+  }
+
+  let textToolFileReturnFocus = false;
+
+  function setTextToolFileBusy(busy) {
+    const load = $("#text-tool-load");
+    if (!load) return;
+    if (busy) {
+      textToolFileReturnFocus = document.activeElement === load;
+      load.disabled = true;
+      load.setAttribute("aria-busy", "true");
+      return;
+    }
+    load.disabled = false;
+    load.removeAttribute("aria-busy");
+    if (textToolFileReturnFocus && document.activeElement !== load) {
+      load.focus({ preventScroll: true });
+    }
+    textToolFileReturnFocus = false;
+  }
+
+  let textToolFileSeq = 0;
+
+  async function loadTextToolFile(file) {
+    if (!file) return;
+    const input = $("#text-tool-input");
+    if (file.size > TEXT_TOOL_MAX_FILE_BYTES) {
+      const message = formatMessage("text_tool_err_file_too_large", {
+        size: textToolFileSize(file.size),
+        bytes: file.size,
+        limit: textToolFileSize(TEXT_TOOL_MAX_FILE_BYTES),
+      });
+      toast(message, "error", 6000);
+      textToolStatus(message);
+      return;
+    }
+    const seq = ++textToolFileSeq;
+    setTextToolFileBusy(true);
+    textToolStatus(t("text_tool_file_loading"));
+    let focusInput = false;
+    try {
+      let buffer;
+      try {
+        buffer = await file.arrayBuffer();
+      } catch (error) {
+        if (seq !== textToolFileSeq) return;
+        const message = formatMessage("text_tool_err_file_read", {
+          error: String((error && error.message) || error),
+        });
+        toast(message, "error", 6000);
+        textToolStatus(message);
+        return;
+      }
+      if (seq !== textToolFileSeq) return;
+      if (buffer.byteLength > TEXT_TOOL_MAX_FILE_BYTES) {
+        const message = formatMessage("text_tool_err_file_too_large", {
+          size: textToolFileSize(buffer.byteLength),
+          bytes: buffer.byteLength,
+          limit: textToolFileSize(TEXT_TOOL_MAX_FILE_BYTES),
+        });
+        toast(message, "error", 6000);
+        textToolStatus(message);
+        return;
+      }
+      let text;
+      try {
+        text = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
+      } catch (error) {
+        const message = t("text_tool_err_file_utf8");
+        toast(message, "error", 6000);
+        textToolStatus(message);
+        return;
+      }
+      if (input) input.value = text;
+      state.textToolSeq += 1;
+      state.textToolBusy = false;
+      resetTextToolOutput();
+      const message = formatMessage("text_tool_file_loaded", { name: file.name || "" });
+      textToolStatus(message);
+      toast(message, "good", 2400);
+      focusInput = true;
+    } finally {
+      if (seq === textToolFileSeq) setTextToolFileBusy(false);
+    }
+    if (focusInput && input) input.focus();
+  }
+
+  function downloadTextTool() {
+    if (typeof state.textToolResult !== "string" || state.textToolError) {
+      toast(t("text_tool_download_empty"), "warn", 2000);
+      return;
+    }
+    const tool = TEXT_TOOLS.includes(state.textTool) ? state.textTool : "base64";
+    downloadText(textToolDownloadFilename(tool), state.textToolResult, "text/plain;charset=utf-8");
+    const message = t("text_tool_downloaded");
+    textToolStatus(message);
+    toast(message, "good", 1600);
+  }
+
   function bindTextTools() {
     $$(".text-tool-tab").forEach((button) => {
       button.addEventListener("click", () => selectTextTool(button.dataset.textTool));
@@ -9883,6 +10022,18 @@
     if (swap) swap.addEventListener("click", swapTextTool);
     const clear = $("#text-tool-clear");
     if (clear) clear.addEventListener("click", clearTextTool);
+    const load = $("#text-tool-load");
+    const fileInput = $("#text-tool-file");
+    if (load && fileInput) {
+      load.addEventListener("click", () => fileInput.click());
+      fileInput.addEventListener("change", () => {
+        const file = fileInput.files && fileInput.files[0];
+        fileInput.value = "";
+        loadTextToolFile(file);
+      });
+    }
+    const download = $("#text-tool-download");
+    if (download) download.addEventListener("click", downloadTextTool);
     const input = $("#text-tool-input");
     if (input) {
       input.addEventListener("keydown", (event) => {
