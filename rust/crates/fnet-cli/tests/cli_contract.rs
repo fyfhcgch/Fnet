@@ -1024,6 +1024,14 @@ fn mcp_stdio_cli_handles_initialize_tools_and_analyze() {
             "jsonrpc": "2.0", "id": 15, "method": "tools/call",
             "params": {"name": "get_log", "arguments": {"limit": 100}}
         }),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 16, "method": "tools/call",
+            "params": {"name": "list_artifacts", "arguments": {}}
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 17, "method": "tools/call",
+            "params": {"name": "get_artifact", "arguments": {"path": "report.txt"}}
+        }),
     ];
     let mut child = Command::new(env!("CARGO_BIN_EXE_fnet"))
         .current_dir(repo_root())
@@ -1089,7 +1097,9 @@ fn mcp_stdio_cli_handles_initialize_tools_and_analyze() {
             "get_annotations",
             "set_annotation",
             "get_stats",
-            "get_log"
+            "get_log",
+            "list_artifacts",
+            "get_artifact"
         ]
     );
 
@@ -1230,4 +1240,31 @@ fn mcp_stdio_cli_handles_initialize_tools_and_analyze() {
             && line["level"].is_string()
             && line["tag"].is_string()
             && line["text"].is_string()));
+
+    let artifacts: Value = serde_json::from_str(
+        by_id(16)["result"]["content"][0]["text"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(by_id(16)["result"]["isError"], false);
+    assert_eq!(artifacts, by_id(16)["result"]["structuredContent"]);
+    assert_eq!(artifacts["ok"], true, "{artifacts}");
+    assert_eq!(artifacts["job_id"], job_id);
+    assert!(artifacts["artifacts"].is_array(), "{artifacts}");
+
+    let artifact: Value = serde_json::from_str(
+        by_id(17)["result"]["content"][0]["text"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(by_id(17)["result"]["isError"], false);
+    assert_eq!(artifact, by_id(17)["result"]["structuredContent"]);
+    assert_eq!(artifact["ok"], true, "{artifact}");
+    assert_eq!(artifact["job_id"], job_id);
+    assert_eq!(artifact["path"], "report.txt");
+    assert_eq!(artifact["name"], "report.txt");
+    assert_eq!(artifact["encoding"], "text");
+    assert_eq!(artifact["truncated"], false);
+    assert!(artifact["content"]
+        .as_str()
+        .unwrap()
+        .contains("Fnet 分析报告"));
 }
