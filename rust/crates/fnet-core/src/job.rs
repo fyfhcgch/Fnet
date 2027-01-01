@@ -4368,12 +4368,12 @@ mod tests {
         let id = job.lock().id.clone();
         manager.start(job.clone());
         for _ in 0..400 {
-            if PAUSE_STARTED.load(Ordering::SeqCst) >= 1 {
+            if PAUSE_STARTED.load(Ordering::SeqCst) >= 2 {
                 break;
             }
             thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(PAUSE_STARTED.load(Ordering::SeqCst) >= 1);
+        assert!(PAUSE_STARTED.load(Ordering::SeqCst) >= 2);
         assert!(manager.pause(&id));
         for _ in 0..400 {
             if job.lock().status == "paused" {
@@ -4461,11 +4461,12 @@ mod tests {
         let id = job.lock().id.clone();
         manager.start(job.clone());
         for _ in 0..400 {
-            if PAUSE_STARTED.load(Ordering::SeqCst) >= 1 {
+            if PAUSE_STARTED.load(Ordering::SeqCst) >= 2 {
                 break;
             }
             thread::sleep(std::time::Duration::from_millis(5));
         }
+        assert!(PAUSE_STARTED.load(Ordering::SeqCst) >= 2);
         assert!(manager.pause(&id));
         for _ in 0..400 {
             if job.lock().status == "paused" {
