@@ -9,18 +9,6 @@ use regex::Regex;
 
 pub const MAX_LOG_LINES: usize = 1200;
 
-fn missing_protocols(
-    ctx: &FeatureContext,
-    display_filter: &str,
-    extra: Option<&[String]>,
-) -> Option<Vec<String>> {
-    if extra.map(|items| !items.is_empty()).unwrap_or(false) || display_filter.is_empty() {
-        return None;
-    }
-    let tshark = ctx.tshark.as_ref()?;
-    tshark.filter_missing_protocols(&ctx.pcap, display_filter, Some(&ctx.cancel))
-}
-
 pub fn tshark_rows(
     ctx: &FeatureContext,
     fields: &[String],
@@ -28,38 +16,82 @@ pub fn tshark_rows(
     limit: usize,
     extra: Option<&[String]>,
 ) -> Vec<Vec<String>> {
+    tshark_rows_checked(ctx, fields, display_filter, display_filter, limit, extra).rows
+}
+
+pub(crate) struct CheckedRows {
+    pub rows: Vec<Vec<String>>,
+    pub missing: Vec<String>,
+    pub source_missing: bool,
+}
+
+/// Run a tshark field query with protocol prefiltering and return the rows
+/// plus any missing protocols.  ``protocol_filter`` drives the skip decision
+/// and message; it differs from ``display_filter`` for derived queries.
+pub(crate) fn tshark_rows_checked(
+    ctx: &FeatureContext,
+    fields: &[String],
+    display_filter: &str,
+    protocol_filter: &str,
+    limit: usize,
+    extra: Option<&[String]>,
+) -> CheckedRows {
     if ctx.tshark.is_none() {
         ctx.report("该功能需要 tshark，请先安装 Wireshark/tshark", "error");
-        return Vec::new();
+        return CheckedRows {
+            rows: Vec::new(),
+            missing: Vec::new(),
+            source_missing: false,
+        };
     }
     if ctx.check_cancel().is_err() {
-        return Vec::new();
+        return CheckedRows {
+            rows: Vec::new(),
+            missing: Vec::new(),
+            source_missing: false,
+        };
     }
     let scoped_filter = ctx.scoped_display_filter(display_filter);
-    if let Some(missing) = missing_protocols(ctx, &scoped_filter, extra) {
-        if !missing.is_empty() {
-            ctx.report(
-                &format!("抓包中未出现 {} 协议，跳过", protocol_label(&missing)),
-                "info",
-            );
-            let _ = ctx.check_cancel();
-            return Vec::new();
-        }
-    }
+    let scoped_protocol = if protocol_filter == display_filter {
+        scoped_filter.clone()
+    } else {
+        ctx.scoped_display_filter(protocol_filter)
+    };
     let tshark = ctx.tshark.as_ref().unwrap();
-    let mut rows = tshark.fields(
+    let checked = tshark.fields_with_protocol_check(
         &ctx.pcap,
         fields,
         &scoped_filter,
+        &scoped_protocol,
         extra,
         Some(&ctx.cancel),
         false,
     );
+    if !checked.missing.is_empty() {
+        ctx.report(
+            &format!(
+                "抓包中未出现 {} 协议，跳过",
+                protocol_label(&checked.missing)
+            ),
+            "info",
+        );
+        let _ = ctx.check_cancel();
+        return CheckedRows {
+            rows: Vec::new(),
+            missing: checked.missing,
+            source_missing: checked.source_missing,
+        };
+    }
     let _ = ctx.check_cancel();
+    let mut rows = checked.rows;
     if rows.len() > limit {
         rows.truncate(limit);
     }
-    rows
+    CheckedRows {
+        rows,
+        missing: Vec::new(),
+        source_missing: false,
+    }
 }
 
 fn whitespace_re() -> &'static Regex {

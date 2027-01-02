@@ -33,6 +33,8 @@ pub const DEFAULT_CACHE_TTL_DAYS: u64 = 14;
 pub const DEFAULT_MEMORY_CACHE_MB: u64 = 32;
 pub const DEFAULT_MEMORY_CACHE_ENTRIES: usize = 256;
 pub const DEFAULT_PROTOCOL_CACHE_ENTRIES: usize = 16;
+const PREFILTER_OVERLAP_MAX_BYTES: u64 = 8 * 1024 * 1024;
+const LEGACY_REMOVED_FIELDS: &[&str] = &["ntlmssp.ntlmauthenticate", "ntlmssp.ntlmchallenge"];
 const CACHE_PRUNE_INTERVAL: f64 = 300.0;
 static CACHE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 const OBJECTS_CACHE_MAGIC: &[u8; 8] = b"FNETOBJ1";
@@ -739,10 +741,22 @@ struct MemCacheInner {
     skipped: u64,
 }
 
+struct ProbeOverlapClaim<'a> {
+    cache: &'a TSharkMemoryCache,
+    key: String,
+}
+
+impl Drop for ProbeOverlapClaim<'_> {
+    fn drop(&mut self) {
+        self.cache.release_probe_overlap(&self.key);
+    }
+}
+
 /// Thread-safe, byte/entry bounded LRU for one job's tshark results.
 pub struct TSharkMemoryCache {
     inner: Mutex<MemCacheInner>,
     gates: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    probe_overlap: Mutex<HashMap<String, usize>>,
 }
 
 impl TSharkMemoryCache {
@@ -770,6 +784,28 @@ impl TSharkMemoryCache {
                 skipped: 0,
             }),
             gates: Mutex::new(HashMap::new()),
+            probe_overlap: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub(crate) fn try_claim_probe_overlap(&self, key: &str) -> bool {
+        const MAX_PROBE_OVERLAPS: usize = 2;
+        let mut claims = self.probe_overlap.lock();
+        let count = claims.entry(key.to_string()).or_insert(0);
+        if *count >= MAX_PROBE_OVERLAPS {
+            return false;
+        }
+        *count += 1;
+        true
+    }
+
+    pub(crate) fn release_probe_overlap(&self, key: &str) {
+        let mut claims = self.probe_overlap.lock();
+        if let Some(count) = claims.get_mut(key) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                claims.remove(key);
+            }
         }
     }
 
@@ -1593,6 +1629,35 @@ fn sha256_hex(text: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
+#[derive(Default)]
+struct CapturedLogSink {
+    entries: Mutex<Vec<(String, String)>>,
+}
+
+impl CapturedLogSink {
+    fn replay(&self, sink: &dyn LogSink) {
+        let entries = std::mem::take(&mut *self.entries.lock());
+        for (text, level) in entries {
+            sink.log(&text, &level);
+        }
+    }
+}
+
+impl LogSink for CapturedLogSink {
+    fn log(&self, text: &str, level: &str) {
+        self.entries
+            .lock()
+            .push((text.to_string(), level.to_string()));
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct PrefilteredFields {
+    pub rows: Vec<Vec<String>>,
+    pub missing: Vec<String>,
+    pub source_missing: bool,
+}
+
 #[derive(Clone)]
 pub struct TShark {
     pub path: String,
@@ -1683,6 +1748,46 @@ impl TShark {
         }
     }
 
+    fn protocols_args(&self, pcap: &str) -> Vec<String> {
+        vec![
+            self.path.clone(),
+            "-r".into(),
+            pcap.to_string(),
+            "-q".into(),
+            "-z".into(),
+            "io,phs".into(),
+        ]
+    }
+
+    fn protocol_cache_key(pcap: &str) -> String {
+        let identity = Self::file_identity(pcap);
+        format!("{}\n{}\n{}", identity.0, identity.1, identity.2)
+    }
+
+    fn cached_protocols(
+        &self,
+        pcap: &str,
+        cancel: Option<&CancelToken>,
+    ) -> Option<Option<HashSet<String>>> {
+        let path = Path::new(pcap);
+        if fs::metadata(path).is_err() || !path.is_file() {
+            return Some(None);
+        }
+        if cancel.map(|token| token.is_set()).unwrap_or(false) {
+            return Some(None);
+        }
+        let key = Self::protocol_cache_key(pcap);
+        if let Some(value) = self.memory_cache.get_protocols(&key) {
+            return Some(value);
+        }
+        let cache_path = self.cache_path(&self.protocols_args(pcap))?;
+        let text = Self::read_cache(&cache_path)?;
+        let value = parse_protocol_hierarchy(&text)?;
+        self.memory_cache
+            .put_protocols(&key, Some(value.clone()));
+        Some(Some(value))
+    }
+
     pub fn protocols(
         &self,
         pcap: &str,
@@ -1698,8 +1803,7 @@ impl TShark {
         if cancel.map(|token| token.is_set()).unwrap_or(false) {
             return None;
         }
-        let identity = Self::file_identity(pcap);
-        let key = format!("{}\n{}\n{}", identity.0, identity.1, identity.2);
+        let key = Self::protocol_cache_key(pcap);
         if let Some(value) = self.memory_cache.get_protocols(&key) {
             return value;
         }
@@ -1711,23 +1815,11 @@ impl TShark {
         if cancel.map(|token| token.is_set()).unwrap_or(false) {
             return None;
         }
-        let args = vec![
-            self.path.clone(),
-            "-r".into(),
-            pcap.to_string(),
-            "-q".into(),
-            "-z".into(),
-            "io,phs".into(),
-        ];
-        let cache_path = self.cache_path(&args);
-        if let Some(path) = &cache_path {
-            if let Some(text) = Self::read_cache(path) {
-                if let Some(value) = parse_protocol_hierarchy(&text) {
-                    self.memory_cache.put_protocols(&key, Some(value.clone()));
-                    return Some(value);
-                }
-            }
+        if let Some(value) = self.cached_protocols(pcap, cancel) {
+            return value;
         }
+        let args = self.protocols_args(pcap);
+        let cache_path = self.cache_path(&args);
         let _permit = self.limiter.acquire();
         let (code, out) = self.run_tshark(&args, cancel);
         drop(_permit);
@@ -1746,12 +1838,7 @@ impl TShark {
         value
     }
 
-    pub fn filter_missing_protocols(
-        &self,
-        pcap: &str,
-        display_filter: &str,
-        cancel: Option<&CancelToken>,
-    ) -> Option<Vec<String>> {
+    fn protocol_formula(&self, display_filter: &str) -> Option<Node> {
         if !self.protocol_prefilter || display_filter.is_empty() {
             return None;
         }
@@ -1759,14 +1846,30 @@ impl TShark {
         let mut needed = HashSet::new();
         formula_protocols(&formula, &mut needed);
         if needed.is_empty() {
-            return None;
+            None
+        } else {
+            Some(formula)
         }
-        let present = self.protocols(pcap, cancel)?;
-        if !filter_definitely_false(&formula, &present) {
-            return None;
+    }
+
+    fn missing_protocols_for(formula: &Node, present: &HashSet<String>) -> Vec<String> {
+        if !filter_definitely_false(formula, present) {
+            return Vec::new();
         }
         let mut missing = Vec::new();
-        filter_missing_protocols(&formula, &present, &mut missing);
+        filter_missing_protocols(formula, present, &mut missing);
+        missing
+    }
+
+    pub fn filter_missing_protocols(
+        &self,
+        pcap: &str,
+        display_filter: &str,
+        cancel: Option<&CancelToken>,
+    ) -> Option<Vec<String>> {
+        let formula = self.protocol_formula(display_filter)?;
+        let present = self.protocols(pcap, cancel)?;
+        let missing = Self::missing_protocols_for(&formula, &present);
         if missing.is_empty() {
             None
         } else {
@@ -2453,7 +2556,185 @@ impl TShark {
         cancel: Option<&CancelToken>,
         two_pass: bool,
     ) -> Vec<Vec<String>> {
+        self.fields_inner(pcap, fields, display_filter, extra, cancel, two_pass, None)
+    }
+
+    /// Run a field query with protocol prefiltering.  On small captures the
+    /// protocol hierarchy probe overlaps the query; if the probe reports
+    /// missing protocols, the query rows and their log output are discarded
+    /// and the missing protocol names are returned.  ``protocol_filter`` is
+    /// the filter whose protocols gate the query (it differs from
+    /// ``display_filter`` for derived queries whose skip message follows the
+    /// original filter).
+    #[allow(clippy::too_many_arguments)]
+    pub fn fields_with_protocol_check(
+        &self,
+        pcap: &str,
+        fields: &[String],
+        display_filter: &str,
+        protocol_filter: &str,
+        extra: Option<&[String]>,
+        cancel: Option<&CancelToken>,
+        two_pass: bool,
+    ) -> PrefilteredFields {
         if cancel.map(|token| token.is_set()).unwrap_or(false) {
+            return PrefilteredFields::default();
+        }
+        let extra_slice = extra.unwrap_or(&[]);
+        let (primary_formula, source_formula) = if extra_slice.is_empty() && !two_pass {
+            let primary = self.protocol_formula(protocol_filter);
+            let source = if display_filter == protocol_filter {
+                None
+            } else {
+                self.protocol_formula(display_filter)
+            };
+            (primary, source)
+        } else {
+            (None, None)
+        };
+        if primary_formula.is_none() && source_formula.is_none() {
+            return PrefilteredFields {
+                rows: self.fields(pcap, fields, display_filter, extra, cancel, two_pass),
+                missing: Vec::new(),
+                source_missing: false,
+            };
+        }
+        let missing_for = |present: Option<&HashSet<String>>| -> (Vec<String>, bool) {
+            if let (Some(formula), Some(present)) = (&primary_formula, present) {
+                let missing = Self::missing_protocols_for(formula, present);
+                if !missing.is_empty() {
+                    return (missing, false);
+                }
+            }
+            if let (Some(formula), Some(present)) = (&source_formula, present) {
+                let missing = Self::missing_protocols_for(formula, present);
+                if !missing.is_empty() {
+                    return (missing, true);
+                }
+            }
+            (Vec::new(), false)
+        };
+        if let Some(known) = self.cached_protocols(pcap, cancel) {
+            let (missing, source_missing) = missing_for(known.as_ref());
+            if !missing.is_empty() {
+                return PrefilteredFields {
+                    rows: Vec::new(),
+                    missing,
+                    source_missing,
+                };
+            }
+            return PrefilteredFields {
+                rows: self.fields(pcap, fields, display_filter, extra, cancel, two_pass),
+                missing: Vec::new(),
+                source_missing: false,
+            };
+        }
+        let size = fs::metadata(pcap).map(|meta| meta.len()).unwrap_or(0);
+        if size > PREFILTER_OVERLAP_MAX_BYTES {
+            let present = self.protocols(pcap, cancel);
+            let (missing, source_missing) = missing_for(present.as_ref());
+            if !missing.is_empty() {
+                return PrefilteredFields {
+                    rows: Vec::new(),
+                    missing,
+                    source_missing,
+                };
+            }
+            return PrefilteredFields {
+                rows: self.fields(pcap, fields, display_filter, extra, cancel, two_pass),
+                missing: Vec::new(),
+                source_missing: false,
+            };
+        }
+        let protocol_key = Self::protocol_cache_key(pcap);
+        if !self.memory_cache.try_claim_probe_overlap(&protocol_key) {
+            let present = self.protocols(pcap, cancel);
+            let (missing, source_missing) = missing_for(present.as_ref());
+            if !missing.is_empty() {
+                return PrefilteredFields {
+                    rows: Vec::new(),
+                    missing,
+                    source_missing,
+                };
+            }
+            return PrefilteredFields {
+                rows: self.fields(pcap, fields, display_filter, extra, cancel, two_pass),
+                missing: Vec::new(),
+                source_missing: false,
+            };
+        }
+        let _claim = ProbeOverlapClaim {
+            cache: self.memory_cache.as_ref(),
+            key: protocol_key,
+        };
+        let captured = Arc::new(CapturedLogSink::default());
+        let abort = CancelToken::new();
+        let mut speculative = self.clone();
+        speculative.protocol_prefilter = false;
+        speculative.log_sink = Some(captured.clone());
+        let (present, rows) = std::thread::scope(|scope| {
+            let probe = scope.spawn(|| {
+                let present = self.protocols(pcap, cancel);
+                if let Some(set) = &present {
+                    let primary_missing = primary_formula
+                        .as_ref()
+                        .map(|formula| !Self::missing_protocols_for(formula, set).is_empty())
+                        .unwrap_or(false);
+                    let source_missing = source_formula
+                        .as_ref()
+                        .map(|formula| !Self::missing_protocols_for(formula, set).is_empty())
+                        .unwrap_or(false);
+                    if primary_missing || source_missing {
+                        abort.set();
+                    }
+                }
+                present
+            });
+            let rows = speculative.fields_inner(
+                pcap,
+                fields,
+                display_filter,
+                extra,
+                cancel,
+                two_pass,
+                Some(&abort),
+            );
+            let present = probe.join().unwrap_or(None);
+            (present, rows)
+        });
+        let (missing, source_missing) = missing_for(present.as_ref());
+        if !missing.is_empty() {
+            return PrefilteredFields {
+                rows: Vec::new(),
+                missing,
+                source_missing,
+            };
+        }
+        if let Some(sink) = &self.log_sink {
+            captured.replay(sink.as_ref());
+        }
+        PrefilteredFields {
+            rows,
+            missing: Vec::new(),
+            source_missing: false,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fields_inner(
+        &self,
+        pcap: &str,
+        fields: &[String],
+        display_filter: &str,
+        extra: Option<&[String]>,
+        cancel: Option<&CancelToken>,
+        two_pass: bool,
+        abort: Option<&CancelToken>,
+    ) -> Vec<Vec<String>> {
+        if cancel.map(|token| token.is_set()).unwrap_or(false) {
+            return Vec::new();
+        }
+        if abort.map(|token| token.is_set()).unwrap_or(false) {
             return Vec::new();
         }
         let identity = Self::file_identity(pcap);
@@ -2480,17 +2761,34 @@ impl TShark {
         // Cold field table: run the query directly with all requested fields.
         // Unsupported field names are reported by tshark on failure and
         // dropped before retrying; the full field listing is only loaded when
-        // that fallback cannot identify them.
+        // that fallback cannot identify them.  Fields removed from modern
+        // Wireshark are dropped up front so the first query succeeds.
         let mut invalid: HashSet<String> = self.load_invalid_fields();
+        let legacy_added: Vec<String> = fields
+            .iter()
+            .filter(|name| {
+                LEGACY_REMOVED_FIELDS.contains(&name.as_str()) && !invalid.contains(*name)
+            })
+            .cloned()
+            .collect();
+        for name in &legacy_added {
+            invalid.insert(name.clone());
+        }
         let (mut queried, mut dropped) = Self::split_invalid_fields(fields, &invalid);
-        if !dropped.is_empty() {
+        let mut legacy_pending = !legacy_added.is_empty();
+        let mut logged_dropped = false;
+        if !dropped.is_empty() && legacy_added.is_empty() {
             self.log_unsupported_fields(&dropped);
+            logged_dropped = true;
             if queried.is_empty() {
                 return Vec::new();
             }
         }
         let mut known_fallback = false;
         loop {
+            if abort.map(|token| token.is_set()).unwrap_or(false) {
+                return Vec::new();
+            }
             let attempt = self.fields_attempt(
                 &identity,
                 pcap,
@@ -2503,7 +2801,15 @@ impl TShark {
                 two_pass,
             );
             match attempt {
-                FieldsAttempt::Rows(rows) => return rows,
+                FieldsAttempt::Rows(rows) => {
+                    if !dropped.is_empty() && !logged_dropped {
+                        if legacy_pending {
+                            self.record_invalid_fields(&legacy_added);
+                        }
+                        self.log_unsupported_fields(&dropped);
+                    }
+                    return rows;
+                }
                 FieldsAttempt::Failed {
                     code,
                     stderr,
@@ -2511,18 +2817,35 @@ impl TShark {
                     timed_out,
                 } => {
                     if timed_out {
+                        if !dropped.is_empty() && !logged_dropped {
+                            if legacy_pending {
+                                self.record_invalid_fields(&legacy_added);
+                            }
+                            self.log_unsupported_fields(&dropped);
+                        }
                         self.log_fields_failure(code, &stderr, saw_output);
+                        return Vec::new();
+                    }
+                    if abort.map(|token| token.is_set()).unwrap_or(false) {
                         return Vec::new();
                     }
                     let rejected = Self::invalid_fields_from_stderr(&queried, &stderr);
                     if !rejected.is_empty() {
-                        self.record_invalid_fields(&rejected);
+                        if legacy_pending {
+                            let mut combined = legacy_added.clone();
+                            combined.extend(rejected.iter().cloned());
+                            self.record_invalid_fields(&combined);
+                            legacy_pending = false;
+                        } else {
+                            self.record_invalid_fields(&rejected);
+                        }
                         invalid.extend(rejected);
                         let (next_queried, next_dropped) =
                             Self::split_invalid_fields(fields, &invalid);
                         queried = next_queried;
                         dropped = next_dropped;
                         self.log_unsupported_fields(&dropped);
+                        logged_dropped = true;
                         if queried.is_empty() {
                             return Vec::new();
                         }
@@ -2537,11 +2860,18 @@ impl TShark {
                             queried = next_queried;
                             dropped = next_dropped;
                             self.log_unsupported_fields(&dropped);
+                            logged_dropped = true;
                             if queried.is_empty() {
                                 return Vec::new();
                             }
                             continue;
                         }
+                    }
+                    if !dropped.is_empty() && !logged_dropped {
+                        if legacy_pending {
+                            self.record_invalid_fields(&legacy_added);
+                        }
+                        self.log_unsupported_fields(&dropped);
                     }
                     self.log_fields_failure(code, &stderr, saw_output);
                     return Vec::new();
@@ -2865,6 +3195,95 @@ impl TShark {
             }
         }
         result
+    }
+
+    /// Export protocol objects with protocol prefiltering.  On small captures
+    /// the hierarchy probe overlaps the export; when the capture lacks the
+    /// protocol (or an alias), the exported directory is reset to empty and
+    /// `true` is returned so the caller can emit the skip messages.
+    pub fn export_objects_with_protocol_check(
+        &self,
+        pcap: &str,
+        protocol: &str,
+        directory: &Path,
+        cancel: Option<&CancelToken>,
+    ) -> (i32, String, bool) {
+        let key = protocol.to_lowercase();
+        let aliases: Vec<String> = {
+            let known = export_protocol_aliases(&key);
+            if known.is_empty() {
+                vec![key.clone()]
+            } else {
+                known.into_iter().map(str::to_string).collect()
+            }
+        };
+        let missing_for = |present: &HashSet<String>| -> bool {
+            !aliases.iter().any(|name| present.contains(name))
+        };
+        if !self.protocol_prefilter {
+            let (code, out) = self.export_objects(pcap, protocol, directory, cancel);
+            return (code, out, false);
+        }
+        if cancel.map(|token| token.is_set()).unwrap_or(false) {
+            let _ = fs::create_dir_all(directory);
+            return (0, String::new(), false);
+        }
+        if let Some(known) = self.cached_protocols(pcap, cancel) {
+            if let Some(present) = &known {
+                if missing_for(present) {
+                    return (0, String::new(), true);
+                }
+            }
+            let (code, out) = self.export_objects(pcap, protocol, directory, cancel);
+            return (code, out, false);
+        }
+        let size = fs::metadata(pcap).map(|meta| meta.len()).unwrap_or(0);
+        if size > PREFILTER_OVERLAP_MAX_BYTES {
+            if let Some(present) = self.protocols(pcap, cancel) {
+                if missing_for(&present) {
+                    return (0, String::new(), true);
+                }
+            }
+            let (code, out) = self.export_objects(pcap, protocol, directory, cancel);
+            return (code, out, false);
+        }
+        let protocol_key = Self::protocol_cache_key(pcap);
+        if !self.memory_cache.try_claim_probe_overlap(&protocol_key) {
+            if let Some(present) = self.protocols(pcap, cancel) {
+                if missing_for(&present) {
+                    return (0, String::new(), true);
+                }
+            }
+            let (code, out) = self.export_objects(pcap, protocol, directory, cancel);
+            return (code, out, false);
+        }
+        let _claim = ProbeOverlapClaim {
+            cache: self.memory_cache.as_ref(),
+            key: protocol_key,
+        };
+        let captured = Arc::new(CapturedLogSink::default());
+        let mut speculative = self.clone();
+        speculative.protocol_prefilter = false;
+        speculative.log_sink = Some(captured.clone());
+        let (present, exported) = std::thread::scope(|scope| {
+            let probe = scope.spawn(|| self.protocols(pcap, cancel));
+            let exported = speculative.export_objects(pcap, protocol, directory, cancel);
+            let present = probe.join().unwrap_or(None);
+            (present, exported)
+        });
+        let missing = match &present {
+            Some(present) => missing_for(present),
+            None => false,
+        };
+        if missing {
+            let _ = fs::remove_dir_all(directory);
+            let _ = fs::create_dir_all(directory);
+            return (0, String::new(), true);
+        }
+        if let Some(sink) = &self.log_sink {
+            captured.replay(sink.as_ref());
+        }
+        (exported.0, exported.1, false)
     }
 }
 
@@ -3574,6 +3993,332 @@ mod tests {
     }
 
     #[cfg(unix)]
+    struct TestLogSink {
+        lines: Mutex<Vec<(String, String)>>,
+    }
+
+    #[cfg(unix)]
+    impl LogSink for TestLogSink {
+        fn log(&self, text: &str, level: &str) {
+            self.lines
+                .lock()
+                .push((level.to_string(), text.to_string()));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fields_with_protocol_check_discards_missing_protocol_query_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let pcap = dir.path().join("cap.pcap");
+        fs::write(&pcap, b"pcap").unwrap();
+        let tool = dir.path().join("tshark");
+        let calls = dir.path().join("calls.log");
+        write_stub_script(
+            &tool,
+            &format!(
+                "echo \"$*\" >> '{calls}'\ncase \" $* \" in\n  *\" -z io,phs \"*) printf 'eth frames:1 bytes:10\\n  ip frames:1 bytes:10\\n  tcp frames:1 bytes:10\\n'; exit 0 ;;\nesac\nprintf '\"1\"\\t\"abcdefghijklmnop\"\\n'\n",
+                calls = calls.display()
+            ),
+        );
+        let cache_root = dir.path().join("cache");
+        let fields: Vec<String> = ["frame.number", "http.host"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let pcap_text = pcap.to_string_lossy().to_string();
+        let logs = Arc::new(TestLogSink {
+            lines: Mutex::new(Vec::new()),
+        });
+        let mut tshark = test_tshark(&tool, &cache_root);
+        tshark.max_field_bytes = 8;
+        tshark.log_sink = Some(logs.clone());
+        let checked = tshark.fields_with_protocol_check(
+            &pcap_text,
+            &fields,
+            "http",
+            "http",
+            None,
+            None,
+            false,
+        );
+        assert!(checked.rows.is_empty());
+        assert_eq!(checked.missing, vec!["http".to_string()]);
+        assert!(!checked.source_missing);
+        assert!(
+            logs.lines.lock().is_empty(),
+            "query logs must be dropped when protocols are missing"
+        );
+        let text = fs::read_to_string(&calls).unwrap();
+        assert_eq!(text.lines().count(), 2, "probe and query both ran: {text}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fields_with_protocol_check_replays_query_logs_when_protocol_present() {
+        let dir = tempfile::tempdir().unwrap();
+        let pcap = dir.path().join("cap.pcap");
+        fs::write(&pcap, b"pcap").unwrap();
+        let tool = dir.path().join("tshark");
+        let calls = dir.path().join("calls.log");
+        write_stub_script(
+            &tool,
+            &format!(
+                "echo \"$*\" >> '{calls}'\ncase \" $* \" in\n  *\" -z io,phs \"*) printf 'eth frames:1 bytes:10\\n  ip frames:1 bytes:10\\n  tcp frames:1 bytes:10\\n    http frames:1 bytes:10\\n'; exit 0 ;;\nesac\nprintf '\"1\"\\t\"abcdefghijklmnop\"\\n'\n",
+                calls = calls.display()
+            ),
+        );
+        let cache_root = dir.path().join("cache");
+        let fields: Vec<String> = ["frame.number", "http.host"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let pcap_text = pcap.to_string_lossy().to_string();
+        let logs = Arc::new(TestLogSink {
+            lines: Mutex::new(Vec::new()),
+        });
+        let mut tshark = test_tshark(&tool, &cache_root);
+        tshark.max_field_bytes = 8;
+        tshark.log_sink = Some(logs.clone());
+        let checked = tshark.fields_with_protocol_check(
+            &pcap_text,
+            &fields,
+            "http",
+            "http",
+            None,
+            None,
+            false,
+        );
+        assert!(checked.missing.is_empty());
+        assert_eq!(checked.rows.len(), 1);
+        assert!(checked.rows[0][1].starts_with("abcdefgh"));
+        let lines = logs.lines.lock().clone();
+        assert!(
+            lines
+                .iter()
+                .any(|(level, text)| level == "warn" && text.contains("tshark 字段长度超过")),
+            "query log must be replayed: {lines:?}"
+        );
+        assert_eq!(fs::read_to_string(&calls).unwrap().lines().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fields_with_protocol_check_reports_source_filter_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let pcap = dir.path().join("cap.pcap");
+        fs::write(&pcap, b"pcap").unwrap();
+        let tool = dir.path().join("tshark");
+        let calls = dir.path().join("calls.log");
+        write_stub_script(
+            &tool,
+            &format!(
+                "echo \"$*\" >> '{calls}'\ncase \" $* \" in\n  *\" -z io,phs \"*) printf 'eth frames:1 bytes:10\\n  ip frames:1 bytes:10\\n  tcp frames:1 bytes:10\\n    http2 frames:1 bytes:10\\n'; exit 0 ;;\nesac\nprintf '\"1\"\\t\"a.example\"\\n'\n",
+                calls = calls.display()
+            ),
+        );
+        let cache_root = dir.path().join("cache");
+        let fields: Vec<String> = ["frame.number", "http.host"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let pcap_text = pcap.to_string_lossy().to_string();
+        let logs = Arc::new(TestLogSink {
+            lines: Mutex::new(Vec::new()),
+        });
+        let mut tshark = test_tshark(&tool, &cache_root);
+        tshark.log_sink = Some(logs.clone());
+        let checked = tshark.fields_with_protocol_check(
+            &pcap_text,
+            &fields,
+            "http",
+            "http.request",
+            None,
+            None,
+            false,
+        );
+        assert!(checked.rows.is_empty());
+        assert_eq!(checked.missing, vec!["http".to_string()]);
+        assert!(checked.source_missing);
+        assert_eq!(fs::read_to_string(&calls).unwrap().lines().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_removed_fields_are_dropped_before_first_query() {
+        let dir = tempfile::tempdir().unwrap();
+        let pcap = dir.path().join("cap.pcap");
+        fs::write(&pcap, b"pcap").unwrap();
+        let tool = dir.path().join("tshark");
+        let calls = dir.path().join("calls.log");
+        write_stub_script(
+            &tool,
+            &format!(
+                "echo \"$*\" >> '{calls}'\ncase \" $* \" in\n  *\" -e ntlmssp.ntlmauthenticate \"*) printf 'tshark: Some fields invalid:\\n\\tntlmssp.ntlmauthenticate\\n' >&2; exit 1 ;;\nesac\nprintf '\"1\"\\t\"a.example\"\\n'\n",
+                calls = calls.display()
+            ),
+        );
+        let cache_root = dir.path().join("cache");
+        let fields: Vec<String> = ["frame.number", "ntlmssp.ntlmauthenticate", "http.host"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let pcap_text = pcap.to_string_lossy().to_string();
+        let logs = Arc::new(TestLogSink {
+            lines: Mutex::new(Vec::new()),
+        });
+        let mut tshark = test_tshark(&tool, &cache_root);
+        tshark.protocol_prefilter = false;
+        tshark.log_sink = Some(logs.clone());
+        let rows = tshark.fields(&pcap_text, &fields, "http", None, None, false);
+        assert_eq!(
+            rows,
+            vec![vec![
+                "1".to_string(),
+                String::new(),
+                "a.example".to_string()
+            ]]
+        );
+        let call_text = fs::read_to_string(&calls).unwrap();
+        assert_eq!(call_text.lines().count(), 1, "{call_text}");
+        assert!(!call_text.contains("ntlmssp.ntlmauthenticate"), "{call_text}");
+        let cached_invalid = fs::read_to_string(tshark.invalid_fields_cache_path()).unwrap();
+        assert_eq!(cached_invalid.trim(), "ntlmssp.ntlmauthenticate");
+        let lines = logs.lines.lock().clone();
+        assert!(
+            lines.iter().any(|(level, text)| {
+                level == "debug"
+                    && text
+                        == "tshark 不支持字段，已忽略: ntlmssp.ntlmauthenticate"
+            }),
+            "{lines:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_removed_fields_combine_with_stderr_rejections() {
+        let dir = tempfile::tempdir().unwrap();
+        let pcap = dir.path().join("cap.pcap");
+        fs::write(&pcap, b"pcap").unwrap();
+        let tool = dir.path().join("tshark");
+        let calls = dir.path().join("calls.log");
+        write_stub_script(
+            &tool,
+            &format!(
+                "echo \"$*\" >> '{calls}'\ncase \" $* \" in\n  *\" -e ntlmssp.ntlmchallenge \"*) printf 'tshark: Some fields invalid:\\n\\tntlmssp.ntlmchallenge\\n' >&2; exit 1 ;;\n  *\" -e bogus.field \"*) printf 'tshark: Some fields invalid:\\n\\tbogus.field\\n' >&2; exit 1 ;;\nesac\nprintf '\"1\"\\t\"a.example\"\\n'\n",
+                calls = calls.display()
+            ),
+        );
+        let cache_root = dir.path().join("cache");
+        let fields: Vec<String> = [
+            "frame.number",
+            "ntlmssp.ntlmchallenge",
+            "bogus.field",
+            "http.host",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let pcap_text = pcap.to_string_lossy().to_string();
+        let logs = Arc::new(TestLogSink {
+            lines: Mutex::new(Vec::new()),
+        });
+        let mut tshark = test_tshark(&tool, &cache_root);
+        tshark.protocol_prefilter = false;
+        tshark.log_sink = Some(logs.clone());
+        let rows = tshark.fields(&pcap_text, &fields, "http", None, None, false);
+        assert_eq!(
+            rows,
+            vec![vec![
+                "1".to_string(),
+                String::new(),
+                String::new(),
+                "a.example".to_string()
+            ]]
+        );
+        let call_text = fs::read_to_string(&calls).unwrap();
+        assert_eq!(call_text.lines().count(), 2, "{call_text}");
+        assert!(!call_text.contains("ntlmssp.ntlmchallenge"), "{call_text}");
+        let cached_invalid = fs::read_to_string(tshark.invalid_fields_cache_path()).unwrap();
+        assert_eq!(
+            cached_invalid.lines().collect::<Vec<_>>(),
+            vec!["bogus.field", "ntlmssp.ntlmchallenge"]
+        );
+        let lines = logs.lines.lock().clone();
+        assert!(
+            lines.iter().any(|(level, text)| {
+                level == "debug"
+                    && text
+                        == "tshark 不支持字段，已忽略: ntlmssp.ntlmchallenge, bogus.field"
+            }),
+            "{lines:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_objects_with_protocol_check_overlaps_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let pcap = dir.path().join("cap.pcap");
+        fs::write(&pcap, b"pcap").unwrap();
+        let tool = dir.path().join("tshark");
+        let calls = dir.path().join("calls.log");
+        write_stub_script(
+            &tool,
+            &format!(
+                "echo \"$*\" >> '{calls}'\ncase \" $* \" in\n  *\" -z io,phs \"*) printf 'eth frames:1 bytes:10\\n  ip frames:1 bytes:10\\n  tcp frames:1 bytes:10\\n    http frames:1 bytes:10\\n'; exit 0 ;;\nesac\nout=\"\"\nprev=\"\"\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"--export-objects\" ]; then out=\"${{a#http,}}\"; fi\n  prev=\"$a\"\ndone\nif [ -n \"$out\" ]; then mkdir -p \"$out\"; printf 'hello' > \"$out/a.txt\"; fi\nexit 0\n",
+                calls = calls.display()
+            ),
+        );
+        let cache_root = dir.path().join("cache");
+        let pcap_text = pcap.to_string_lossy().to_string();
+        let outdir = dir.path().join("out");
+        let tshark = test_tshark(&tool, &cache_root);
+        let (code, _out, missing) =
+            tshark.export_objects_with_protocol_check(&pcap_text, "http", &outdir, None);
+        assert_eq!(code, 0);
+        assert!(!missing);
+        assert_eq!(fs::read_to_string(outdir.join("a.txt")).unwrap(), "hello");
+        let call_text = fs::read_to_string(&calls).unwrap();
+        assert_eq!(call_text.lines().count(), 2, "{call_text}");
+        let (code, _out, missing) =
+            tshark.export_objects_with_protocol_check(&pcap_text, "http", &outdir, None);
+        assert_eq!(code, 0);
+        assert!(!missing);
+        assert_eq!(fs::read_to_string(&calls).unwrap().lines().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_objects_with_protocol_check_resets_dir_when_protocol_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let pcap = dir.path().join("cap.pcap");
+        fs::write(&pcap, b"pcap").unwrap();
+        let tool = dir.path().join("tshark");
+        let calls = dir.path().join("calls.log");
+        write_stub_script(
+            &tool,
+            &format!(
+                "echo \"$*\" >> '{calls}'\ncase \" $* \" in\n  *\" -z io,phs \"*) printf 'eth frames:1 bytes:10\\n  ip frames:1 bytes:10\\n  tcp frames:1 bytes:10\\n'; exit 0 ;;\nesac\nout=\"\"\nprev=\"\"\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"--export-objects\" ]; then out=\"${{a#http,}}\"; fi\n  prev=\"$a\"\ndone\nif [ -n \"$out\" ]; then mkdir -p \"$out\"; printf 'hello' > \"$out/a.txt\"; fi\nexit 0\n",
+                calls = calls.display()
+            ),
+        );
+        let cache_root = dir.path().join("cache");
+        let pcap_text = pcap.to_string_lossy().to_string();
+        let outdir = dir.path().join("out");
+        let tshark = test_tshark(&tool, &cache_root);
+        let (code, _out, missing) =
+            tshark.export_objects_with_protocol_check(&pcap_text, "http", &outdir, None);
+        assert_eq!(code, 0);
+        assert!(missing);
+        assert!(outdir.is_dir());
+        assert_eq!(fs::read_dir(&outdir).unwrap().count(), 0);
+        let call_text = fs::read_to_string(&calls).unwrap();
+        assert_eq!(call_text.lines().count(), 2, "{call_text}");
+    }
+
+    #[cfg(unix)]
     #[test]
     fn fields_cache_path_uses_tool_metadata_without_running_version() {
         let dir = tempfile::tempdir().unwrap();
@@ -3722,5 +4467,21 @@ mod tests {
         assert_eq!(third.export_objects(&pcap_text, "http", &out3, None).0, 0);
         assert_eq!(fs::read(out3.join("a.txt")).unwrap(), b"hello");
         assert_eq!(call_count(), 2);
+    }
+
+    #[test]
+    fn probe_overlap_claims_are_bounded_and_released() {
+        let cache = TSharkMemoryCache::new(0, 0);
+        let key = "cap";
+        assert!(cache.try_claim_probe_overlap(key));
+        assert!(cache.try_claim_probe_overlap(key));
+        assert!(!cache.try_claim_probe_overlap(key));
+        cache.release_probe_overlap(key);
+        assert!(cache.try_claim_probe_overlap(key));
+        cache.release_probe_overlap(key);
+        cache.release_probe_overlap(key);
+        assert!(cache.try_claim_probe_overlap(key));
+        assert!(cache.try_claim_probe_overlap(key));
+        assert!(!cache.try_claim_probe_overlap(key));
     }
 }
