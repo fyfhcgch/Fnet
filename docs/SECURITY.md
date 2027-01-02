@@ -69,7 +69,8 @@ Fnet 不会：
 
 - 所有子进程都有超时；用户取消时通过 `cancel` 事件终止进程组。
 - `tshark` 字段名冷启动直接查询，失败时从 stderr 识别被拒绝字段并剔除重试，非法
-  字段名缓存到 `cache/tshark/invalid_fields_<hash>.txt`；仅在无法识别时回退
+  字段名缓存到 `cache/tshark/invalid_fields_<hash>.txt`；现代 tshark 已移除的
+  NTLMSSP 字段会在首次查询前剔除并写入 invalid 缓存；仅在无法识别时回退
   `tshark -G fields` 校验，避免未知字段导致整条查询静默失败。
 - 外部工具缺失时功能报错并继续，不会让整个任务崩溃。
 - “在 Wireshark 中打开”只在用户点击时启动本机 Wireshark（参数数组，不经
@@ -86,8 +87,10 @@ Fnet 不会：
 - 文本/表格输出有行数上限（通常 300 行或 800 行），防止超大抓包或日志耗尽内存。
 - 上传、JSON、解码都有上限；跟随流输出上限 4 MiB 且带 120s 超时；任务输出
   写入独立目录，便于清理。WebUI“设置 → 存储与清理…”（`GET /api/maintenance`、
-  `POST /api/maintenance/clean`）可查看占用并清理 tshark 缓存或已完成/失败/取消
-  任务，保留 queued/running/paused 任务；tshark 缓存在 queued/running 任务期间
+  `POST /api/maintenance/clean`）可查看占用并清理 tshark 缓存、已完成/失败/取消
+  任务或未引用上传文件：任务清理保留 queued/running/paused；`uploads` 清理只删除
+  `<cache>/uploads` 下未被任何任务引用的已落盘普通文件，保留任务引用、`.part`、
+  符号链接及 keys/rules/tshark/任务目录；tshark 缓存在 queued/running 任务期间
   拒绝清理（409），未知 target 返回 400，接口沿用 token 与同源 Origin 校验。
 
 ## 已知限制

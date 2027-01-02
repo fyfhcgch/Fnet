@@ -62,7 +62,8 @@ FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet \
   （当前为 `text_scan.keyword_scan`）按帧区间真正并行执行，其余跨帧关联/流重组/
   解密功能保持整包，findings 与帧号与单分片一致。
 - 冷启动字段校验采用惰性策略：跳过首次 `tshark -G fields` 字段表预加载，非法字段
-  按需从 stderr 识别并缓存；小抓包多特征冷启动更快，输出契约不变。
+  按需从 stderr 识别并缓存；≤8MiB 小抓包还允许协议探测与最多 2 个字段/导出查询并发，
+  HTTP 超集派生 request/response、SQL 请求响应并发；小抓包多特征冷启动更快，输出契约不变。
 - 构建、性能基准、测试与已知差异见
   [Rust 加速版]({{ '/manual/rust/' | relative_url }})。
 
@@ -92,7 +93,7 @@ FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet \
 | `--list-features` | 列出全部功能（`*` 为默认勾选）；搭配 `--json` 输出结构化功能列表 |
 | `--list-tools` | 列出依赖的外部工具；搭配 `--json` 输出结构化工具列表 |
 | `--doctor` | 检查 tshark / java / hashcat 等环境；搭配 `--json` 输出结构化检查结果 |
-| `--clean-cache` | 按 TTL 与容量上限清理 tshark 结果缓存后退出；WebUI“设置 → 存储与清理…”提供同类清理与已完成任务清理 |
+| `--clean-cache` | 按 TTL 与容量上限清理 tshark 结果缓存后退出；WebUI“设置 → 存储与清理…”提供同类清理、已完成任务与未引用上传清理 |
 | `--version` | 显示版本 |
 | `--host` / `--port` | 仅 WebUI 模式：监听地址与端口 |
 | `--no-browser` | 仅 WebUI 模式：不自动打开浏览器 |

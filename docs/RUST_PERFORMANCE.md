@@ -1,6 +1,6 @@
 # Rust 性能基准
 
-本页记录 `fnet` 在合成输入上的实测耗时与峰值 RSS，以及 C/H/J/L/M/R/T/W/X 波性能优化的前后对比。
+本页记录 `fnet` 在合成输入上的实测耗时与峰值 RSS，以及 C/H/J/L/M/R/T/W/X/Y 波性能优化的前后对比。
 
 ## 运行环境
 
@@ -190,6 +190,41 @@ X3（#86）针对小抓包多特征冷启动：此前 `TShark::fields()` 每次�
 调用 2→1 次（总耗时 378→64 ms）。PM 在合并 X1/X2/X3 后的 master 上独立复测
 （同机 release，3 次中位）：冷 `--preset web` 595→248 ms（约 2.4x）、冷
 `checkBox_10` 478→94 ms（约 5.1x），与上表趋势一致；输出与 findings 契约不变。
+
+## Y 波小抓包二轮优化（#90）
+
+Y3（#90）在 X3 基础上继续压缩小抓包多特征冷启动的串行 critical path：
+
+- ≤8MiB 抓包允许最多 2 个字段/导出查询与 `io,phs` 协议探测并发；缺协议时丢弃
+  查询 rows/日志并重置导出目录，保留原 skip 日志与 source_missing 语义；>8MiB 保持串行。
+- 首次查询前预剔除现代 tshark 已移除的 `ntlmssp.ntlmauthenticate`/
+  `ntlmssp.ntlmchallenge` 并写入 invalid 缓存，仍输出原“tshark 不支持字段，已忽略”日志，
+  消除 `checkBox_39` 首次失败重试。
+- `http` 超集新增 `http.response` 字段，`http.request`/`http.response` 从同一超集派生
+  （需要 `frame.time_delta_displayed` 的查询仍直查）；SQL 请求/响应查询并发执行。
+
+基准（release，`tests/data/*.pcap`，独立 `FNET_HOME`，3 次中位数；子代理交错测量）：
+
+| 优化（PR） | 场景 | 优化前 | 优化后 | 提升 |
+| --- | --- | ---: | ---: | ---: |
+| 小抓包探测/查询并发（#90） | 冷 `http_ntlm --preset web` | 246 ms | 190 ms | -22.8%（tshark 调用 8→7） |
+| 小抓包探测/查询并发（#90） | 冷 `checkBox_39` | 201 ms | 81 ms | 2.48x |
+| 小抓包探测/查询并发（#90） | 冷 `checkBox_26,46`（SQL） | 210 ms | 91 ms | 2.31x |
+| 小抓包探测/查询并发（#90） | 冷 `checkBox_32`（HTTP 文件导出） | 147 ms | 85 ms | 1.73x |
+| 小抓包探测/查询并发（#90） | 冷 `checkBox_10,30,39` | 246 ms | 120 ms | 2.05x |
+| 小抓包探测/查询并发（#90） | 冷 `http_ntlm --preset web --shards 4` | 306 ms | 214 ms | 1.43x |
+| 小抓包探测/查询并发（#90） | 冷 `http_ntlm --preset web` + `feature_parallelism=1` | 554 ms | 444 ms | 1.25x |
+| 小抓包探测/查询并发（#90） | 冷 `checkBox_10` | 91 ms | 96 ms | 持平/噪声 |
+| 小抓包探测/查询并发（#90） | 暖 `http_ntlm --preset web` | 29 ms | 30 ms | 持平 |
+
+PM 合并 Y1/Y2 后在 master 上独立复测（同机 release，3 次中位）：冷 `http_ntlm --preset web`
+219→167 ms（-24%）、`checkBox_39` 188→80 ms、SQL 26/46 187→85 ms、`checkBox_32`
+133→75 ms、`checkBox_10` 88→86 ms、暖 web 28→29 ms。tradeoff：缺协议抓包
+（DNS/TLS）因探测与最多 2 个 spec query 并发，tshark 调用次数增加；实测
+`dns_arp_icmp --preset web` 75→85 ms、`tls_deep --preset web` 95→100 ms 左右
+（子代理测得 tls 97→111 ms）。21 场景 parity 中 20 场景 stdout/stderr/report/findings/
+artifacts/job log 一致，仅暖 web 全局 debug 日志的文件名哈希与并行行序不同，
+report/findings/stdout 完全一致。
 
 ## C 波优化前后对比
 

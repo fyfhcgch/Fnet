@@ -22,8 +22,10 @@ Fnet 是纯 Rust 实现的 CTF/流量取证工具（`rust/` Cargo workspace）�
    `findings.json`/`findings.csv`、`report.txt`/`.md`/`.html` 与各功能产出。
 3. **抓包功能**：通过 `fnet-features/src/common.rs` 的 `tshark_rows` / `table` /
    `csv_rows` 调用 `tshark`（冷启动直接执行字段查询，非法字段按需从 stderr 识别并缓存，
-   无法识别时回退 `-G fields`；超时重试、磁盘/内存缓存）；`checkBox_10`
-   默认使用原生流式 pcap 扫描（`text_scan.rs`），对无法精确复现的协议回退 tshark。
+   无法识别时回退 `-G fields`；现代 tshark 已移除的 NTLMSSP 字段预剔除；≤8MiB 小抓包
+   协议探测与最多 2 个字段/导出查询并发；HTTP 超集派生 request/response 与 SQL 请求
+   响应并发；超时重试、磁盘/内存缓存）；`checkBox_10` 默认使用原生流式 pcap 扫描
+   （`text_scan.rs`），对无法精确复现的协议回退 tshark。
 4. **日志功能**：`fnet-core::logfile` 解析 `.log`/`.txt`/`.jsonl`/`.csv`，不依赖
    `tshark`，日志输入默认选中 5 项日志功能（`checkBox_61`–`checkBox_65`）。
 5. **结果**：handler 用 `ctx.report` 写日志、`ctx.write_output` 落盘、`ctx.add_finding`
@@ -60,7 +62,8 @@ Fnet 是纯 Rust 实现的 CTF/流量取证工具（`rust/` Cargo workspace）�
 - `/api/health` 公开；其余 `/api/*` 要求 `X-Fnet-Token` 或 `?token=`。
 - 覆盖任务/历史/批量/上传下载/findings/报告/帧上下文/标注（含 `POST /api/annotations/batch` 批量标注，上限 1000）/规则/对比/拓扑/
   破解/解码/实时抓包/菜单动作/存储维护（`GET /api/maintenance`、
-  `POST /api/maintenance/clean`：清理 `tshark_cache` 与已完成任务，活跃任务保护）等接口，
+  `POST /api/maintenance/clean`：清理 `tshark_cache`、已完成任务与未引用上传文件，
+  活跃任务保护、保留任务引用与 `.part`）等接口，
   错误格式 `{"ok": false, "error": "..."}`。
 - 响应安全头：`X-Content-Type-Options`/`Referrer-Policy`/`X-Frame-Options`/
   `Permissions-Policy`/`Cross-Origin-Resource-Policy`/`Cross-Origin-Opener-Policy`/
@@ -77,8 +80,8 @@ Fnet 是纯 Rust 实现的 CTF/流量取证工具（`rust/` Cargo workspace）�
 
 ## 测试、CI 与容器
 
-- `cd rust && cargo test --workspace --locked`：755 项测试（core 186、features 347、
-  web 170、cli 49、bench 3），夹具位于 `tests/data/`。
+- `cd rust && cargo test --workspace --locked`：772 项测试（core 196、features 349、
+  web 175、cli 49、bench 3），夹具位于 `tests/data/`。
 - CI：ubuntu-24.04 安装 `tshark` 后运行 `cargo test --workspace --locked`、release
   构建、CLI 冒烟；macOS arm64 / Windows x86_64 job 做 release 构建与 CLI 冒烟；
   Docker job 构建镜像并冒烟 `/api/health`；标签/手动触发发布 GHCR 镜像；

@@ -61,7 +61,7 @@ WebUI 顶栏可切换中文 / English（菜单、设置、结果表、历史、�
 的结果。工具栏的“实时抓包”会枚举 `tshark -D` 的网卡，停止后可直接送入分析。
 常用快捷键：`Ctrl/Cmd+Shift+P` 打开命令面板，`Ctrl+K` 聚焦功能搜索，`Ctrl+Enter` 开始分析，`?` 打开快捷键帮助，
 `Esc` 关闭弹窗/取消拖拽；顶栏菜单、结果表头排序、时间线选桶/缩放/平移/框选与拓扑节点均支持键盘操作。
-设置菜单的“存储与清理…”可查看并清理 tshark 缓存与已完成任务。
+设置菜单的“存储与清理…”可查看并清理 tshark 缓存、已完成任务与未引用上传文件。
 WebUI 响应统一带 `X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options`、
 `Permissions-Policy` 安全头；客户端支持时静态资源与 ≥1 KiB JSON API 自动 gzip 压缩
 （`Vary: Accept-Encoding` 与按编码区分的 ETag，静态资源压缩结果有界缓存，流式/小响应/错误不压缩）；`/api/*` 与首页 `Cache-Control: no-store`，静态资源
@@ -158,8 +158,8 @@ fnet --clean-cache
 | ---------- | ---------------------------------------------------------------------------------------------------------------- |
 | 左侧功能栏 | 57 个功能按 14 个分类折叠展示，可全选/全不选；6 个场景预设（Web/凭据/C2/工控/日志/全量）一键替换勾选，最近使用快捷标签 |
 | 顶部       | 全局功能搜索、命令面板（`Ctrl/Cmd+Shift+P`）、文件/统计/设置/工具/专项功能/帮助菜单、tshark 状态、中英文切换、五套主题切换 |
-| 命令面板   | `Ctrl/Cmd+Shift+P`、顶栏按钮或帮助菜单打开；搜索并执行操作、页面导航、6 个场景预设、主题/语言切换与全部 57 个功能，支持键盘导航、最近使用与中英文 |
-| 存储维护   | 设置菜单“存储与清理…”统计 tshark 缓存/任务目录/上传临时文件占用；可清理 tshark 缓存与已完成任务，活跃任务时禁用 tshark 清理，操作需二次确认 |
+| 命令面板   | `Ctrl/Cmd+Shift+P`、顶栏按钮或帮助菜单打开；搜索并执行操作（含存储清理、TLS 上传、配置保存/重载、导入规则、分离/修复/ETL 等）、页面导航、6 个场景预设、主题/语言切换与全部 57 个功能；支持匹配高亮、↑↓/Home/End/PageUp/PageDown、最近使用分组与中英文 |
+| 存储维护   | 设置菜单“存储与清理…”统计 tshark 缓存/任务目录/上传临时文件占用；可清理 tshark 缓存、已完成任务与未引用上传文件（保留任务引用与 `.part`），活跃任务时禁用 tshark 清理，操作需二次确认 |
 | 主区域     | 拖拽区提供内置示例抓包/日志一键体验；分析日志、分析结果、产出文件、批量队列、统计图表、任务历史、文本工具、关于 |
 | 分析结果   | 凭据、哈希、flag、导出文件等汇总为表格：新增“时间”列、默认按时间倒序，支持类别/级别/标注状态筛选、搜索、分页、虚拟滚动、列显示/隐藏、批量复制、按帧号跳转与 CSV/JSON 导出；选中多条可批量标为已确认/误报/星标或清除标注 |
 | 任务历史   | 保存历次分析记录，支持搜索、按功能/状态过滤与排序；可回看报告（复制/下载 HTML/Markdown）、一键重跑、对比 findings diff（支持互换基准/目标与新增/消失/共有筛选）或删除 |
@@ -179,14 +179,16 @@ fnet --clean-cache
 高亮。没有样本时，拖拽区的内置示例可一键载入示例抓包（HTTP NTLM）或示例日志
 （SSH 爆破与可疑命令）并按建议功能直接运行。
 
-`Ctrl/Cmd+Shift+P`、顶栏命令按钮或帮助菜单可打开**命令面板**：聚合操作、页面导航、
-6 个场景预设、主题/语言切换与全部 57 个功能，支持关键词评分搜索、↑↓/Enter/Esc、
-最近使用记录与结果上限提示；功能命令会展开对应分类、定位高亮并刷新计数，
-主题/语言命令显示当前状态。设置菜单的**“存储与清理…”**会统计 tshark 缓存、
-任务目录与上传临时文件占用；可清理 tshark 缓存（有活跃任务时禁用，后端在
-queued/running 期间返回 409）或删除已完成/失败/取消任务（保留 paused/queued/running，
-并同步清理历史与缓存），均需二次确认；接口为 `GET /api/maintenance` 与
-`POST /api/maintenance/clean`。
+`Ctrl/Cmd+Shift+P`、顶栏命令按钮或帮助菜单可打开**命令面板**：聚合操作（含存储清理、
+TLS keylog/私钥上传、保存/重载配置、导入规则、打开日志目录、分离/修复/ETL 等已有菜单动作）、
+页面导航、6 个场景预设、主题/语言切换与全部 57 个功能，支持关键词评分搜索、
+匹配片段安全高亮、↑↓/Home/End/PageUp/PageDown、Enter/Esc、最近使用独立分组（最多 5 条）
+与结果上限提示；功能命令会展开对应分类、定位高亮并刷新计数，主题/语言命令显示当前状态。
+设置菜单的**“存储与清理…”**会统计 tshark 缓存、任务目录与上传临时文件占用；
+可清理 tshark 缓存（有活跃任务时禁用，后端在 queued/running 期间返回 409）、删除
+已完成/失败/取消任务（保留 paused/queued/running，并同步清理历史与缓存）或清理
+未被任何任务引用的上传文件（保留任务引用、`.part` 与符号链接），均需二次确认；
+接口为 `GET /api/maintenance` 与 `POST /api/maintenance/clean`。
 
 “文件”菜单里的“查看 HTML 报告 / 导出分析报告…”使用同一套报告渲染器：
 任务详情、功能清单、关键发现、完整日志、产出文件与分析参数都可以单独勾选，
@@ -262,7 +264,10 @@ tshark，可信抓包跳过不必要的 tshark 探测），日志解析带缓存
 （-10.1% / -8.9%）；W 波为每个功能记录 `feature_timings`（毫秒）写入 job JSON，
 并在 WebUI「运行诊断」按耗时降序展示，便于定位慢功能；X 波冷启动跳过 `tshark -G fields`
 字段表预加载（非法字段按需识别并缓存），`http_ntlm.pcap --preset web` 冷启动
-560→228 ms（2.46x）、单 `checkBox_10` 464→88 ms（5.27x）、暖态 57→26 ms。完整数据与 C/H/J/L/M/R/T/W/X 波前后对比见
+560→228 ms（2.46x）、单 `checkBox_10` 464→88 ms（5.27x）、暖态 57→26 ms；Y 波在小抓包（≤8MiB）重叠协议探测与字段/导出查询、预剔除旧 NTLM 字段、
+HTTP 超集同时派生 request/response 并并发 SQL 请求响应，`--preset web` 冷启动
+246→190 ms（PM 复测 219→167 ms）、`checkBox_39` 201→81 ms、SQL 26/46 210→91 ms、
+`checkBox_32` 147→85 ms；缺协议抓包（DNS/TLS）有少量探测开销。完整数据与 C/H/J/L/M/R/T/W/X/Y 波前后对比见
 [`docs/RUST_PERFORMANCE.md`](docs/RUST_PERFORMANCE.md)，说明见
 [`docs/RUST.md`](docs/RUST.md)。
 
@@ -327,16 +332,16 @@ Fnet/
 
 ```bash
 cd rust
-cargo test --workspace --locked   # 755 项单元/集成/契约/快照测试
+cargo test --workspace --locked   # 772 项单元/集成/契约/快照测试
 cargo build --release --workspace --locked  # 产物：rust/target/release/fnet
 cd ..
 node --check rust/webui/static/app.js
 ```
 
-Rust 测试共 755 项：核心基础设施 186 项（含解析器健壮性 9 项与管道安全 4 项）、
-功能处理器与协议/加解密单元测试 332 项 + 日志健壮性 2 项、快照/样例断言 13 项
-（oracle 3、shards 6、w1f 4）、WebUI 170 项（单元 73 + API 契约 13 + MCP 契约 13 +
-压缩契约 9 + 跟随流契约 2 + Host/Origin 3 + 管道安全 3 + 响应加固 3 + 静态契约 51）、CLI 49 项
+Rust 测试共 772 项：核心基础设施 196 项（含解析器健壮性 9 项与管道安全 4 项）、
+功能处理器与协议/加解密单元测试 334 项 + 日志健壮性 2 项、快照/样例断言 13 项
+（oracle 3、shards 6、w1f 4）、WebUI 175 项（单元 75 + API 契约 13 + MCP 契约 13 +
+压缩契约 9 + 跟随流契约 2 + Host/Origin 3 + 管道安全 3 + 响应加固 3 + 静态契约 54）、CLI 49 项
 （单元 26 + 契约 20 + smoke 2 + shards 1）、fnet-bench 3 项。CI 在 ubuntu-24.04 上安装 `tshark` 后
 先执行 `node --check rust/webui/static/app.js`，再运行 `cargo test --workspace --locked`、release 构建与 CLI 冒烟（含 `--list-presets`）；macOS arm64 与
 Windows x86_64 runner 做 release 构建与 CLI 冒烟；Docker job 构建并冒烟镜像。

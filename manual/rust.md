@@ -10,7 +10,7 @@ Fnet 使用 **Rust** 实现（`rust/` Cargo workspace，二进制 **`fnet`**）�
 
 - 57 个复选框功能**全部**实现，另有 9 个 `protocols.*` 处理器与 7 个额外处理器
   （共 73 个已注册 handler）。
-- `cargo test --workspace --locked` 共 **755 项**单元/集成/契约/快照测试通过。
+- `cargo test --workspace --locked` 共 **772 项**单元/集成/契约/快照测试通过。
 - WebUI、MCP stdio、PCAP-over-IP 与实时抓包均为 Rust 原生实现，前端静态资源位于
   `rust/webui/static`，内置字典/密钥/默认配置位于 `rust/assets`。
 
@@ -33,7 +33,7 @@ cd Fnet/rust
 cargo build --release
 # 产物：rust/target/release/fnet
 
-cargo test --workspace --locked  # 可选：运行 755 项单元/集成/契约/快照测试
+cargo test --workspace --locked  # 可选：运行 772 项单元/集成/契约/快照测试
 ```
 
 从仓库根目录运行 `fnet`，程序会自动找到 `rust/assets` 与 `rust/webui/static`；
@@ -89,7 +89,9 @@ FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet --pcap-over-ip 18000
 ```
 
 WebUI 的界面、上传/批量、场景预设、内置示例、运行诊断（每功能耗时）、命令面板
-（`Ctrl/Cmd+Shift+P`）、设置菜单“存储与清理”、分析结果表格、帧定位（含跟随 TCP/UDP 流）、
+（`Ctrl/Cmd+Shift+P`，含存储清理/TLS 上传/配置保存重载/导入规则/打开日志目录/分离修复 ETL
+等菜单动作、匹配高亮、Home/End/PageUp/PageDown 与最近使用分组）、设置菜单“存储与清理”
+（含未引用上传清理）、分析结果表格、帧定位（含跟随 TCP/UDP 流）、
 报告、历史、设置、实时抓包、主题切换与语言切换见
 [WebUI 使用]({{ '/manual/webui/' | relative_url }})。WebUI 默认只接受 loopback
 Host 并校验跨站写请求 Origin（`allowed_hosts` 可配置额外 Host），
@@ -108,13 +110,15 @@ WebUI/MCP/PCAP-over-IP/logger 输出在管道关闭时不会 panic；CLI 其它�
 
 性能路径：`checkBox_10` 默认走原生流式 pcap 扫描（无法原生还原的协议自动回退
 tshark）、日志解析缓存、原生 TCP 流重组与协议解析、tshark 冷启动字段表惰性校验
-（跳过 `-G fields`，非法字段按需缓存）、加解密与规则引擎。
+（跳过 `-G fields`，非法字段按需缓存；已移除 NTLMSSP 字段预剔除）、≤8MiB 小抓包
+协议探测与查询受控并发、HTTP 超集派生 request/response、SQL 请求响应并发、
+加解密与规则引擎。
 
 ## 测试与性能
 
 ```bash
 cd rust
-cargo test --workspace --locked   # 755 项测试
+cargo test --workspace --locked   # 772 项测试
 cargo build --release --workspace --locked
 cd ..
 node --check rust/webui/static/app.js
@@ -137,7 +141,11 @@ node --check rust/webui/static/app.js
 RSS 持平）；T 波日志内存优化把 64 MB 日志 4 项 / 含关联 5 项降到 194 ms / 203 ms，
 峰值 RSS 187 MB → 168 / 170 MB（-10.1% / -8.9%）；X 波冷启动优化跳过首次
 `tshark -G fields` 字段表预加载（非法字段按需识别并缓存），`http_ntlm.pcap --preset web`
-冷启动 560→228 ms（2.46x）、单 `checkBox_10` 464→88 ms（5.27x）、暖态 57→26 ms（2.19x）。
+冷启动 560→228 ms（2.46x）、单 `checkBox_10` 464→88 ms（5.27x）、暖态 57→26 ms（2.19x）；
+Y 波在小抓包重叠协议探测与字段/导出查询、预剔除旧 NTLM 字段、HTTP 超集派生
+request/response 并并发 SQL 请求响应，`--preset web` 冷启动 246→190 ms（PM 复测
+219→167 ms）、`checkBox_39` 201→81 ms、SQL 26/46 210→91 ms、`checkBox_32` 147→85 ms；
+缺协议抓包（DNS/TLS）有少量额外探测开销，大抓包保持串行。
 文本工具另提供纯前端 JWT 解码
 （Header/Payload/签名摘要与 `exp`/`iat`/`nbf` 本地/UTC 时间状态）与可选签名校验
 （HS256/HS384/HS512、RS256/RS384/RS512，支持 SPKI/PKCS#1 PEM 公钥；密钥/公钥不落盘、

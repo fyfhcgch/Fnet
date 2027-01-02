@@ -47,9 +47,12 @@ fnet access.log --features checkBox_61,checkBox_64
   与 handler；命中时自动展开分组并显示匹配数量，按 `Ctrl+K` 或 `/` 聚焦。
   常用功能会出现在“最近使用”快捷标签中。
 - **命令面板**：按 `Ctrl/Cmd+Shift+P`、点击顶栏命令按钮或帮助菜单打开，聚合操作、
-  页面导航、6 个场景预设、主题/语言切换与全部 57 个功能；支持关键词评分搜索、
-  分组展示、↑↓/Enter/Esc/Tab 焦点陷阱、鼠标悬停/点击、最近使用记录
-  （`fnet.commands.recent`）与结果上限提示。功能命令会展开对应分类、滚动定位并高亮
+  页面导航、6 个场景预设、主题/语言切换与全部 57 个功能；操作分组已补全存储与清理、
+  TLS keylog/私钥上传、保存/重载配置、导入规则、打开日志目录、下载纯文本报告、
+  分离/修复/ETL、项目仓库等已有菜单动作（不包含破坏性的关闭服务）。支持关键词评分
+  搜索、匹配片段安全高亮、分组展示、↑↓/Home/End/PageUp/PageDown/Enter/Esc/Tab 焦点
+  陷阱、鼠标悬停/点击、最近使用记录（`fnet.commands.recent`；空查询时显示最多 5 条的
+  “最近使用”独立分组并去重）与结果上限提示。功能命令会展开对应分类、滚动定位并高亮
   目标功能，同时刷新勾选计数；主题/语言命令显示当前状态，弹窗支持中英文与 390px
   响应式，并提供 `prefers-reduced-motion` 降级。
 - **场景预设**：侧栏功能列表上方渲染 `GET /api/meta` 的 `presets` 胶囊条
@@ -115,12 +118,15 @@ fnet access.log --features checkBox_61,checkBox_64
   `POST /api/config` 保存；部分失败会报告成功/失败节数与原因，成功后刷新界面
   设置与主题/语言，敏感值不写入本地存储。
 - **存储与清理**：设置菜单“存储与清理…”调用 `GET /api/maintenance` 显示 tshark 缓存、
-  任务目录与上传临时文件占用/路径，以及任务总数/可清理/活跃数；可调用
-  `POST /api/maintenance/clean` 清理 `tshark_cache` 或 `completed_jobs`
+  任务目录与上传临时文件占用/路径，以及任务总数/可清理/活跃数与上传可清理数量；
+  可调用 `POST /api/maintenance/clean` 清理 `tshark_cache`、`completed_jobs`
   （done/error/cancelled，保留 queued/running/paused，并同步清理任务管理器内存、
-  历史与缓存）。有活跃任务（queued/running/paused/interrupted）时前端禁用 tshark
-  清理，后端在 queued/running 期间返回 409；未知 target 返回 400；两步确认、错误/
-  重试提示、刷新占用与焦点归还，中英文与 390px 响应式。
+  历史与缓存）或 `uploads`（仅删除未被任何任务引用的上传普通文件，保留任务引用、
+  `.part` 与符号链接，不触碰 keys/rules/tshark/任务目录；活跃任务不阻塞 uploads 清理；
+  同请求含 completed_jobs 时先删任务再计算引用）。有活跃任务
+  （queued/running/paused/interrupted）时前端禁用 tshark 清理，后端在 queued/running
+  期间返回 409；未知 target 返回 400；两步确认、空态禁用、错误/重试提示、刷新占用与
+  焦点归还，中英文与 390px 响应式。
 - **自定义规则**：“设置 → 自定义规则…”导入 YARA 子集或逐行正则规则文件，
   支持前后向断言与反向引用（`fancy-regex` 兼容层），命中结果写入 findings 的
   “自定义规则”类别并进入报告；路径保存为 `paths.rules_file`，CLI 也可用
@@ -223,8 +229,8 @@ fnet access.log --features checkBox_61,checkBox_64
 | GET | `/static/*` | CSS/JS/图标 |
 | GET | `/api/health` | `{"ok":true,"version":"..."}`，无需 token |
 | GET | `/api/meta` | 功能、分类、主题、工具、配置、路径、`presets`（场景预设）、`samples`（内置示例）、`initial` |
-| GET | `/api/maintenance` | 存储占用与任务统计：`tshark_cache`/`jobs`/`uploads`/`total_bytes`，`jobs` 含 `count`/`deletable`/`active`/`bytes`/`path`；同时返回同内容的 `usage` 字段 |
-| POST | `/api/maintenance/clean` | 清理存储：`targets` 为非空字符串数组，支持 `tshark_cache`、`completed_jobs`；queued/running 时清理 tshark 缓存返回 409，未知 target 返回 400；返回 `cleaned.targets`/`bytes_freed`/`jobs_deleted` 与更新后的 `usage` |
+| GET | `/api/maintenance` | 存储占用与任务统计：`tshark_cache`/`jobs`/`uploads`/`total_bytes`，`jobs` 含 `count`/`deletable`/`active`/`bytes`/`path`，`uploads` 含 `bytes`/`files`/`path`/`deletable`/`deletable_bytes`；同时返回同内容的 `usage` 字段 |
+| POST | `/api/maintenance/clean` | 清理存储：`targets` 为非空字符串数组，支持 `tshark_cache`、`completed_jobs`、`uploads`（仅删未引用上传，保留任务引用/`.part`/符号链接）；queued/running 时清理 tshark 缓存返回 409，未知 target 返回 400；返回 `cleaned.targets`/`bytes_freed`/`jobs_deleted`/`files_deleted` 与更新后的 `usage` |
 | GET | `/api/config` | 当前配置快照 |
 | POST | `/api/config` | 保存某个 section 的键值；热更新到后续任务与 tshark 设置（无需重启） |
 | GET | `/api/jobs` | 任务列表 |
