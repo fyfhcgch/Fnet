@@ -34,6 +34,22 @@ pub const DEFAULT_MEMORY_CACHE_MB: u64 = 32;
 pub const DEFAULT_MEMORY_CACHE_ENTRIES: usize = 256;
 pub const DEFAULT_PROTOCOL_CACHE_ENTRIES: usize = 16;
 const PREFILTER_OVERLAP_MAX_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_PROBE_OVERLAPS: usize = 2;
+const WEB_OVERLAP_PROTOCOLS: &[&str] = &[
+    "http", "http2", "http3", "websocket", "ntlmssp", "smb", "smb2", "nbss",
+];
+const WEB_PAYLOAD_MARKERS: &[&[u8]] = &[
+    b"HTTP/",
+    b"GET /",
+    b"POST /",
+    b"PUT /",
+    b"HEAD /",
+    b"Host:",
+    b"NTLMSSP",
+    b"\xfeSMB",
+    b"SMB",
+    b"Upgrade: websocket",
+];
 const LEGACY_REMOVED_FIELDS: &[&str] = &["ntlmssp.ntlmauthenticate", "ntlmssp.ntlmchallenge"];
 const CACHE_PRUNE_INTERVAL: f64 = 300.0;
 static CACHE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -289,6 +305,27 @@ fn echo_command_line(cmd: &[String]) -> String {
 /// ``stderr`` is merged into the returned text (stdout first, then stderr)
 /// so callers can show the tail of a failure.  ``timeout <= 0`` disables the
 /// watchdog; the child is always killed on timeout/cancel.
+#[derive(Clone, Copy, Default)]
+struct CancelSignal<'a> {
+    job: Option<&'a CancelToken>,
+    abort: Option<&'a CancelToken>,
+}
+
+impl<'a> CancelSignal<'a> {
+    fn new(job: Option<&'a CancelToken>, abort: Option<&'a CancelToken>) -> Self {
+        Self { job, abort }
+    }
+
+    fn is_set(&self) -> bool {
+        self.job.map(|token| token.is_set()).unwrap_or(false)
+            || self.abort.map(|token| token.is_set()).unwrap_or(false)
+    }
+
+    fn poll_interval(&self) -> Duration {
+        Duration::from_millis(if self.abort.is_some() { 1 } else { 5 })
+    }
+}
+
 pub fn run(
     cmd: &[String],
     timeout: u64,
@@ -297,8 +334,45 @@ pub fn run(
     echo: bool,
     env: Option<&HashMap<String, String>>,
 ) -> (i32, String) {
+    run_with_signal(cmd, timeout, stdin, CancelSignal::new(cancel, None), echo, env)
+}
+
+fn spawn_process(command: &mut Command) -> std::io::Result<std::process::Child> {
+    #[cfg(unix)]
+    {
+        let mut attempt = 0u64;
+        loop {
+            match command.spawn() {
+                Ok(child) => return Ok(child),
+                // ETXTBSY is transient when a script/binary is being replaced
+                // (including parallel test fixtures) and clears on retry.
+                Err(err) if err.raw_os_error() == Some(26) && attempt < 10 => {
+                    attempt += 1;
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        command.spawn()
+    }
+}
+
+fn run_with_signal(
+    cmd: &[String],
+    timeout: u64,
+    stdin: Option<&[u8]>,
+    signal: CancelSignal<'_>,
+    echo: bool,
+    env: Option<&HashMap<String, String>>,
+) -> (i32, String) {
     if cmd.is_empty() {
         return (127, "找不到可执行文件: ".to_string());
+    }
+    if signal.is_set() {
+        return (130, "\n[已取消]".to_string());
     }
     if echo {
         let _ = crate::output::stderr_line(&echo_command_line(cmd));
@@ -316,7 +390,7 @@ pub fn run(
             command.env(key, value);
         }
     }
-    let mut child = match command.spawn() {
+    let mut child = match spawn_process(&mut command) {
         Ok(child) => child,
         Err(err) => return spawn_error(cmd, err),
     };
@@ -331,12 +405,10 @@ pub fn run(
     let mut timed_out = false;
     let mut cancelled = false;
     let status = loop {
-        if let Some(token) = cancel {
-            if token.is_set() {
-                cancelled = true;
-                let _ = child.kill();
-                break child.wait().ok();
-            }
+        if signal.is_set() {
+            cancelled = true;
+            let _ = child.kill();
+            break child.wait().ok();
         }
         if timeout > 0 && started.elapsed() >= Duration::from_secs(timeout) {
             timed_out = true;
@@ -345,7 +417,7 @@ pub fn run(
         }
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
-            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+            Ok(None) => std::thread::sleep(signal.poll_interval()),
             Err(_) => break None,
         }
     };
@@ -381,7 +453,7 @@ struct LineRunResult {
 fn run_stdout_lines(
     cmd: &[String],
     timeout: u64,
-    cancel: Option<&CancelToken>,
+    signal: CancelSignal<'_>,
     mut on_line: impl FnMut(&str),
 ) -> LineRunResult {
     if cmd.is_empty() {
@@ -392,13 +464,21 @@ fn run_stdout_lines(
             cancelled: false,
         };
     }
+    if signal.is_set() {
+        return LineRunResult {
+            code: 130,
+            stderr: String::new(),
+            timed_out: false,
+            cancelled: true,
+        };
+    }
     let mut command = Command::new(&cmd[0]);
     command.args(&cmd[1..]);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = match command.spawn() {
+    let mut child = match spawn_process(&mut command) {
         Ok(child) => child,
         Err(err) => {
             let (code, text) = spawn_error(cmd, err);
@@ -441,13 +521,11 @@ fn run_stdout_lines(
     let mut stdout_done = false;
     let mut status: Option<std::process::ExitStatus> = None;
     loop {
-        if let Some(token) = cancel {
-            if token.is_set() {
-                cancelled = true;
-                let _ = child.kill();
-                status = child.wait().ok();
-                break;
-            }
+        if signal.is_set() {
+            cancelled = true;
+            let _ = child.kill();
+            status = child.wait().ok();
+            break;
         }
         if timeout > 0 && started.elapsed() >= Duration::from_secs(timeout) {
             timed_out = true;
@@ -456,13 +534,14 @@ fn run_stdout_lines(
             break;
         }
         if !stdout_done {
-            match line_rx.recv_timeout(Duration::from_millis(5)) {
+            match line_rx.recv_timeout(signal.poll_interval()) {
                 Ok(Some(line)) => on_line(&line),
                 Ok(None) | Err(mpsc::RecvTimeoutError::Disconnected) => stdout_done = true,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
         } else {
-            std::thread::sleep(Duration::from_millis(2));
+            let sleep_ms = if signal.abort.is_some() { 1 } else { 2 };
+            std::thread::sleep(Duration::from_millis(sleep_ms));
         }
         if status.is_none() {
             match child.try_wait() {
@@ -709,12 +788,51 @@ impl QueryMeta {
 
 enum FieldsAttempt {
     Rows(Vec<Vec<String>>),
+    Cancelled,
     Failed {
         code: i32,
         stderr: String,
         saw_output: bool,
         timed_out: bool,
     },
+}
+
+struct ProbeWait {
+    done: Mutex<bool>,
+    cond: Condvar,
+}
+
+impl ProbeWait {
+    fn new() -> Self {
+        ProbeWait {
+            done: Mutex::new(false),
+            cond: Condvar::new(),
+        }
+    }
+
+    fn mark_done(&self) {
+        let mut done = self.done.lock();
+        *done = true;
+        self.cond.notify_all();
+    }
+
+    fn wait(&self, cancel: Option<&CancelToken>, abort: Option<&CancelToken>) {
+        let mut done = self.done.lock();
+        while !*done
+            && !cancel.map(|token| token.is_set()).unwrap_or(false)
+            && !abort.map(|token| token.is_set()).unwrap_or(false)
+        {
+            self.cond.wait_for(&mut done, Duration::from_millis(5));
+        }
+    }
+}
+
+struct ProbeWaitGuard<'a>(&'a ProbeWait);
+
+impl Drop for ProbeWaitGuard<'_> {
+    fn drop(&mut self) {
+        self.0.mark_done();
+    }
 }
 
 struct CacheEntry {
@@ -757,6 +875,7 @@ pub struct TSharkMemoryCache {
     inner: Mutex<MemCacheInner>,
     gates: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     probe_overlap: Mutex<HashMap<String, usize>>,
+    payload_hints: Mutex<HashMap<String, bool>>,
 }
 
 impl TSharkMemoryCache {
@@ -785,11 +904,11 @@ impl TSharkMemoryCache {
             }),
             gates: Mutex::new(HashMap::new()),
             probe_overlap: Mutex::new(HashMap::new()),
+            payload_hints: Mutex::new(HashMap::new()),
         }
     }
 
     pub(crate) fn try_claim_probe_overlap(&self, key: &str) -> bool {
-        const MAX_PROBE_OVERLAPS: usize = 2;
         let mut claims = self.probe_overlap.lock();
         let count = claims.entry(key.to_string()).or_insert(0);
         if *count >= MAX_PROBE_OVERLAPS {
@@ -807,6 +926,18 @@ impl TSharkMemoryCache {
                 claims.remove(key);
             }
         }
+    }
+
+    pub(crate) fn get_payload_hint(&self, key: &str) -> Option<bool> {
+        self.payload_hints.lock().get(key).copied()
+    }
+
+    pub(crate) fn put_payload_hint(&self, key: &str, value: bool) {
+        let mut hints = self.payload_hints.lock();
+        if hints.len() >= 64 {
+            hints.clear();
+        }
+        hints.insert(key.to_string(), value);
     }
 
     /// Per-key lock used to collapse concurrent identical tshark queries.
@@ -1024,6 +1155,8 @@ impl TSharkMemoryCache {
         inner.rows.clear();
         inner.protocols.clear();
         inner.bytes = 0;
+        drop(inner);
+        self.payload_hints.lock().clear();
     }
 
     pub fn stats(&self) -> Value {
@@ -1831,6 +1964,7 @@ impl TShark {
         } else {
             None
         };
+
         if let (Some(path), Some(_)) = (&cache_path, &value) {
             self.store_cached_text(path, &out);
         }
@@ -1859,6 +1993,56 @@ impl TShark {
         let mut missing = Vec::new();
         filter_missing_protocols(formula, present, &mut missing);
         missing
+    }
+
+    fn recognized_capture_magic(bytes: &[u8]) -> bool {
+        matches!(
+            bytes.get(..4),
+            Some([0xd4, 0xc3, 0xb2, 0xa1])
+                | Some([0x4d, 0x3c, 0xb2, 0xa1])
+                | Some([0xa1, 0xb2, 0xc3, 0xd4])
+                | Some([0xa1, 0xb2, 0x3c, 0x4d])
+                | Some([0x0a, 0x0d, 0x0d, 0x0a])
+        )
+    }
+
+    fn web_payload_marker_present(bytes: &[u8]) -> bool {
+        WEB_PAYLOAD_MARKERS
+            .iter()
+            .any(|marker| memchr::memmem::find(bytes, marker).is_some())
+    }
+
+    /// Whether overlapping speculative queries with the protocol probe is
+    /// likely to pay off.  For HTTP/NTLM/SMB filters, small recognized
+    /// captures without any web payload marker wait for the probe instead of
+    /// spawning queries that will almost certainly be aborted, avoiding
+    /// tshark startup contention on missing-protocol captures.  Unknown
+    /// formats and non-web filters keep the overlap path.
+    fn overlap_allowed(&self, pcap: &str, protocol_key: &str, needed: &HashSet<String>) -> bool {
+        if needed.is_empty()
+            || !needed
+                .iter()
+                .all(|name| WEB_OVERLAP_PROTOCOLS.contains(&name.as_str()))
+        {
+            return true;
+        }
+        if let Some(hint) = self.memory_cache.get_payload_hint(protocol_key) {
+            return hint;
+        }
+        let hint = (|| {
+            let Ok(bytes) = fs::read(pcap) else {
+                return true;
+            };
+            if bytes.len() as u64 > PREFILTER_OVERLAP_MAX_BYTES {
+                return true;
+            }
+            if !Self::recognized_capture_magic(&bytes) {
+                return true;
+            }
+            Self::web_payload_marker_present(&bytes)
+        })();
+        self.memory_cache.put_payload_hint(protocol_key, hint);
+        hint
     }
 
     pub fn filter_missing_protocols(
@@ -2135,7 +2319,7 @@ impl TShark {
         let result = run_stdout_lines(
             &[self.path.clone(), "-G".into(), "fields".into()],
             120,
-            None,
+            CancelSignal::default(),
             |line| {
                 let parts: Vec<&str> = line.split('\t').collect();
                 if parts.len() > 2 && parts[0] == "F" {
@@ -2346,10 +2530,15 @@ impl TShark {
         display_filter: &str,
         extra_slice: &[String],
         cancel: Option<&CancelToken>,
+        abort: Option<&CancelToken>,
+        probe_wait: Option<&ProbeWait>,
         two_pass: bool,
     ) -> FieldsAttempt {
         if queried.is_empty() {
             return FieldsAttempt::Rows(Vec::new());
+        }
+        if CancelSignal::new(cancel, abort).is_set() {
+            return FieldsAttempt::Cancelled;
         }
         let mut cmd: Vec<String> = vec![self.path.clone(), "-r".into(), pcap.to_string()];
         if two_pass {
@@ -2417,6 +2606,9 @@ impl TShark {
         }
         let gate = self.memory_cache.gate(&format!("fields\n{memory_key}"));
         let _guard = gate.lock();
+        if CancelSignal::new(cancel, abort).is_set() {
+            return FieldsAttempt::Cancelled;
+        }
         if let Some(entry) = self.memory_cache.lookup_query(&memory_key, &meta) {
             self.log_debug("tshark 结果内存缓存命中");
             self.log_parse_warnings(entry.truncated, entry.capped);
@@ -2447,8 +2639,16 @@ impl TShark {
                 return FieldsAttempt::Rows(rows);
             }
         }
+        let signal = CancelSignal::new(cancel, abort);
+        if signal.is_set() {
+            return FieldsAttempt::Cancelled;
+        }
         // Stream stdout lines: parse rows and mirror the raw TSV into the disk
         // cache without ever materialising the whole output in memory.
+        let _permit = self.limiter.acquire();
+        if signal.is_set() {
+            return FieldsAttempt::Cancelled;
+        }
         let temp_cache = cache_path.as_ref().map(|path| {
             let parent = path.parent().unwrap_or_else(|| Path::new("."));
             let _ = fs::create_dir_all(parent);
@@ -2467,8 +2667,7 @@ impl TShark {
         let mut truncated = 0usize;
         let mut capped = false;
         let mut saw_output = false;
-        let _permit = self.limiter.acquire();
-        let result = run_stdout_lines(&cmd, self.timeout, cancel, |line| {
+        let result = run_stdout_lines(&cmd, self.timeout, signal, |line| {
             if !line.trim().is_empty() {
                 saw_output = true;
             }
@@ -2497,26 +2696,38 @@ impl TShark {
             let _ = writer.flush();
         }
         drop(cache_writer);
-        if result.cancelled || cancel.map(|token| token.is_set()).unwrap_or(false) {
-            if let Some(path) = &temp_cache {
+        let cleanup_temp = |path: &Option<PathBuf>| {
+            if let Some(path) = path {
                 let _ = fs::remove_file(path);
             }
-            return FieldsAttempt::Rows(Vec::new());
+        };
+        if result.cancelled || signal.is_set() {
+            cleanup_temp(&temp_cache);
+            return FieldsAttempt::Cancelled;
+        }
+        if let Some(wait) = probe_wait {
+            wait.wait(cancel, abort);
+            if signal.is_set() {
+                cleanup_temp(&temp_cache);
+                return FieldsAttempt::Cancelled;
+            }
         }
         let code = result.code;
         if result.timed_out {
             self.log_debug("tshark 查询超时");
         }
         if code != 0 {
-            if let Some(path) = &temp_cache {
-                let _ = fs::remove_file(path);
-            }
+            cleanup_temp(&temp_cache);
             return FieldsAttempt::Failed {
                 code,
                 stderr: result.stderr,
                 saw_output,
                 timed_out: result.timed_out,
             };
+        }
+        if signal.is_set() {
+            cleanup_temp(&temp_cache);
+            return FieldsAttempt::Cancelled;
         }
         if let (Some(temp), Some(final_path)) = (&temp_cache, &cache_path) {
             if fs::rename(temp, final_path).is_err() {
@@ -2534,6 +2745,7 @@ impl TShark {
     fn finish_fields_attempt(&self, attempt: FieldsAttempt) -> Vec<Vec<String>> {
         match attempt {
             FieldsAttempt::Rows(rows) => rows,
+            FieldsAttempt::Cancelled => Vec::new(),
             FieldsAttempt::Failed {
                 code,
                 stderr,
@@ -2556,7 +2768,16 @@ impl TShark {
         cancel: Option<&CancelToken>,
         two_pass: bool,
     ) -> Vec<Vec<String>> {
-        self.fields_inner(pcap, fields, display_filter, extra, cancel, two_pass, None)
+        self.fields_inner(
+            pcap,
+            fields,
+            display_filter,
+            extra,
+            cancel,
+            two_pass,
+            None,
+            None,
+        )
     }
 
     /// Run a field query with protocol prefiltering.  On small captures the
@@ -2647,7 +2868,16 @@ impl TShark {
             };
         }
         let protocol_key = Self::protocol_cache_key(pcap);
-        if !self.memory_cache.try_claim_probe_overlap(&protocol_key) {
+        let mut needed = HashSet::new();
+        if let Some(formula) = &primary_formula {
+            formula_protocols(formula, &mut needed);
+        }
+        if let Some(formula) = &source_formula {
+            formula_protocols(formula, &mut needed);
+        }
+        if !self.overlap_allowed(pcap, &protocol_key, &needed)
+            || !self.memory_cache.try_claim_probe_overlap(&protocol_key)
+        {
             let present = self.protocols(pcap, cancel);
             let (missing, source_missing) = missing_for(present.as_ref());
             if !missing.is_empty() {
@@ -2669,11 +2899,13 @@ impl TShark {
         };
         let captured = Arc::new(CapturedLogSink::default());
         let abort = CancelToken::new();
+        let probe_wait = ProbeWait::new();
         let mut speculative = self.clone();
         speculative.protocol_prefilter = false;
         speculative.log_sink = Some(captured.clone());
         let (present, rows) = std::thread::scope(|scope| {
             let probe = scope.spawn(|| {
+                let _done = ProbeWaitGuard(&probe_wait);
                 let present = self.protocols(pcap, cancel);
                 if let Some(set) = &present {
                     let primary_missing = primary_formula
@@ -2698,6 +2930,7 @@ impl TShark {
                 cancel,
                 two_pass,
                 Some(&abort),
+                Some(&probe_wait),
             );
             let present = probe.join().unwrap_or(None);
             (present, rows)
@@ -2730,6 +2963,7 @@ impl TShark {
         cancel: Option<&CancelToken>,
         two_pass: bool,
         abort: Option<&CancelToken>,
+        probe_wait: Option<&ProbeWait>,
     ) -> Vec<Vec<String>> {
         if cancel.map(|token| token.is_set()).unwrap_or(false) {
             return Vec::new();
@@ -2755,6 +2989,8 @@ impl TShark {
                 display_filter,
                 extra_slice,
                 cancel,
+                abort,
+                probe_wait,
                 two_pass,
             ));
         }
@@ -2798,6 +3034,8 @@ impl TShark {
                 display_filter,
                 extra_slice,
                 cancel,
+                abort,
+                probe_wait,
                 two_pass,
             );
             match attempt {
@@ -2810,6 +3048,7 @@ impl TShark {
                     }
                     return rows;
                 }
+                FieldsAttempt::Cancelled => return Vec::new(),
                 FieldsAttempt::Failed {
                     code,
                     stderr,
@@ -3141,7 +3380,24 @@ impl TShark {
         directory: &Path,
         cancel: Option<&CancelToken>,
     ) -> (i32, String) {
+        self.export_objects_inner(pcap, protocol, directory, cancel, None, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn export_objects_inner(
+        &self,
+        pcap: &str,
+        protocol: &str,
+        directory: &Path,
+        cancel: Option<&CancelToken>,
+        abort: Option<&CancelToken>,
+        write_cache: bool,
+    ) -> (i32, String) {
         let _ = fs::create_dir_all(directory);
+        let signal = CancelSignal::new(cancel, abort);
+        if signal.is_set() {
+            return (130, "\n[已取消]".to_string());
+        }
         if self.protocol_prefilter {
             let key = protocol.to_lowercase();
             let aliases = {
@@ -3174,7 +3430,10 @@ impl TShark {
             }
         }
         let _permit = self.limiter.acquire();
-        let result = run(
+        if signal.is_set() {
+            return (130, "\n[已取消]".to_string());
+        }
+        let result = run_with_signal(
             &[
                 self.path.clone(),
                 "-r".into(),
@@ -3184,12 +3443,12 @@ impl TShark {
             ],
             self.timeout,
             None,
-            cancel,
+            signal,
             false,
             None,
         );
         drop(_permit);
-        if result.0 == 0 {
+        if result.0 == 0 && write_cache && !signal.is_set() {
             if let Some(path) = &cache_path {
                 self.write_objects_archive(path, directory);
             }
@@ -3248,7 +3507,10 @@ impl TShark {
             return (code, out, false);
         }
         let protocol_key = Self::protocol_cache_key(pcap);
-        if !self.memory_cache.try_claim_probe_overlap(&protocol_key) {
+        let needed: HashSet<String> = aliases.iter().cloned().collect();
+        if !self.overlap_allowed(pcap, &protocol_key, &needed)
+            || !self.memory_cache.try_claim_probe_overlap(&protocol_key)
+        {
             if let Some(present) = self.protocols(pcap, cancel) {
                 if missing_for(&present) {
                     return (0, String::new(), true);
@@ -3262,12 +3524,28 @@ impl TShark {
             key: protocol_key,
         };
         let captured = Arc::new(CapturedLogSink::default());
+        let abort = CancelToken::new();
         let mut speculative = self.clone();
         speculative.protocol_prefilter = false;
         speculative.log_sink = Some(captured.clone());
         let (present, exported) = std::thread::scope(|scope| {
-            let probe = scope.spawn(|| self.protocols(pcap, cancel));
-            let exported = speculative.export_objects(pcap, protocol, directory, cancel);
+            let probe = scope.spawn(|| {
+                let present = self.protocols(pcap, cancel);
+                if let Some(set) = &present {
+                    if missing_for(set) {
+                        abort.set();
+                    }
+                }
+                present
+            });
+            let exported = speculative.export_objects_inner(
+                pcap,
+                protocol,
+                directory,
+                cancel,
+                Some(&abort),
+                false,
+            );
             let present = probe.join().unwrap_or(None);
             (present, exported)
         });
@@ -3279,6 +3557,11 @@ impl TShark {
             let _ = fs::remove_dir_all(directory);
             let _ = fs::create_dir_all(directory);
             return (0, String::new(), true);
+        }
+        if exported.0 == 0 && !cancel.map(|token| token.is_set()).unwrap_or(false) {
+            if let Some(path) = self.export_cache_path(pcap, protocol) {
+                self.write_objects_archive(&path, directory);
+            }
         }
         if let Some(sink) = &self.log_sink {
             captured.replay(sink.as_ref());
@@ -4017,7 +4300,7 @@ mod tests {
         write_stub_script(
             &tool,
             &format!(
-                "echo \"$*\" >> '{calls}'\ncase \" $* \" in\n  *\" -z io,phs \"*) printf 'eth frames:1 bytes:10\\n  ip frames:1 bytes:10\\n  tcp frames:1 bytes:10\\n'; exit 0 ;;\nesac\nprintf '\"1\"\\t\"abcdefghijklmnop\"\\n'\n",
+                "echo \"$*\" >> '{calls}'\ncase \" $* \" in\n  *\" -z io,phs \"*) sleep 0.05; printf 'eth frames:1 bytes:10\\n  ip frames:1 bytes:10\\n  tcp frames:1 bytes:10\\n'; exit 0 ;;\nesac\nprintf '\"1\"\\t\"abcdefghijklmnop\"\\n'\n",
                 calls = calls.display()
             ),
         );
@@ -4048,6 +4331,20 @@ mod tests {
         assert!(
             logs.lines.lock().is_empty(),
             "query logs must be dropped when protocols are missing"
+        );
+        assert_eq!(tshark.memory_cache.stats()["entries"], 0);
+        let files: Vec<String> = fs::read_dir(&cache_root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(
+            files.iter().all(|name| !name.ends_with(".tmp")),
+            "temporary cache files must be removed: {files:?}"
+        );
+        assert_eq!(
+            files.iter().filter(|name| name.ends_with(".tsv")).count(),
+            1,
+            "only the protocol probe cache may be written: {files:?}"
         );
         let text = fs::read_to_string(&calls).unwrap();
         assert_eq!(text.lines().count(), 2, "probe and query both ran: {text}");
@@ -4113,7 +4410,7 @@ mod tests {
         write_stub_script(
             &tool,
             &format!(
-                "echo \"$*\" >> '{calls}'\ncase \" $* \" in\n  *\" -z io,phs \"*) printf 'eth frames:1 bytes:10\\n  ip frames:1 bytes:10\\n  tcp frames:1 bytes:10\\n    http2 frames:1 bytes:10\\n'; exit 0 ;;\nesac\nprintf '\"1\"\\t\"a.example\"\\n'\n",
+                "echo \"$*\" >> '{calls}'\ncase \" $* \" in\n  *\" -z io,phs \"*) sleep 0.05; printf 'eth frames:1 bytes:10\\n  ip frames:1 bytes:10\\n  tcp frames:1 bytes:10\\n    http2 frames:1 bytes:10\\n'; exit 0 ;;\nesac\nprintf '\"1\"\\t\"a.example\"\\n'\n",
                 calls = calls.display()
             ),
         );
@@ -4300,7 +4597,7 @@ mod tests {
         write_stub_script(
             &tool,
             &format!(
-                "echo \"$*\" >> '{calls}'\ncase \" $* \" in\n  *\" -z io,phs \"*) printf 'eth frames:1 bytes:10\\n  ip frames:1 bytes:10\\n  tcp frames:1 bytes:10\\n'; exit 0 ;;\nesac\nout=\"\"\nprev=\"\"\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"--export-objects\" ]; then out=\"${{a#http,}}\"; fi\n  prev=\"$a\"\ndone\nif [ -n \"$out\" ]; then mkdir -p \"$out\"; printf 'hello' > \"$out/a.txt\"; fi\nexit 0\n",
+                "echo \"$*\" >> '{calls}'\ncase \" $* \" in\n  *\" -z io,phs \"*) sleep 0.05; printf 'eth frames:1 bytes:10\\n  ip frames:1 bytes:10\\n  tcp frames:1 bytes:10\\n'; exit 0 ;;\nesac\nout=\"\"\nprev=\"\"\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"--export-objects\" ]; then out=\"${{a#http,}}\"; fi\n  prev=\"$a\"\ndone\nif [ -n \"$out\" ]; then mkdir -p \"$out\"; printf 'hello' > \"$out/a.txt\"; fi\nexit 0\n",
                 calls = calls.display()
             ),
         );
@@ -4314,6 +4611,14 @@ mod tests {
         assert!(missing);
         assert!(outdir.is_dir());
         assert_eq!(fs::read_dir(&outdir).unwrap().count(), 0);
+        let files: Vec<String> = fs::read_dir(&cache_root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(
+            files.iter().all(|name| !name.ends_with(".objects") && !name.ends_with(".tmp")),
+            "missing protocol must not write export archive cache: {files:?}"
+        );
         let call_text = fs::read_to_string(&calls).unwrap();
         assert_eq!(call_text.lines().count(), 2, "{call_text}");
     }
@@ -4483,5 +4788,382 @@ mod tests {
         assert!(cache.try_claim_probe_overlap(key));
         assert!(cache.try_claim_probe_overlap(key));
         assert!(!cache.try_claim_probe_overlap(key));
+    }
+
+    #[test]
+    fn probe_overlap_claim_guard_releases_on_drop() {
+        let cache = TSharkMemoryCache::new(0, 0);
+        let key = "cap";
+        assert!(cache.try_claim_probe_overlap(key));
+        assert!(cache.try_claim_probe_overlap(key));
+        let first = ProbeOverlapClaim {
+            cache: &cache,
+            key: key.to_string(),
+        };
+        let second = ProbeOverlapClaim {
+            cache: &cache,
+            key: key.to_string(),
+        };
+        assert!(!cache.try_claim_probe_overlap(key));
+        drop(first);
+        assert!(cache.try_claim_probe_overlap(key));
+        assert!(!cache.try_claim_probe_overlap(key));
+        drop(second);
+        assert!(cache.try_claim_probe_overlap(key));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_stdout_lines_combined_cancel_and_early_abort() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("spawned");
+        let tool = dir.path().join("tool");
+        write_stub_script(
+            &tool,
+            &format!("touch '{}'\nexit 0\n", marker.display()),
+        );
+        let abort = CancelToken::new();
+        abort.set();
+        let cmd = vec![tool.to_string_lossy().to_string()];
+        let early = run_stdout_lines(&cmd, 5, CancelSignal::new(None, Some(&abort)), |_| {});
+        assert!(early.cancelled);
+        assert!(!marker.exists(), "pre-set abort must not spawn the child");
+
+        for use_abort in [false, true] {
+            let job = CancelToken::new();
+            let abort = CancelToken::new();
+            let signal = if use_abort {
+                CancelSignal::new(Some(&job), Some(&abort))
+            } else {
+                CancelSignal::new(Some(&job), None)
+            };
+            let trigger = if use_abort {
+                abort.clone()
+            } else {
+                job.clone()
+            };
+            let setter = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                trigger.set();
+            });
+            let started = Instant::now();
+            let cmd = vec![
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                "exec sleep 5".to_string(),
+            ];
+            let result = run_stdout_lines(&cmd, 10, signal, |_| {});
+            let elapsed = started.elapsed();
+            setter.join().unwrap();
+            assert!(result.cancelled, "use_abort={use_abort}");
+            assert!(
+                elapsed < Duration::from_secs(2),
+                "cancel signal must stop the child promptly (use_abort={use_abort}, {elapsed:?})"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    fn valid_empty_pcap() -> Vec<u8> {
+        vec![
+            0xd4, 0xc3, 0xb2, 0xa1, 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0xff, 0xff, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+        ]
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fields_with_protocol_check_aborts_slow_query_when_protocol_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let pcap = dir.path().join("cap.pcap");
+        fs::write(&pcap, b"pcap").unwrap();
+        let tool = dir.path().join("tshark");
+        let calls = dir.path().join("calls.log");
+        write_stub_script(
+            &tool,
+            &format!(
+                "echo \"$*\" >> '{calls}'\ncase \" $* \" in\n  *\" -z io,phs \"*) sleep 0.1; printf 'eth frames:1 bytes:10\\n  ip frames:1 bytes:10\\n  tcp frames:1 bytes:10\\n'; exit 0 ;;\nesac\nexec sleep 5\n",
+                calls = calls.display()
+            ),
+        );
+        let cache_root = dir.path().join("cache");
+        let fields: Vec<String> = ["frame.number", "http.host"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let pcap_text = pcap.to_string_lossy().to_string();
+        let logs = Arc::new(TestLogSink {
+            lines: Mutex::new(Vec::new()),
+        });
+        let mut tshark = test_tshark(&tool, &cache_root);
+        tshark.log_sink = Some(logs.clone());
+        let started = Instant::now();
+        let checked = tshark.fields_with_protocol_check(
+            &pcap_text,
+            &fields,
+            "http",
+            "http",
+            None,
+            None,
+            false,
+        );
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(2), "abort took {elapsed:?}");
+        assert!(checked.rows.is_empty());
+        assert_eq!(checked.missing, vec!["http".to_string()]);
+        assert!(logs.lines.lock().is_empty());
+        assert_eq!(tshark.memory_cache.stats()["entries"], 0);
+        let files: Vec<String> = fs::read_dir(&cache_root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(
+            files.iter().all(|name| !name.ends_with(".tmp")),
+            "temporary cache files must be cleaned: {files:?}"
+        );
+        assert_eq!(
+            files.iter().filter(|name| name.ends_with(".tsv")).count(),
+            1,
+            "aborted query must not write a cache file: {files:?}"
+        );
+        let text = fs::read_to_string(&calls).unwrap();
+        assert_eq!(text.lines().count(), 2, "probe and query both started: {text}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_objects_with_protocol_check_aborts_slow_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let pcap = dir.path().join("cap.pcap");
+        fs::write(&pcap, b"pcap").unwrap();
+        let tool = dir.path().join("tshark");
+        let calls = dir.path().join("calls.log");
+        write_stub_script(
+            &tool,
+            &format!(
+                "echo \"$*\" >> '{calls}'\ncase \" $* \" in\n  *\" -z io,phs \"*) sleep 0.1; printf 'eth frames:1 bytes:10\\n  ip frames:1 bytes:10\\n  tcp frames:1 bytes:10\\n'; exit 0 ;;\nesac\nexec sleep 5\n",
+                calls = calls.display()
+            ),
+        );
+        let cache_root = dir.path().join("cache");
+        let pcap_text = pcap.to_string_lossy().to_string();
+        let outdir = dir.path().join("out");
+        let logs = Arc::new(TestLogSink {
+            lines: Mutex::new(Vec::new()),
+        });
+        let mut tshark = test_tshark(&tool, &cache_root);
+        tshark.log_sink = Some(logs.clone());
+        let started = Instant::now();
+        let (code, _out, missing) =
+            tshark.export_objects_with_protocol_check(&pcap_text, "http", &outdir, None);
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(2), "abort took {elapsed:?}");
+        assert_eq!(code, 0);
+        assert!(missing);
+        assert!(outdir.is_dir());
+        assert_eq!(fs::read_dir(&outdir).unwrap().count(), 0);
+        assert!(logs.lines.lock().is_empty());
+        let files: Vec<String> = fs::read_dir(&cache_root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(
+            files
+                .iter()
+                .all(|name| !name.ends_with(".objects") && !name.ends_with(".tmp")),
+            "aborted export must not write cache files: {files:?}"
+        );
+        let text = fs::read_to_string(&calls).unwrap();
+        assert_eq!(text.lines().count(), 2, "probe and export both started: {text}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overlap_skips_speculative_query_without_web_markers() {
+        let dir = tempfile::tempdir().unwrap();
+        let pcap = dir.path().join("cap.pcap");
+        fs::write(&pcap, valid_empty_pcap()).unwrap();
+        let tool = dir.path().join("tshark");
+        let calls = dir.path().join("calls.log");
+        write_stub_script(
+            &tool,
+            &format!(
+                "echo \"$*\" >> '{calls}'\ncase \" $* \" in\n  *\" -z io,phs \"*) printf 'eth frames:1 bytes:10\\n  ip frames:1 bytes:10\\n  tcp frames:1 bytes:10\\n'; exit 0 ;;\nesac\nprintf '\"1\"\\t\"a.example\"\\n'\n",
+                calls = calls.display()
+            ),
+        );
+        let cache_root = dir.path().join("cache");
+        let fields: Vec<String> = ["frame.number", "http.host"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let pcap_text = pcap.to_string_lossy().to_string();
+        let logs = Arc::new(TestLogSink {
+            lines: Mutex::new(Vec::new()),
+        });
+        let mut tshark = test_tshark(&tool, &cache_root);
+        tshark.log_sink = Some(logs.clone());
+        let checked = tshark.fields_with_protocol_check(
+            &pcap_text,
+            &fields,
+            "http",
+            "http",
+            None,
+            None,
+            false,
+        );
+        assert!(checked.rows.is_empty());
+        assert_eq!(checked.missing, vec!["http".to_string()]);
+        assert!(logs.lines.lock().is_empty());
+        assert_eq!(tshark.memory_cache.stats()["entries"], 0);
+        let text = fs::read_to_string(&calls).unwrap();
+        assert_eq!(
+            text.lines().count(),
+            1,
+            "markerless capture must wait for the probe: {text}"
+        );
+        assert!(text.contains("-z io,phs"), "{text}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overlap_runs_speculative_query_when_web_markers_present() {
+        let dir = tempfile::tempdir().unwrap();
+        let pcap = dir.path().join("cap.pcap");
+        let mut bytes = valid_empty_pcap();
+        bytes.extend_from_slice(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+        fs::write(&pcap, bytes).unwrap();
+        let tool = dir.path().join("tshark");
+        let calls = dir.path().join("calls.log");
+        write_stub_script(
+            &tool,
+            &format!(
+                "echo \"$*\" >> '{calls}'\ncase \" $* \" in\n  *\" -z io,phs \"*) sleep 0.05; printf 'eth frames:1 bytes:10\\n  ip frames:1 bytes:10\\n  tcp frames:1 bytes:10\\n'; exit 0 ;;\nesac\nprintf '\"1\"\\t\"a.example\"\\n'\n",
+                calls = calls.display()
+            ),
+        );
+        let cache_root = dir.path().join("cache");
+        let fields: Vec<String> = ["frame.number", "http.host"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let pcap_text = pcap.to_string_lossy().to_string();
+        let logs = Arc::new(TestLogSink {
+            lines: Mutex::new(Vec::new()),
+        });
+        let mut tshark = test_tshark(&tool, &cache_root);
+        tshark.log_sink = Some(logs.clone());
+        let checked = tshark.fields_with_protocol_check(
+            &pcap_text,
+            &fields,
+            "http",
+            "http",
+            None,
+            None,
+            false,
+        );
+        assert!(checked.rows.is_empty());
+        assert_eq!(checked.missing, vec!["http".to_string()]);
+        assert!(logs.lines.lock().is_empty());
+        assert_eq!(tshark.memory_cache.stats()["entries"], 0);
+        let files: Vec<String> = fs::read_dir(&cache_root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(
+            files.iter().all(|name| !name.ends_with(".tmp")),
+            "temporary cache files must be cleaned: {files:?}"
+        );
+        assert_eq!(
+            files.iter().filter(|name| name.ends_with(".tsv")).count(),
+            1,
+            "aborted query must not write a cache file: {files:?}"
+        );
+        let text = fs::read_to_string(&calls).unwrap();
+        assert_eq!(text.lines().count(), 2, "probe and query both ran: {text}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overlap_keeps_non_web_filters_even_without_markers() {
+        let dir = tempfile::tempdir().unwrap();
+        let pcap = dir.path().join("cap.pcap");
+        fs::write(&pcap, valid_empty_pcap()).unwrap();
+        let tool = dir.path().join("tshark");
+        let calls = dir.path().join("calls.log");
+        write_stub_script(
+            &tool,
+            &format!(
+                "echo \"$*\" >> '{calls}'\ncase \" $* \" in\n  *\" -z io,phs \"*) sleep 0.05; printf 'eth frames:1 bytes:10\\n  ip frames:1 bytes:10\\n  udp frames:1 bytes:10\\n'; exit 0 ;;\nesac\nprintf '\"1\"\\t\"a.example\"\\n'\n",
+                calls = calls.display()
+            ),
+        );
+        let cache_root = dir.path().join("cache");
+        let fields: Vec<String> = ["frame.number", "dns.qry.name"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let pcap_text = pcap.to_string_lossy().to_string();
+        let logs = Arc::new(TestLogSink {
+            lines: Mutex::new(Vec::new()),
+        });
+        let mut tshark = test_tshark(&tool, &cache_root);
+        tshark.log_sink = Some(logs.clone());
+        let checked = tshark.fields_with_protocol_check(
+            &pcap_text,
+            &fields,
+            "dns",
+            "dns",
+            None,
+            None,
+            false,
+        );
+        assert!(checked.rows.is_empty());
+        assert_eq!(checked.missing, vec!["dns".to_string()]);
+        assert!(logs.lines.lock().is_empty());
+        assert_eq!(tshark.memory_cache.stats()["entries"], 0);
+        let text = fs::read_to_string(&calls).unwrap();
+        assert_eq!(text.lines().count(), 2, "probe and query both ran: {text}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_objects_overlap_skips_without_web_markers() {
+        let dir = tempfile::tempdir().unwrap();
+        let pcap = dir.path().join("cap.pcap");
+        fs::write(&pcap, valid_empty_pcap()).unwrap();
+        let tool = dir.path().join("tshark");
+        let calls = dir.path().join("calls.log");
+        write_stub_script(
+            &tool,
+            &format!(
+                "echo \"$*\" >> '{calls}'\ncase \" $* \" in\n  *\" -z io,phs \"*) printf 'eth frames:1 bytes:10\\n  ip frames:1 bytes:10\\n  tcp frames:1 bytes:10\\n'; exit 0 ;;\nesac\nout=\"\"\nprev=\"\"\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"--export-objects\" ]; then out=\"${{a#http,}}\"; fi\n  prev=\"$a\"\ndone\nif [ -n \"$out\" ]; then mkdir -p \"$out\"; printf 'hello' > \"$out/a.txt\"; fi\nexit 0\n",
+                calls = calls.display()
+            ),
+        );
+        let cache_root = dir.path().join("cache");
+        let pcap_text = pcap.to_string_lossy().to_string();
+        let outdir = dir.path().join("out");
+        let tshark = test_tshark(&tool, &cache_root);
+        let (code, _out, missing) =
+            tshark.export_objects_with_protocol_check(&pcap_text, "http", &outdir, None);
+        assert_eq!(code, 0);
+        assert!(missing);
+        let text = fs::read_to_string(&calls).unwrap();
+        assert_eq!(
+            text.lines().count(),
+            1,
+            "markerless capture must wait for the probe: {text}"
+        );
+        assert!(text.contains("-z io,phs"), "{text}");
+        assert!(!outdir.exists() || fs::read_dir(&outdir).unwrap().count() == 0);
+        let files: Vec<String> = fs::read_dir(&cache_root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(
+            files.iter().all(|name| !name.ends_with(".objects")),
+            "missing protocol must not write export archive cache: {files:?}"
+        );
     }
 }
