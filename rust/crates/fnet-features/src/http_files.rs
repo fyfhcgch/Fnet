@@ -36,22 +36,18 @@ fn posix_relative(path: &Path, base: &Path) -> String {
 pub fn export_files(ctx: &mut FeatureContext) {
     let outdir = ctx.output_dir.join("http_objects");
     ctx.report(&format!("导出 HTTP 对象到 {}", outdir.display()), "info");
-    let prefilter_missing = match ctx.tshark.as_ref() {
-        Some(tshark) => {
-            if tshark.protocol_prefilter {
-                let aliases: Vec<String> = ["http", "http2", "http3"]
-                    .iter()
-                    .map(|name| name.to_string())
-                    .collect();
-                match tshark.protocols(&ctx.pcap, Some(&ctx.cancel)) {
-                    Some(present) => !aliases.iter().any(|name| present.contains(name)),
-                    None => false,
-                }
-            } else {
-                false
-            }
-        }
-        None => false,
+    let exported = match ctx.tshark.as_ref() {
+        Some(tshark) => Some(tshark.export_objects_with_protocol_check(
+            &ctx.pcap,
+            "http",
+            &outdir,
+            Some(&ctx.cancel),
+        )),
+        None => None,
+    };
+    let Some((code, out, prefilter_missing)) = exported else {
+        ctx.report("该功能需要 tshark", "error");
+        return;
     };
     if prefilter_missing {
         let _ = fs::create_dir_all(&outdir);
@@ -69,14 +65,6 @@ pub fn export_files(ctx: &mut FeatureContext) {
         ctx.report("没有可导出的 HTTP 对象", "warn");
         return;
     }
-    let exported = match ctx.tshark.as_ref() {
-        Some(tshark) => Some(tshark.export_objects(&ctx.pcap, "http", &outdir, Some(&ctx.cancel))),
-        None => None,
-    };
-    let Some((code, out)) = exported else {
-        ctx.report("该功能需要 tshark", "error");
-        return;
-    };
     if code != 0 && !outdir.exists() {
         ctx.report(&format!("导出 HTTP 对象失败: {}", out.trim()), "error");
         return;
