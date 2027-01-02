@@ -7120,3 +7120,312 @@ fn command_palette_highlight_css_contract() {
         "command highlight CSS should use theme tokens instead of hard-coded hex colours"
     );
 }
+
+
+#[test]
+fn maintenance_uploads_grace_copy_path_and_mobile_contract() {
+    for marker in [
+        "function maintenancePathFor(usage, target)",
+        "async function copyTextWithFallback(text)",
+        "async function copyMaintenancePath(text, button = null)",
+        "function maintenanceCopyPathButton(target, ariaKey)",
+        "navigator.clipboard",
+        "document.execCommand(\"copy\")",
+        "data-maintenance-action=\"copy-path\"",
+        "aria-label=\"${esc(t(ariaKey))}\"",
+        "title=\"${esc(t(\"maintenance_copy_path\"))}\"",
+        "class=\"ghost small maintenance-copy-path-btn\"",
+        "maintenance_copy_path",
+        "maintenance_copy_path_tshark",
+        "maintenance_copy_path_jobs",
+        "maintenance_copy_path_uploads",
+        "maintenance_path_copied",
+        "maintenance_path_copy_failed",
+        "maintenance_path_empty",
+        "action === \"copy-path\"",
+        "copyMaintenancePath(maintenancePathFor(ctx.usage, target), button)",
+        "button.focus({ preventScroll: true })",
+        "Number(uploads.recent) || 0",
+        "Number(uploads.recent_bytes) || 0",
+        "uploads.grace_secs",
+        "maintenance_uploads_grace_minutes",
+        "maintenance_uploads_grace_seconds",
+        "maintenance_uploads_grace_off",
+        "maintenance_uploads_recent",
+        "maintenance_uploads_only_recent",
+        "uploadsOnlyRecent",
+        "uploadsRecentHint",
+        "uploadsEmptyHint",
+        "const uploadsHint = uploadsRecentHint + uploadsEmptyHint;",
+        "uploadsGrace",
+        "id=\"maintenance-uploads-grace\"",
+        "class=\"maintenance-grace\"",
+        "id=\"maintenance-uploads-recent\"",
+        "class=\"maintenance-path-row\"",
+        "cleaned.files_skipped_recent",
+        "maintenance_cleaned_uploads_kept",
+        ".replace(\"{kept}\", () => String(skippedRecent))",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "app.js is missing upload grace/copy-path marker {marker}"
+        );
+    }
+
+    let copy_fallback = slice_between(
+        APP_JS,
+        "async function copyTextWithFallback(text) {",
+        "async function copyMaintenancePath(text, button = null) {",
+    );
+    for marker in [
+        "navigator.clipboard",
+        "navigator.clipboard.writeText(value)",
+        "document.createElement(\"textarea\")",
+        "area.setAttribute(\"readonly\", \"\")",
+        "document.body.appendChild(area)",
+        "document.execCommand(\"copy\")",
+        "area.remove()",
+    ] {
+        assert!(
+            copy_fallback.contains(marker),
+            "copyTextWithFallback is missing {marker}"
+        );
+    }
+    let copy_path = slice_between(
+        APP_JS,
+        "async function copyMaintenancePath(text, button = null) {",
+        "function maintenanceCopyPathButton(target, ariaKey) {",
+    );
+    for marker in [
+        "toast(t(\"maintenance_path_empty\"), \"warn\"",
+        "copyTextWithFallback(value)",
+        "toast(t(\"maintenance_path_copied\"), \"good\"",
+        "toast(t(\"maintenance_path_copy_failed\"), \"warn\"",
+        "document.activeElement === document.body",
+        "button.focus({ preventScroll: true })",
+    ] {
+        assert!(
+            copy_path.contains(marker),
+            "copyMaintenancePath is missing {marker}"
+        );
+    }
+    let copy_button = slice_between(
+        APP_JS,
+        "function maintenanceCopyPathButton(target, ariaKey) {",
+        "function maintenanceUsageHtml(usage, ui = {}) {",
+    );
+    for marker in [
+        "class=\"ghost small maintenance-copy-path-btn\"",
+        "data-maintenance-action=\"copy-path\"",
+        "data-maintenance-target=\"${target}\"",
+        "aria-label=\"${esc(t(ariaKey))}\"",
+        "title=\"${esc(t(\"maintenance_copy_path\"))}\"",
+        "esc(t(ariaKey))",
+        "esc(t(\"maintenance_copy_path\"))",
+    ] {
+        assert!(
+            copy_button.contains(marker),
+            "copy path button is missing {marker}"
+        );
+    }
+    let bind_actions = slice_between(
+        APP_JS,
+        "const bindActions = () => {",
+        "ctx.render = () => {",
+    );
+    assert!(
+        bind_actions.contains("if (action === \"copy-path\") {")
+            && bind_actions.contains("copyMaintenancePath(maintenancePathFor(ctx.usage, target), button);"),
+        "maintenance click handler must support copy-path with focusable button"
+    );
+    assert!(
+        bind_actions.find("action === \"copy-path\"").unwrap()
+            < bind_actions.find("if (ctx.busy) return;").unwrap(),
+        "copy-path should work even while cleanup is busy"
+    );
+
+    let grace_block = slice_between(
+        APP_JS,
+        "const uploadsGraceText =",
+        "const uploadsRecentKey =",
+    );
+    for marker in [
+        "uploadsGraceSecs <= 0",
+        "maintenance_uploads_grace_off",
+        "uploadsGraceSecs % 60 === 0",
+        "maintenance_uploads_grace_minutes",
+        ".replace(\"{minutes}\", () => String(uploadsGraceSecs / 60))",
+        "maintenance_uploads_grace_seconds",
+        ".replace(\"{seconds}\", () => String(uploadsGraceSecs))",
+        "id=\"maintenance-uploads-grace\"",
+        "class=\"maintenance-grace\"",
+    ] {
+        assert!(
+            grace_block.contains(marker),
+            "uploads grace block is missing {marker}"
+        );
+    }
+    let hint_block = slice_between(
+        APP_JS,
+        "const uploadsRecentKey =",
+        "return `<div class=\"maintenance-summary\">`",
+    );
+    for marker in [
+        "uploadsOnlyRecent",
+        "\"maintenance_uploads_only_recent\"",
+        "\"maintenance_uploads_recent\"",
+        "uploadsEmpty && !busy",
+        "\"maintenance_uploads_empty\"",
+        "id=\"maintenance-uploads-recent\"",
+        "id=\"maintenance-uploads-hint\"",
+        ".replace(\"{count}\", () => String(uploadsRecent))",
+        ".replace(\"{size}\", () => fmtSize(uploadsRecentBytes))",
+    ] {
+        assert!(
+            hint_block.contains(marker),
+            "uploads recent/empty hint block is missing {marker}"
+        );
+    }
+
+    let tshark_section = slice_between(
+        APP_JS,
+        "data-maintenance-item=\"tshark_cache\"",
+        "data-maintenance-item=\"completed_jobs\"",
+    );
+    let jobs_section = slice_between(
+        APP_JS,
+        "data-maintenance-item=\"completed_jobs\"",
+        "data-maintenance-item=\"uploads\"",
+    );
+    let uploads_section = slice_between(
+        APP_JS,
+        "data-maintenance-item=\"uploads\"",
+        "confirmBlock(\"uploads\")",
+    );
+    for (label, section, target, aria_key) in [
+        ("tshark", tshark_section, "tshark_cache", "maintenance_copy_path_tshark"),
+        ("jobs", jobs_section, "completed_jobs", "maintenance_copy_path_jobs"),
+        ("uploads", uploads_section, "uploads", "maintenance_copy_path_uploads"),
+    ] {
+        for marker in [
+            "class=\"maintenance-path-row\"",
+            "class=\"maintenance-path\"",
+            &format!("maintenanceCopyPathButton(\"{target}\", \"{aria_key}\")"),
+        ] {
+            assert!(
+                section.contains(marker),
+                "{label} maintenance section is missing {marker}"
+            );
+        }
+    }
+    for marker in [
+        "uploadsGrace",
+        "uploadsHint",
+        "uploadsAria",
+        "uploadsDisabled",
+        "esc(uploadsMeta)",
+        "id=\"maintenance-clean-uploads\"",
+        "data-maintenance-action=\"clean\" data-maintenance-target=\"uploads\"",
+    ] {
+        assert!(
+            uploads_section.contains(marker),
+            "uploads maintenance section is missing {marker}"
+        );
+    }
+
+    let zh_keys = dictionary_keys(i18n_section(APP_JS, "zh"));
+    let en_keys = dictionary_keys(i18n_section(APP_JS, "en"));
+    for key in [
+        "maintenance_uploads_grace_minutes",
+        "maintenance_uploads_grace_seconds",
+        "maintenance_uploads_grace_off",
+        "maintenance_uploads_recent",
+        "maintenance_uploads_only_recent",
+        "maintenance_copy_path",
+        "maintenance_copy_path_tshark",
+        "maintenance_copy_path_jobs",
+        "maintenance_copy_path_uploads",
+        "maintenance_path_copied",
+        "maintenance_path_copy_failed",
+        "maintenance_path_empty",
+        "maintenance_cleaned_uploads_kept",
+    ] {
+        assert!(zh_keys.contains(key), "missing zh maintenance key {key}");
+        assert!(en_keys.contains(key), "missing en maintenance key {key}");
+    }
+    let zh_section = i18n_section(APP_JS, "zh");
+    let en_section = i18n_section(APP_JS, "en");
+    for needle in [
+        "最近 {minutes} 分钟内修改的文件会保留。",
+        "最近 {seconds} 秒内修改的文件会保留。",
+        "上传清理宽限期已关闭",
+        "受宽限期保护",
+        "复制路径",
+        "复制 tshark 缓存路径",
+        "复制已完成任务路径",
+        "复制上传临时文件路径",
+        "路径已复制",
+        "复制路径失败，请手动选择文本",
+        "保留 {kept} 个宽限期内的最近文件",
+    ] {
+        assert!(
+            zh_section.contains(needle),
+            "zh dictionary is missing upload grace/copy-path text {needle}"
+        );
+    }
+    for needle in [
+        "Files modified within the last {minutes} minute(s) are kept.",
+        "Files modified within the last {seconds} second(s) are kept.",
+        "grace period is disabled",
+        "protected by the grace period",
+        "Copy path",
+        "Copy tshark cache path",
+        "Copy completed jobs path",
+        "Copy uploaded temporary files path",
+        "Path copied",
+        "Failed to copy path; select it manually",
+        "kept {kept} recent file(s) within the grace period",
+    ] {
+        assert!(
+            en_section.contains(needle),
+            "en dictionary is missing upload grace/copy-path text {needle}"
+        );
+    }
+
+    let css = slice_between(STYLE_CSS, ".maintenance-panel {", ".compare-swap-row {");
+    for marker in [
+        ".maintenance-path-row {",
+        ".maintenance-path-row .maintenance-path {",
+        ".maintenance-copy-path-btn { flex: 0 0 auto; }",
+        ".maintenance-grace {",
+        "color: var(--muted);",
+        "flex: 1 1 180px;",
+    ] {
+        assert!(
+            css.contains(marker),
+            "maintenance CSS is missing upload grace/copy-path marker {marker}"
+        );
+    }
+    assert!(
+        !css.contains('#'),
+        "maintenance copy-path/grace CSS should use theme tokens instead of hard-coded hex colours"
+    );
+    let mobile = slice_between(
+        STYLE_CSS,
+        "@media (max-width: 560px)",
+        "@media (prefers-reduced-motion: reduce)",
+    );
+    for marker in [
+        ".maintenance-path-row { align-items: stretch; }",
+        ".maintenance-copy-path-btn {",
+        "flex: 1 1 100%;",
+        "min-width: 0;",
+        "min-height: 34px;",
+        "white-space: normal;",
+    ] {
+        assert!(
+            mobile.contains(marker),
+            "390px maintenance copy-path rule is missing {marker}"
+        );
+    }
+}

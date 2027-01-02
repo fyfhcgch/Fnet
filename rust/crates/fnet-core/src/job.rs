@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::Local;
 use parking_lot::{Condvar, Mutex};
@@ -392,6 +392,7 @@ pub struct MaintenanceCleanResult {
     pub bytes_freed: u64,
     pub jobs_deleted: usize,
     pub files_deleted: usize,
+    pub files_skipped_recent: usize,
     pub usage: Value,
 }
 
@@ -399,8 +400,25 @@ pub struct MaintenanceCleanResult {
 struct UploadUsage {
     bytes: u64,
     files: u64,
+    /// Unreferenced, non-partial files older than the grace window.
     deletable: u64,
     deletable_bytes: u64,
+    /// Unreferenced, non-partial files kept because their mtime is inside
+    /// the grace window or unreadable.
+    recent: u64,
+    recent_bytes: u64,
+}
+
+/// Whether an upload candidate must be protected by the cleanup grace period.
+/// A missing or future mtime is treated conservatively as recent.
+fn upload_file_is_recent(modified: Option<SystemTime>, now: SystemTime, grace_secs: u64) -> bool {
+    let Some(modified) = modified else {
+        return true;
+    };
+    let Ok(age) = now.duration_since(modified) else {
+        return true;
+    };
+    grace_secs > 0 && age < Duration::from_secs(grace_secs)
 }
 
 fn terminal_job_status(status: &str) -> bool {
@@ -1508,7 +1526,7 @@ impl JobManager {
         references
     }
 
-    fn upload_usage(&self) -> UploadUsage {
+    fn upload_usage(&self, now: SystemTime, grace_secs: u64) -> UploadUsage {
         let uploads_path = self.cache_dir().join("uploads");
         let mut usage = UploadUsage::default();
         let Ok(root_meta) = fs::symlink_metadata(&uploads_path) else {
@@ -1544,6 +1562,11 @@ impl JobManager {
                 if is_partial_upload(&path) || upload_path_referenced(&path, &references) {
                     continue;
                 }
+                if upload_file_is_recent(meta.modified().ok(), now, grace_secs) {
+                    usage.recent = usage.recent.saturating_add(1);
+                    usage.recent_bytes = usage.recent_bytes.saturating_add(meta.len());
+                    continue;
+                }
                 usage.deletable = usage.deletable.saturating_add(1);
                 usage.deletable_bytes = usage.deletable_bytes.saturating_add(meta.len());
             }
@@ -1559,7 +1582,8 @@ impl JobManager {
         let uploads_path = cache.join("uploads");
         let (tshark_bytes, tshark_files) = directory_usage(&tshark_path);
         let (jobs_bytes, _) = directory_usage(&jobs_path);
-        let uploads = self.upload_usage();
+        let grace_secs = self.inner.config.maintenance_upload_grace_secs();
+        let uploads = self.upload_usage(SystemTime::now(), grace_secs);
         let dirs = job_directories(&jobs_path);
         let mut active = 0usize;
         let mut deletable = 0usize;
@@ -1595,6 +1619,9 @@ impl JobManager {
                 "files": uploads.files,
                 "deletable": uploads.deletable,
                 "deletable_bytes": uploads.deletable_bytes,
+                "recent": uploads.recent,
+                "recent_bytes": uploads.recent_bytes,
+                "grace_secs": grace_secs,
             },
             "total_bytes": total_bytes,
         })
@@ -1637,6 +1664,7 @@ impl JobManager {
         let mut bytes_freed = 0u64;
         let mut jobs_deleted = 0usize;
         let mut files_deleted = 0usize;
+        let mut files_skipped_recent = 0usize;
         if normalized.contains(&"tshark_cache") {
             let tshark_path = cache.join("tshark");
             let before = directory_usage(&tshark_path).0;
@@ -1671,6 +1699,8 @@ impl JobManager {
                 .unwrap_or(false);
             if is_root_dir {
                 let references = self.upload_references();
+                let grace_secs = self.inner.config.maintenance_upload_grace_secs();
+                let now = SystemTime::now();
                 let mut stack = vec![uploads_path];
                 while let Some(dir) = stack.pop() {
                     let Ok(entries) = fs::read_dir(&dir) else {
@@ -1696,6 +1726,10 @@ impl JobManager {
                         {
                             continue;
                         }
+                        if upload_file_is_recent(meta.modified().ok(), now, grace_secs) {
+                            files_skipped_recent = files_skipped_recent.saturating_add(1);
+                            continue;
+                        }
                         let size = meta.len();
                         if fs::remove_file(&path).is_ok() {
                             files_deleted = files_deleted.saturating_add(1);
@@ -1714,6 +1748,7 @@ impl JobManager {
             bytes_freed,
             jobs_deleted,
             files_deleted,
+            files_skipped_recent,
             usage: self.maintenance_usage(),
         })
     }
@@ -5556,6 +5591,12 @@ mod tests {
         fs::write(path, vec![b'a'; size]).unwrap();
     }
 
+    fn age_file(path: &Path, age_secs: u64) {
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_secs(age_secs))
+            .unwrap();
+    }
+
     fn write_maintenance_job_ref(
         cache: &Path,
         id: &str,
@@ -5851,6 +5892,8 @@ mod tests {
         write_file(&uploads.join("param.log"), 6);
         write_file(&uploads.join("orphan.pcap"), 11);
         write_file(&uploads.join("nested").join("orphan.log"), 13);
+        age_file(&uploads.join("orphan.pcap"), 3600);
+        age_file(&uploads.join("nested").join("orphan.log"), 3600);
         write_file(&uploads.join("upload-1234.part"), 17);
         write_file(&uploads.join("upload-5678.PART"), 19);
         let referenced = uploads.join("referenced.pcap");
@@ -5875,6 +5918,9 @@ mod tests {
         assert_eq!(usage["uploads"]["bytes"], 9 + 6 + 11 + 13 + 17 + 19);
         assert_eq!(usage["uploads"]["deletable"], 2);
         assert_eq!(usage["uploads"]["deletable_bytes"], 11 + 13);
+        assert_eq!(usage["uploads"]["recent"], 0);
+        assert_eq!(usage["uploads"]["recent_bytes"], 0);
+        assert_eq!(usage["uploads"]["grace_secs"], 600);
         assert_eq!(
             usage["uploads"]["path"].as_str().unwrap(),
             uploads.to_string_lossy()
@@ -5902,8 +5948,17 @@ mod tests {
         write_file(&uploads.join("live-paused.log"), 17);
         write_file(&uploads.join("orphan.pcap"), 21);
         write_file(&uploads.join("nested").join("orphan.log"), 22);
+        age_file(&uploads.join("orphan.pcap"), 3600);
+        age_file(&uploads.join("nested").join("orphan.log"), 3600);
         write_file(&uploads.join("upload-deadbeef.part"), 23);
         write_file(&uploads.join("upload-cafebabe.PART"), 24);
+        #[cfg(unix)]
+        let linked_target = dir.path().join("outside-upload.bin");
+        #[cfg(unix)]
+        {
+            write_file(&linked_target, 29);
+            std::os::unix::fs::symlink(&linked_target, uploads.join("linked.bin")).unwrap();
+        }
 
         for (id, status, name) in [
             ("aaaaaaaaaaaaaaaa", "done", "done.pcap"),
@@ -5954,6 +6009,8 @@ mod tests {
         assert_eq!(before["uploads"]["files"], 14);
         assert_eq!(before["uploads"]["deletable"], 2);
         assert_eq!(before["uploads"]["deletable_bytes"], 43);
+        assert_eq!(before["uploads"]["recent"], 0);
+        assert_eq!(before["uploads"]["recent_bytes"], 0);
 
         let result = manager
             .clean_maintenance(&["uploads".to_string()])
@@ -5961,10 +6018,13 @@ mod tests {
         assert_eq!(result.targets, vec!["uploads".to_string()]);
         assert_eq!(result.jobs_deleted, 0);
         assert_eq!(result.files_deleted, 2);
+        assert_eq!(result.files_skipped_recent, 0);
         assert_eq!(result.bytes_freed, 43);
         assert_eq!(result.usage["uploads"]["files"], 12);
         assert_eq!(result.usage["uploads"]["deletable"], 0);
         assert_eq!(result.usage["uploads"]["deletable_bytes"], 0);
+        assert_eq!(result.usage["uploads"]["recent"], 0);
+        assert_eq!(result.usage["uploads"]["recent_bytes"], 0);
         assert_eq!(
             result.usage["total_bytes"].as_u64().unwrap(),
             before["total_bytes"].as_u64().unwrap() - 43
@@ -5991,6 +6051,16 @@ mod tests {
         }
         assert!(!uploads.join("orphan.pcap").exists());
         assert!(!uploads.join("nested").join("orphan.log").exists());
+        #[cfg(unix)]
+        {
+            assert!(uploads
+                .join("linked.bin")
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink());
+            assert!(linked_target.is_file());
+        }
         assert!(cache.join("keys").join("keep.pem").is_file());
         assert!(cache.join("rules").join("keep.yar").is_file());
         assert!(cache.join("tshark").join("keep.tsv").is_file());
@@ -6011,9 +6081,148 @@ mod tests {
             .clean_maintenance(&["uploads".to_string()])
             .unwrap();
         assert_eq!(again.files_deleted, 0);
+        assert_eq!(again.files_skipped_recent, 0);
         assert_eq!(again.bytes_freed, 0);
         assert_eq!(again.jobs_deleted, 0);
         assert_eq!(again.usage["uploads"]["deletable"], 0);
         assert_eq!(again.usage["uploads"]["files"], 12);
+    }
+
+    #[test]
+    fn upload_grace_treats_unreadable_or_future_mtime_conservatively() {
+        let now = SystemTime::now();
+        assert!(upload_file_is_recent(None, now, 600));
+        assert!(upload_file_is_recent(None, now, 0));
+        assert!(upload_file_is_recent(Some(now), now, 600));
+        assert!(!upload_file_is_recent(
+            Some(now - Duration::from_secs(600)),
+            now,
+            600
+        ));
+        assert!(!upload_file_is_recent(
+            Some(now - Duration::from_secs(60)),
+            now,
+            0
+        ));
+        assert!(upload_file_is_recent(
+            Some(now + Duration::from_secs(30)),
+            now,
+            0
+        ));
+    }
+
+    #[test]
+    fn maintenance_uploads_grace_protects_recent_files_and_reports_recent_usage() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_manager(dir.path());
+        let cache = dir.path().join("cache");
+        let uploads = cache.join("uploads");
+        write_file(&uploads.join("recent-orphan.pcap"), 11);
+        write_file(&uploads.join("old-orphan.pcap"), 13);
+        age_file(&uploads.join("old-orphan.pcap"), 3600);
+        write_file(&uploads.join("recent-referenced.pcap"), 7);
+        write_file(&uploads.join("recent-part.part"), 5);
+        write_file(&uploads.join("recent.PART"), 6);
+        let referenced = uploads.join("recent-referenced.pcap");
+        write_maintenance_job_ref(
+            &cache,
+            "aaaaaaaaaaaaaaaa",
+            "done",
+            &referenced.to_string_lossy(),
+            json!({}),
+        );
+
+        let usage = manager.maintenance_usage();
+        assert_eq!(usage["uploads"]["grace_secs"], 600);
+        assert_eq!(usage["uploads"]["files"], 5);
+        assert_eq!(usage["uploads"]["bytes"], 11 + 13 + 7 + 5 + 6);
+        assert_eq!(usage["uploads"]["deletable"], 1);
+        assert_eq!(usage["uploads"]["deletable_bytes"], 13);
+        assert_eq!(usage["uploads"]["recent"], 1);
+        assert_eq!(usage["uploads"]["recent_bytes"], 11);
+
+        let result = manager
+            .clean_maintenance(&["uploads".to_string()])
+            .unwrap();
+        assert_eq!(result.targets, vec!["uploads".to_string()]);
+        assert_eq!(result.files_deleted, 1);
+        assert_eq!(result.files_skipped_recent, 1);
+        assert_eq!(result.bytes_freed, 13);
+        assert!(!uploads.join("old-orphan.pcap").exists());
+        for name in [
+            "recent-orphan.pcap",
+            "recent-referenced.pcap",
+            "recent-part.part",
+            "recent.PART",
+        ] {
+            assert!(
+                uploads.join(name).is_file(),
+                "upload {name} should be preserved"
+            );
+        }
+        assert_eq!(result.usage["uploads"]["files"], 4);
+        assert_eq!(result.usage["uploads"]["deletable"], 0);
+        assert_eq!(result.usage["uploads"]["deletable_bytes"], 0);
+        assert_eq!(result.usage["uploads"]["recent"], 1);
+        assert_eq!(result.usage["uploads"]["recent_bytes"], 11);
+
+        let again = manager
+            .clean_maintenance(&["uploads".to_string()])
+            .unwrap();
+        assert_eq!(again.files_deleted, 0);
+        assert_eq!(again.files_skipped_recent, 1);
+        assert_eq!(again.bytes_freed, 0);
+    }
+
+    #[test]
+    fn maintenance_uploads_grace_is_configurable_and_zero_disables_it() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("config.ini"),
+            "[config]\nmaintenance_upload_grace_secs = 120\n",
+        )
+        .unwrap();
+        let manager = make_manager(dir.path());
+        let cache = dir.path().join("cache");
+        let uploads = cache.join("uploads");
+        write_file(&uploads.join("newer.pcap"), 8);
+        write_file(&uploads.join("older.pcap"), 9);
+        age_file(&uploads.join("newer.pcap"), 60);
+        age_file(&uploads.join("older.pcap"), 180);
+
+        let usage = manager.maintenance_usage();
+        assert_eq!(usage["uploads"]["grace_secs"], 120);
+        assert_eq!(usage["uploads"]["recent"], 1);
+        assert_eq!(usage["uploads"]["recent_bytes"], 8);
+        assert_eq!(usage["uploads"]["deletable"], 1);
+        assert_eq!(usage["uploads"]["deletable_bytes"], 9);
+
+        let zero_dir = tempfile::tempdir().unwrap();
+        fs::write(
+            zero_dir.path().join("config.ini"),
+            "[config]\nmaintenance_upload_grace_secs = 0\n",
+        )
+        .unwrap();
+        let zero_manager = make_manager(zero_dir.path());
+        let zero_uploads = zero_dir.path().join("cache").join("uploads");
+        write_file(&zero_uploads.join("newer.pcap"), 8);
+        write_file(&zero_uploads.join("older.pcap"), 9);
+        age_file(&zero_uploads.join("newer.pcap"), 60);
+        age_file(&zero_uploads.join("older.pcap"), 180);
+        let usage = zero_manager.maintenance_usage();
+        assert_eq!(usage["uploads"]["grace_secs"], 0);
+        assert_eq!(usage["uploads"]["recent"], 0);
+        assert_eq!(usage["uploads"]["recent_bytes"], 0);
+        assert_eq!(usage["uploads"]["deletable"], 2);
+        assert_eq!(usage["uploads"]["deletable_bytes"], 8 + 9);
+
+        let result = zero_manager
+            .clean_maintenance(&["uploads".to_string()])
+            .unwrap();
+        assert_eq!(result.files_deleted, 2);
+        assert_eq!(result.files_skipped_recent, 0);
+        assert_eq!(result.bytes_freed, 8 + 9);
+        assert!(!zero_uploads.join("newer.pcap").exists());
+        assert!(!zero_uploads.join("older.pcap").exists());
     }
 }
