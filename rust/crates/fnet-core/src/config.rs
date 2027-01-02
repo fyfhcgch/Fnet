@@ -19,6 +19,9 @@ static SAVE_LOCK: Mutex<()> = Mutex::new(());
 /// recognised out of the box.
 pub const DEFAULT_REGMATCH: &str = r#"(flag\{.+?\}|ctfshow\{.+?\}|hgame\{.+?\}|begin\{.+?\}|ctf\{.+?\});666c6167\w+;(Zmxh[\w+/\=]+|TVpXR0[\w+/\=]+|MZWGCZ[\w+/\=]+);&#102.+;flag\W7B.+\W7D;102 108 52 103( \d+)+;102 49 97 103( \d+)+;10210852103(\d+)+;10210897103;1024952103;1024997103;103 97 109 101;10397109101;107 101 121;107101121;112 97 115 115;11297115115;43 54 46;435446;46 31 34 47;46 31 41 47;46 4C 34 47;46 4C 41 47;46313447;46314147;464C3447;464C4147;47 41 4D 45;47414D45;4B 45 59;4B4559;50 41 53 53;50415353;63 74 66;637466;66 31 34 67;66 31 61 67;66 6C 34 67;66 6C 61 67;66313467;66316167;666C3467;666C6167;67 61 6D 65;67616D65;6B 65 79;6B6579;70 61 73 73;70617373;99 116 102;99116102;@IH<;A2V5;AO.MG;ASIS;CGFZC;CNFF;CTF;F#S<;F14G;F1AG;FL4G;GAME;KEY;MZWGCZ;PASS;PGS;Q0NURG;Q1RG;R0FNR;RJE0R;RJFBR;RKW0R;RKXBR;RLX;S0VZ;S69T;S6NT;SEC;SY9T;SYNT;TNZR;U.C5EC;UEFTU;W^7?+;Y3RM;Z2FTZ;ZABAMAWA;ZJE0Z;ZJFHZ;ZMW0Z;ZMXHZ;504b0304;select;flag"#;
 
+/// Default grace period (seconds) protecting recently modified uploads.
+pub const DEFAULT_MAINTENANCE_UPLOAD_GRACE_SECS: u64 = 600;
+
 const DEFAULT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
     (
         "config",
@@ -52,6 +55,7 @@ const DEFAULT_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("tshark_max_concurrency", "0"),
             ("tshark_cache_max_mb", "512"),
             ("tshark_cache_ttl_days", "14"),
+            ("maintenance_upload_grace_secs", "600"),
             ("tshark_retry", "1"),
             ("tshark_timeout", "600"),
             ("tshark_max_field_kb", "256"),
@@ -352,6 +356,17 @@ impl Config {
         matches!(raw.as_str(), "1" | "true" | "yes" | "on")
     }
 
+    /// Grace period (seconds) during which recently modified uploads are kept
+    /// by maintenance cleanup. `0` disables the grace period.
+    pub fn maintenance_upload_grace_secs(&self) -> u64 {
+        self.get_int(
+            "maintenance_upload_grace_secs",
+            "config",
+            DEFAULT_MAINTENANCE_UPLOAD_GRACE_SECS as i64,
+        )
+        .max(0) as u64
+    }
+
     pub fn set(&mut self, key: &str, value: &str, section: &str) {
         sections_set(&mut self.sections.write(), section, key, value);
     }
@@ -489,6 +504,35 @@ mod tests {
         let (_dir, config) = temp_config();
         assert_eq!(config.get("feature_parallelism", "config", ""), "0");
         assert_eq!(config.get("tshark_max_concurrency", "config", ""), "0");
+    }
+
+    #[test]
+    fn maintenance_upload_grace_secs_defaults_and_parsing() {
+        let (dir, mut config) = temp_config();
+        assert_eq!(
+            config.get("maintenance_upload_grace_secs", "config", ""),
+            "600"
+        );
+        assert_eq!(config.maintenance_upload_grace_secs(), 600);
+        config.set("maintenance_upload_grace_secs", "120", "config");
+        assert_eq!(config.maintenance_upload_grace_secs(), 120);
+        config.set("maintenance_upload_grace_secs", "0", "config");
+        assert_eq!(config.maintenance_upload_grace_secs(), 0);
+        config.set("maintenance_upload_grace_secs", "not-a-number", "config");
+        assert_eq!(config.maintenance_upload_grace_secs(), 600);
+        config.set("maintenance_upload_grace_secs", "-5", "config");
+        assert_eq!(config.maintenance_upload_grace_secs(), 0);
+        config.set("maintenance_upload_grace_secs", "900", "config");
+        assert!(config.save(), "{}", config.save_error);
+        let reloaded = Config::new(Some(dir.path().join("config.ini")));
+        assert_eq!(reloaded.load_error, "");
+        assert_eq!(reloaded.maintenance_upload_grace_secs(), 900);
+
+        let path = dir.path().join("grace.ini");
+        fs::write(&path, "[config]\nmaintenance_upload_grace_secs = 45\n").unwrap();
+        let parsed = Config::new(Some(path));
+        assert_eq!(parsed.load_error, "");
+        assert_eq!(parsed.maintenance_upload_grace_secs(), 45);
     }
 
     #[test]

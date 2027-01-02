@@ -786,6 +786,18 @@
       maintenance_uploads: "上传临时文件",
       maintenance_uploads_meta: "共 {count} 个文件 · 可清理 {deletable} 个（{size}）",
       maintenance_uploads_empty: "没有可清理的未引用上传文件。",
+      maintenance_uploads_grace_minutes: "最近 {minutes} 分钟内修改的文件会保留。",
+      maintenance_uploads_grace_seconds: "最近 {seconds} 秒内修改的文件会保留。",
+      maintenance_uploads_grace_off: "上传清理宽限期已关闭，所有未引用上传都可被清理。",
+      maintenance_uploads_recent: "其中 {count} 个最近修改的文件（{size}）受宽限期保护。",
+      maintenance_uploads_only_recent: "当前仅有 {count} 个最近修改的文件（{size}）受宽限期保护，稍后可清理。",
+      maintenance_copy_path: "复制路径",
+      maintenance_copy_path_tshark: "复制 tshark 缓存路径",
+      maintenance_copy_path_jobs: "复制已完成任务路径",
+      maintenance_copy_path_uploads: "复制上传临时文件路径",
+      maintenance_path_copied: "路径已复制",
+      maintenance_path_copy_failed: "复制路径失败，请手动选择文本",
+      maintenance_path_empty: "没有可复制的路径",
       maintenance_path: "路径：{path}",
       maintenance_files: "{count} 个文件",
       maintenance_jobs_meta: "共 {count} 个任务 · 可清理 {deletable} 个 · 活跃 {active} 个",
@@ -794,7 +806,7 @@
       maintenance_clean_uploads: "清理未引用上传",
       maintenance_confirm_tshark: "确认清理 tshark 缓存？将删除缓存目录中的全部文件，不会影响 keys、规则、上传文件和任务。",
       maintenance_confirm_jobs: "确认清理已完成任务？将永久删除已完成、失败和已取消任务的目录及其产物与标注，暂停和活跃任务会保留。",
-      maintenance_confirm_uploads: "确认清理未引用上传？将删除 uploads 目录中未被任何任务引用的文件；上传中的 .part 文件、被任务引用的文件以及 keys、规则、tshark 缓存和任务目录都会保留。",
+      maintenance_confirm_uploads: "确认清理未引用上传？将删除 uploads 目录中未被任何任务引用的文件；上传中的 .part 文件、被任务引用的文件、最近修改且在宽限期内的文件以及 keys、规则、tshark 缓存和任务目录都会保留。",
       maintenance_confirm: "确认清理",
       maintenance_cancel: "取消",
       maintenance_busy: "清理中…",
@@ -802,6 +814,7 @@
       maintenance_cleaned: "清理完成，已释放 {size}",
       maintenance_cleaned_jobs: "清理完成：删除 {count} 个任务，已释放 {size}",
       maintenance_cleaned_uploads: "清理完成：删除 {count} 个未引用上传文件，已释放 {size}",
+      maintenance_cleaned_uploads_kept: "清理完成：删除 {count} 个未引用上传文件，保留 {kept} 个宽限期内的最近文件，已释放 {size}",
       maintenance_failed: "清理失败：{error}",
       maintenance_load_failed: "读取存储占用失败：{error}",
     },
@@ -1519,6 +1532,18 @@
       maintenance_uploads: "Uploaded temporary files",
       maintenance_uploads_meta: "{count} file(s) · {deletable} cleanable ({size})",
       maintenance_uploads_empty: "No unreferenced uploads to clean.",
+      maintenance_uploads_grace_minutes: "Files modified within the last {minutes} minute(s) are kept.",
+      maintenance_uploads_grace_seconds: "Files modified within the last {seconds} second(s) are kept.",
+      maintenance_uploads_grace_off: "The upload cleanup grace period is disabled; all unreferenced uploads can be cleaned.",
+      maintenance_uploads_recent: "{count} recently modified file(s) ({size}) are protected by the grace period.",
+      maintenance_uploads_only_recent: "Only {count} recently modified file(s) ({size}) are protected by the grace period; they can be cleaned later.",
+      maintenance_copy_path: "Copy path",
+      maintenance_copy_path_tshark: "Copy tshark cache path",
+      maintenance_copy_path_jobs: "Copy completed jobs path",
+      maintenance_copy_path_uploads: "Copy uploaded temporary files path",
+      maintenance_path_copied: "Path copied",
+      maintenance_path_copy_failed: "Failed to copy path; select it manually",
+      maintenance_path_empty: "No path to copy",
       maintenance_path: "Path: {path}",
       maintenance_files: "{count} file(s)",
       maintenance_jobs_meta: "{count} job(s) · {deletable} deletable · {active} active",
@@ -1527,7 +1552,7 @@
       maintenance_clean_uploads: "Clean unreferenced uploads",
       maintenance_confirm_tshark: "Confirm cleaning the tshark cache? All files in the cache directory will be deleted; keys, rules, uploads and jobs are untouched.",
       maintenance_confirm_jobs: "Confirm cleaning completed jobs? Directories, artifacts and annotations of done, failed and cancelled jobs will be permanently deleted; paused and active jobs are kept.",
-      maintenance_confirm_uploads: "Confirm cleaning unreferenced uploads? Files in the uploads directory that no job references will be deleted; in-progress .part files, referenced files, keys, rules, tshark cache and job directories are kept.",
+      maintenance_confirm_uploads: "Confirm cleaning unreferenced uploads? Files in the uploads directory that no job references will be deleted; in-progress .part files, referenced files, recently modified files within the grace period, keys, rules, tshark cache and job directories are kept.",
       maintenance_confirm: "Confirm cleanup",
       maintenance_cancel: "Cancel",
       maintenance_busy: "Cleaning…",
@@ -1535,6 +1560,7 @@
       maintenance_cleaned: "Cleanup complete, freed {size}",
       maintenance_cleaned_jobs: "Cleanup complete: removed {count} job(s), freed {size}",
       maintenance_cleaned_uploads: "Cleanup complete: removed {count} unreferenced upload file(s), freed {size}",
+      maintenance_cleaned_uploads_kept: "Cleanup complete: removed {count} unreferenced upload file(s), kept {kept} recent file(s) within the grace period, freed {size}",
       maintenance_failed: "Cleanup failed: {error}",
       maintenance_load_failed: "Failed to load storage usage: {error}",
     },
@@ -11242,6 +11268,73 @@
     setText("#modal-title", t("maintenance_title"));
   }
 
+  function maintenancePathFor(usage, target) {
+    if (!usage) return "";
+    if (target === "tshark_cache") {
+      return String((usage.tshark_cache && usage.tshark_cache.path) || "");
+    }
+    if (target === "completed_jobs") {
+      return String((usage.jobs && usage.jobs.path) || "");
+    }
+    if (target === "uploads") {
+      return String((usage.uploads && usage.uploads.path) || "");
+    }
+    return "";
+  }
+
+  async function copyTextWithFallback(text) {
+    const value = String(text ?? "");
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try {
+        await navigator.clipboard.writeText(value);
+        return true;
+      } catch (error) { /* fall back to execCommand below */ }
+    }
+    const area = document.createElement("textarea");
+    area.value = value;
+    area.setAttribute("readonly", "");
+    area.setAttribute("aria-hidden", "true");
+    area.style.position = "fixed";
+    area.style.top = "-1000px";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch (error) {
+      ok = false;
+    }
+    area.remove();
+    return ok;
+  }
+
+  async function copyMaintenancePath(text, button = null) {
+    const value = String(text || "");
+    if (!value) {
+      toast(t("maintenance_path_empty"), "warn", 3200);
+      return false;
+    }
+    const ok = await copyTextWithFallback(value);
+    if (ok) {
+      toast(t("maintenance_path_copied"), "good", 2200);
+    } else {
+      toast(t("maintenance_path_copy_failed"), "warn", 5000);
+    }
+    if (button && button.isConnected
+        && (document.activeElement === document.body || document.activeElement === null)) {
+      button.focus({ preventScroll: true });
+    }
+    return ok;
+  }
+
+  function maintenanceCopyPathButton(target, ariaKey) {
+    return `<button type="button" class="ghost small maintenance-copy-path-btn"`
+      + ` data-maintenance-action="copy-path" data-maintenance-target="${target}"`
+      + ` aria-label="${esc(t(ariaKey))}" title="${esc(t("maintenance_copy_path"))}">`
+      + `${esc(t("maintenance_copy_path"))}</button>`;
+  }
+
   function maintenanceUsageHtml(usage, ui = {}) {
     const tshark = usage.tshark_cache || {};
     const jobs = usage.jobs || {};
@@ -11258,14 +11351,23 @@
     const uploadsHasDeletable = uploads.deletable !== undefined && uploads.deletable !== null;
     const uploadsDeletable = Number(uploads.deletable) || 0;
     const uploadsDeletableBytes = Number(uploads.deletable_bytes) || 0;
+    const uploadsRecent = Number(uploads.recent) || 0;
+    const uploadsRecentBytes = Number(uploads.recent_bytes) || 0;
+    const uploadsGraceSecs = uploads.grace_secs === undefined || uploads.grace_secs === null
+      ? 600 : Math.max(0, Number(uploads.grace_secs) || 0);
     const busy = ui.busy || "";
     const confirming = ui.confirming || "";
     const error = ui.error || "";
     const tsharkBlocked = jobsActive > 0;
     const tsharkDisabled = busy || tsharkBlocked ? " disabled" : "";
     const jobsDisabled = busy ? " disabled" : "";
-    const uploadsEmpty = uploadsHasDeletable && uploadsDeletable === 0;
-    const uploadsDisabled = busy || uploadsEmpty ? " disabled" : "";
+    const uploadsOnlyRecent = uploadsHasDeletable && uploadsDeletable === 0 && uploadsRecent > 0;
+    const uploadsEmpty = uploadsHasDeletable && uploadsDeletable === 0 && uploadsRecent === 0;
+    const uploadsDisabled = busy || uploadsEmpty || uploadsOnlyRecent ? " disabled" : "";
+    const uploadsDescribedBy = uploadsEmpty ? "maintenance-uploads-hint"
+      : uploadsOnlyRecent ? "maintenance-uploads-recent" : "";
+    const uploadsAria = uploadsDescribedBy
+      ? ` aria-describedby="${uploadsDescribedBy}"` : "";
     const confirmBlock = (target) => {
       if (confirming !== target || busy) return "";
       const key = maintenanceConfirmKey(target);
@@ -11296,10 +11398,28 @@
         .replace("{deletable}", () => String(uploadsDeletable))
         .replace("{size}", () => fmtSize(uploadsDeletableBytes))
       : t("maintenance_files").replace("{count}", () => String(uploadsFiles));
-    const uploadsHint = uploadsEmpty && !busy
+    const uploadsGraceText = uploadsGraceSecs <= 0
+      ? t("maintenance_uploads_grace_off")
+      : uploadsGraceSecs % 60 === 0
+        ? t("maintenance_uploads_grace_minutes")
+          .replace("{minutes}", () => String(uploadsGraceSecs / 60))
+        : t("maintenance_uploads_grace_seconds")
+          .replace("{seconds}", () => String(uploadsGraceSecs));
+    const uploadsGrace = `<p id="maintenance-uploads-grace" class="maintenance-grace">`
+      + `${esc(uploadsGraceText)}</p>`;
+    const uploadsRecentKey = uploadsOnlyRecent
+      ? "maintenance_uploads_only_recent" : "maintenance_uploads_recent";
+    const uploadsRecentHint = uploadsRecent > 0
+      ? `<p id="maintenance-uploads-recent" class="maintenance-hint" role="status"`
+        + ` data-i18n="${uploadsRecentKey}">${esc(t(uploadsRecentKey)
+          .replace("{count}", () => String(uploadsRecent))
+          .replace("{size}", () => fmtSize(uploadsRecentBytes)))}</p>`
+      : "";
+    const uploadsEmptyHint = uploadsEmpty && !busy
       ? `<p id="maintenance-uploads-hint" class="maintenance-hint" role="status"`
         + ` data-i18n="maintenance_uploads_empty">${esc(t("maintenance_uploads_empty"))}</p>`
       : "";
+    const uploadsHint = uploadsRecentHint + uploadsEmptyHint;
     return `<div class="maintenance-summary">`
       + `<span class="maintenance-summary-label" data-i18n="maintenance_total">`
       + `${esc(t("maintenance_total"))}</span>`
@@ -11316,8 +11436,11 @@
       + `</div>`
       + `<div class="maintenance-item-meta">`
       + `<span>${esc(t("maintenance_files").replace("{count}", () => String(tsharkFiles)))}</span>`
+      + `<div class="maintenance-path-row">`
       + `<span class="maintenance-path">${esc(t("maintenance_path")
         .replace("{path}", () => String(tshark.path || "")))}</span>`
+      + maintenanceCopyPathButton("tshark_cache", "maintenance_copy_path_tshark")
+      + `</div>`
       + `</div>`
       + tsharkHint
       + `<div class="maintenance-item-actions">`
@@ -11340,8 +11463,11 @@
         .replace("{count}", () => String(jobsCount))
         .replace("{deletable}", () => String(jobsDeletable))
         .replace("{active}", () => String(jobsActive)))}</span>`
+      + `<div class="maintenance-path-row">`
       + `<span class="maintenance-path">${esc(t("maintenance_path")
         .replace("{path}", () => String(jobs.path || "")))}</span>`
+      + maintenanceCopyPathButton("completed_jobs", "maintenance_copy_path_jobs")
+      + `</div>`
       + `</div>`
       + `<div class="maintenance-item-actions">`
       + `<button id="maintenance-clean-jobs" type="button" class="ghost small maintenance-clean-btn"`
@@ -11359,14 +11485,18 @@
       + `</div>`
       + `<div class="maintenance-item-meta">`
       + `<span>${esc(uploadsMeta)}</span>`
+      + `<div class="maintenance-path-row">`
       + `<span class="maintenance-path">${esc(t("maintenance_path")
         .replace("{path}", () => String(uploads.path || "")))}</span>`
+      + maintenanceCopyPathButton("uploads", "maintenance_copy_path_uploads")
       + `</div>`
+      + `</div>`
+      + uploadsGrace
       + uploadsHint
       + `<div class="maintenance-item-actions">`
       + `<button id="maintenance-clean-uploads" type="button" class="ghost small maintenance-clean-btn"`
       + ` data-maintenance-action="clean" data-maintenance-target="uploads"`
-      + `${uploadsEmpty ? ' aria-describedby="maintenance-uploads-hint"' : ""}${uploadsDisabled}>`
+      + `${uploadsAria}${uploadsDisabled}>`
       + `${esc(cleanLabel("uploads", "maintenance_clean_uploads"))}</button>`
       + `</div>`
       + confirmBlock("uploads")
@@ -11454,6 +11584,7 @@
         const freed = Number(cleaned.bytes_freed) || 0;
         const deleted = Number(cleaned.jobs_deleted) || 0;
         const deletedFiles = Number(cleaned.files_deleted) || 0;
+        const skippedRecent = Number(cleaned.files_skipped_recent) || 0;
         const size = fmtSize(freed);
         if (target === "completed_jobs") {
           toast(t("maintenance_cleaned_jobs")
@@ -11461,9 +11592,16 @@
             .replace("{size}", () => size), "good", 5000);
           loadHistory().catch(() => {});
         } else if (target === "uploads") {
-          toast(t("maintenance_cleaned_uploads")
-            .replace("{count}", () => String(deletedFiles))
-            .replace("{size}", () => size), "good", 5000);
+          if (skippedRecent > 0) {
+            toast(t("maintenance_cleaned_uploads_kept")
+              .replace("{count}", () => String(deletedFiles))
+              .replace("{kept}", () => String(skippedRecent))
+              .replace("{size}", () => size), "good", 5000);
+          } else {
+            toast(t("maintenance_cleaned_uploads")
+              .replace("{count}", () => String(deletedFiles))
+              .replace("{size}", () => size), "good", 5000);
+          }
         } else {
           toast(t("maintenance_cleaned")
             .replace("{size}", () => size), "good", 5000);
@@ -11495,6 +11633,10 @@
           const target = button.dataset.maintenanceTarget || "";
           if (action === "retry") {
             loadUsage();
+            return;
+          }
+          if (action === "copy-path") {
+            copyMaintenancePath(maintenancePathFor(ctx.usage, target), button);
             return;
           }
           if (ctx.busy) return;
