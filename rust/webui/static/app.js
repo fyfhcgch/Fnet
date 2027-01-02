@@ -783,19 +783,24 @@
       maintenance_tshark_cache: "tshark 缓存",
       maintenance_jobs: "已完成任务",
       maintenance_uploads: "上传临时文件",
+      maintenance_uploads_meta: "共 {count} 个文件 · 可清理 {deletable} 个（{size}）",
+      maintenance_uploads_empty: "没有可清理的未引用上传文件。",
       maintenance_path: "路径：{path}",
       maintenance_files: "{count} 个文件",
       maintenance_jobs_meta: "共 {count} 个任务 · 可清理 {deletable} 个 · 活跃 {active} 个",
       maintenance_clean_tshark: "清理 tshark 缓存",
       maintenance_clean_jobs: "清理已完成任务",
+      maintenance_clean_uploads: "清理未引用上传",
       maintenance_confirm_tshark: "确认清理 tshark 缓存？将删除缓存目录中的全部文件，不会影响 keys、规则、上传文件和任务。",
       maintenance_confirm_jobs: "确认清理已完成任务？将永久删除已完成、失败和已取消任务的目录及其产物与标注，暂停和活跃任务会保留。",
+      maintenance_confirm_uploads: "确认清理未引用上传？将删除 uploads 目录中未被任何任务引用的文件；上传中的 .part 文件、被任务引用的文件以及 keys、规则、tshark 缓存和任务目录都会保留。",
       maintenance_confirm: "确认清理",
       maintenance_cancel: "取消",
       maintenance_busy: "清理中…",
       maintenance_active_block: "有活跃任务正在排队或运行，暂不能清理 tshark 缓存。",
       maintenance_cleaned: "清理完成，已释放 {size}",
       maintenance_cleaned_jobs: "清理完成：删除 {count} 个任务，已释放 {size}",
+      maintenance_cleaned_uploads: "清理完成：删除 {count} 个未引用上传文件，已释放 {size}",
       maintenance_failed: "清理失败：{error}",
       maintenance_load_failed: "读取存储占用失败：{error}",
     },
@@ -1510,19 +1515,24 @@
       maintenance_tshark_cache: "tshark cache",
       maintenance_jobs: "Completed jobs",
       maintenance_uploads: "Uploaded temporary files",
+      maintenance_uploads_meta: "{count} file(s) · {deletable} cleanable ({size})",
+      maintenance_uploads_empty: "No unreferenced uploads to clean.",
       maintenance_path: "Path: {path}",
       maintenance_files: "{count} file(s)",
       maintenance_jobs_meta: "{count} job(s) · {deletable} deletable · {active} active",
       maintenance_clean_tshark: "Clean tshark cache",
       maintenance_clean_jobs: "Clean completed jobs",
+      maintenance_clean_uploads: "Clean unreferenced uploads",
       maintenance_confirm_tshark: "Confirm cleaning the tshark cache? All files in the cache directory will be deleted; keys, rules, uploads and jobs are untouched.",
       maintenance_confirm_jobs: "Confirm cleaning completed jobs? Directories, artifacts and annotations of done, failed and cancelled jobs will be permanently deleted; paused and active jobs are kept.",
+      maintenance_confirm_uploads: "Confirm cleaning unreferenced uploads? Files in the uploads directory that no job references will be deleted; in-progress .part files, referenced files, keys, rules, tshark cache and job directories are kept.",
       maintenance_confirm: "Confirm cleanup",
       maintenance_cancel: "Cancel",
       maintenance_busy: "Cleaning…",
       maintenance_active_block: "Active jobs are queued or running; the tshark cache cannot be cleaned right now.",
       maintenance_cleaned: "Cleanup complete, freed {size}",
       maintenance_cleaned_jobs: "Cleanup complete: removed {count} job(s), freed {size}",
+      maintenance_cleaned_uploads: "Cleanup complete: removed {count} unreferenced upload file(s), freed {size}",
       maintenance_failed: "Cleanup failed: {error}",
       maintenance_load_failed: "Failed to load storage usage: {error}",
     },
@@ -11110,8 +11120,9 @@
   let activeMaintenance = null;
 
   function maintenanceConfirmKey(target) {
-    return target === "tshark_cache"
-      ? "maintenance_confirm_tshark" : "maintenance_confirm_jobs";
+    if (target === "tshark_cache") return "maintenance_confirm_tshark";
+    if (target === "uploads") return "maintenance_confirm_uploads";
+    return "maintenance_confirm_jobs";
   }
 
   function refreshMaintenanceLanguage() {
@@ -11133,12 +11144,17 @@
     const jobsDeletable = Number(jobs.deletable) || 0;
     const uploadsBytes = Number(uploads.bytes) || 0;
     const uploadsFiles = Number(uploads.files) || 0;
+    const uploadsHasDeletable = uploads.deletable !== undefined && uploads.deletable !== null;
+    const uploadsDeletable = Number(uploads.deletable) || 0;
+    const uploadsDeletableBytes = Number(uploads.deletable_bytes) || 0;
     const busy = ui.busy || "";
     const confirming = ui.confirming || "";
     const error = ui.error || "";
     const tsharkBlocked = jobsActive > 0;
     const tsharkDisabled = busy || tsharkBlocked ? " disabled" : "";
     const jobsDisabled = busy ? " disabled" : "";
+    const uploadsEmpty = uploadsHasDeletable && uploadsDeletable === 0;
+    const uploadsDisabled = busy || uploadsEmpty ? " disabled" : "";
     const confirmBlock = (target) => {
       if (confirming !== target || busy) return "";
       const key = maintenanceConfirmKey(target);
@@ -11162,6 +11178,16 @@
     const tsharkHint = tsharkBlocked
       ? `<p id="maintenance-tshark-hint" class="maintenance-hint" role="status"`
         + ` data-i18n="maintenance_active_block">${esc(t("maintenance_active_block"))}</p>`
+      : "";
+    const uploadsMeta = uploadsHasDeletable
+      ? t("maintenance_uploads_meta")
+        .replace("{count}", () => String(uploadsFiles))
+        .replace("{deletable}", () => String(uploadsDeletable))
+        .replace("{size}", () => fmtSize(uploadsDeletableBytes))
+      : t("maintenance_files").replace("{count}", () => String(uploadsFiles));
+    const uploadsHint = uploadsEmpty && !busy
+      ? `<p id="maintenance-uploads-hint" class="maintenance-hint" role="status"`
+        + ` data-i18n="maintenance_uploads_empty">${esc(t("maintenance_uploads_empty"))}</p>`
       : "";
     return `<div class="maintenance-summary">`
       + `<span class="maintenance-summary-label" data-i18n="maintenance_total">`
@@ -11221,10 +11247,18 @@
       + `<span class="maintenance-item-size">${esc(fmtSize(uploadsBytes))}</span>`
       + `</div>`
       + `<div class="maintenance-item-meta">`
-      + `<span>${esc(t("maintenance_files").replace("{count}", () => String(uploadsFiles)))}</span>`
+      + `<span>${esc(uploadsMeta)}</span>`
       + `<span class="maintenance-path">${esc(t("maintenance_path")
         .replace("{path}", () => String(uploads.path || "")))}</span>`
       + `</div>`
+      + uploadsHint
+      + `<div class="maintenance-item-actions">`
+      + `<button id="maintenance-clean-uploads" type="button" class="ghost small maintenance-clean-btn"`
+      + ` data-maintenance-action="clean" data-maintenance-target="uploads"`
+      + `${uploadsEmpty ? ' aria-describedby="maintenance-uploads-hint"' : ""}${uploadsDisabled}>`
+      + `${esc(cleanLabel("uploads", "maintenance_clean_uploads"))}</button>`
+      + `</div>`
+      + confirmBlock("uploads")
       + `</section>`
       + `</div>`;
   }
@@ -11256,10 +11290,18 @@
     const focusButton = (action, target) => {
       const node = panel();
       if (!node) return;
-      const button = $$("[data-maintenance-action]", node).find((item) =>
+      const buttons = $$("[data-maintenance-action]", node);
+      const button = buttons.find((item) =>
         item.dataset.maintenanceAction === action
         && (!target || item.dataset.maintenanceTarget === target));
-      if (button && !button.disabled) button.focus({ preventScroll: true });
+      if (button && !button.disabled) {
+        button.focus({ preventScroll: true });
+        return;
+      }
+      const fallback = buttons.find((item) =>
+        !item.disabled && item.dataset.maintenanceAction === "clean")
+        || buttons.find((item) => !item.disabled);
+      if (fallback) fallback.focus({ preventScroll: true });
     };
     let loadSeq = 0;
     const loadUsage = async () => {
@@ -11300,12 +11342,17 @@
         const cleaned = (data && data.cleaned) || {};
         const freed = Number(cleaned.bytes_freed) || 0;
         const deleted = Number(cleaned.jobs_deleted) || 0;
+        const deletedFiles = Number(cleaned.files_deleted) || 0;
         const size = fmtSize(freed);
         if (target === "completed_jobs") {
           toast(t("maintenance_cleaned_jobs")
             .replace("{count}", () => String(deleted))
             .replace("{size}", () => size), "good", 5000);
           loadHistory().catch(() => {});
+        } else if (target === "uploads") {
+          toast(t("maintenance_cleaned_uploads")
+            .replace("{count}", () => String(deletedFiles))
+            .replace("{size}", () => size), "good", 5000);
         } else {
           toast(t("maintenance_cleaned")
             .replace("{size}", () => size), "good", 5000);

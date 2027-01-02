@@ -2230,6 +2230,7 @@ async fn maintenance_clean(
                 "targets": result.targets,
                 "bytes_freed": result.bytes_freed,
                 "jobs_deleted": result.jobs_deleted,
+                "files_deleted": result.files_deleted,
             },
             "usage": result.usage,
         })),
@@ -10398,16 +10399,34 @@ esac
     }
 
     fn write_maintenance_job(cache: &Path, id: &str, status: &str, extra: &[(&str, usize)]) -> PathBuf {
+        write_maintenance_job_ref(
+            cache,
+            id,
+            status,
+            &format!("/tmp/{id}.pcap"),
+            json!({}),
+            extra,
+        )
+    }
+
+    fn write_maintenance_job_ref(
+        cache: &Path,
+        id: &str,
+        status: &str,
+        pcap: &str,
+        params: Value,
+        extra: &[(&str, usize)],
+    ) -> PathBuf {
         let dir = cache.join("jobs").join(id);
         fs::create_dir_all(&dir).unwrap();
         let payload = json!({
             "id": id,
-            "pcap": format!("/tmp/{id}.pcap"),
+            "pcap": pcap,
             "pcap_name": format!("{id}.pcap"),
             "kind": "pcap",
             "features": ["checkBox_10"],
             "feature_titles": ["checkBox_10"],
-            "params": {},
+            "params": params,
             "status": status,
             "progress": 100,
             "created": "2026-01-02T03:04:05",
@@ -10756,5 +10775,232 @@ esac
         assert_eq!(body["ok"], true);
         assert_eq!(body["cleaned"]["bytes_freed"], 10);
         assert_eq!(body["usage"]["tshark_cache"]["bytes"], 0);
+    }
+
+    #[tokio::test]
+    async fn maintenance_uploads_clean_removes_only_unreferenced_files_and_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state_with_cache(dir.path());
+        let router = build_router(state.clone());
+        let cache = dir.path().join("cache");
+        let uploads = cache.join("uploads");
+        write_maintenance_file(&cache.join("keys").join("keep.pem"), 4);
+        write_maintenance_file(&cache.join("rules").join("keep.yar"), 5);
+        write_maintenance_file(&cache.join("tshark").join("keep.tsv"), 6);
+        write_maintenance_file(&uploads.join("done.pcap"), 8);
+        write_maintenance_file(&uploads.join("error.pcap"), 9);
+        write_maintenance_file(&uploads.join("cancelled.pcap"), 10);
+        write_maintenance_file(&uploads.join("paused.pcap"), 11);
+        write_maintenance_file(&uploads.join("running.pcap"), 12);
+        write_maintenance_file(&uploads.join("queued.pcap"), 13);
+        write_maintenance_file(&uploads.join("param.log"), 15);
+        write_maintenance_file(&uploads.join("live.log"), 16);
+        write_maintenance_file(&uploads.join("orphan.pcap"), 21);
+        write_maintenance_file(&uploads.join("nested").join("orphan.log"), 22);
+        write_maintenance_file(&uploads.join("upload-deadbeef.part"), 23);
+        for (id, status, name) in [
+            ("aaaaaaaaaaaaaaaa", "done", "done.pcap"),
+            ("bbbbbbbbbbbbbbbb", "error", "error.pcap"),
+            ("cccccccccccccccc", "cancelled", "cancelled.pcap"),
+            ("dddddddddddddddd", "paused", "paused.pcap"),
+            ("eeeeeeeeeeeeeeee", "running", "running.pcap"),
+            ("ffffffffffffffff", "queued", "queued.pcap"),
+        ] {
+            let target = uploads.join(name);
+            write_maintenance_job_ref(
+                &cache,
+                id,
+                status,
+                &target.to_string_lossy(),
+                json!({}),
+                &[("report.txt", 3)],
+            );
+        }
+        write_maintenance_job_ref(
+            &cache,
+            "1111111111111111",
+            "paused",
+            "/tmp/other.pcap",
+            json!({"nested": {"files": [uploads.join("param.log").to_string_lossy()]}}),
+            &[],
+        );
+        let live = state
+            .jobs
+            .create(
+                &uploads.join("live.log").to_string_lossy(),
+                &["checkBox_10".into()],
+                Map::new(),
+                1,
+            )
+            .unwrap();
+        live.lock().status = "running".into();
+
+        let (status, before) = get_json(&router, "/api/maintenance").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(before["uploads"]["path"].as_str().unwrap(), uploads.to_string_lossy());
+        assert_eq!(before["uploads"]["files"], 11);
+        assert_eq!(before["uploads"]["bytes"], 8 + 9 + 10 + 11 + 12 + 13 + 15 + 16 + 21 + 22 + 23);
+        assert_eq!(before["uploads"]["deletable"], 2);
+        assert_eq!(before["uploads"]["deletable_bytes"], 43);
+        assert_eq!(before["usage"]["uploads"]["deletable"], 2);
+
+        let (status, body) = post_json(
+            &router,
+            "/api/maintenance/clean",
+            json!({"targets": ["uploads", "unknown_target"]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["ok"], false);
+        assert!(uploads.join("orphan.pcap").is_file());
+
+        let before_total = before["total_bytes"].as_u64().unwrap();
+        let (status, body) = post_json(
+            &router,
+            "/api/maintenance/clean",
+            json!({"targets": ["uploads"]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["cleaned"]["targets"], json!(["uploads"]));
+        assert_eq!(body["cleaned"]["jobs_deleted"], 0);
+        assert_eq!(body["cleaned"]["files_deleted"], 2);
+        assert_eq!(body["cleaned"]["bytes_freed"], 43);
+        assert_eq!(body["usage"]["uploads"]["files"], 9);
+        assert_eq!(body["usage"]["uploads"]["deletable"], 0);
+        assert_eq!(body["usage"]["uploads"]["deletable_bytes"], 0);
+        assert_eq!(
+            body["usage"]["total_bytes"].as_u64().unwrap(),
+            before_total - 43
+        );
+
+        for name in [
+            "done.pcap",
+            "error.pcap",
+            "cancelled.pcap",
+            "paused.pcap",
+            "running.pcap",
+            "queued.pcap",
+            "param.log",
+            "live.log",
+            "upload-deadbeef.part",
+        ] {
+            assert!(
+                uploads.join(name).is_file(),
+                "upload {name} should be preserved"
+            );
+        }
+        assert!(!uploads.join("orphan.pcap").exists());
+        assert!(!uploads.join("nested").join("orphan.log").exists());
+        assert!(cache.join("keys").join("keep.pem").is_file());
+        assert!(cache.join("rules").join("keep.yar").is_file());
+        assert!(cache.join("tshark").join("keep.tsv").is_file());
+        for id in [
+            "aaaaaaaaaaaaaaaa",
+            "bbbbbbbbbbbbbbbb",
+            "cccccccccccccccc",
+            "dddddddddddddddd",
+            "eeeeeeeeeeeeeeee",
+            "ffffffffffffffff",
+            "1111111111111111",
+        ] {
+            assert!(cache.join("jobs").join(id).join("job.json").is_file());
+        }
+        assert!(state.jobs.get(&live.lock().id).is_some());
+
+        let (status, again) = post_json(
+            &router,
+            "/api/maintenance/clean",
+            json!({"targets": ["uploads"]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(again["cleaned"]["targets"], json!(["uploads"]));
+        assert_eq!(again["cleaned"]["jobs_deleted"], 0);
+        assert_eq!(again["cleaned"]["files_deleted"], 0);
+        assert_eq!(again["cleaned"]["bytes_freed"], 0);
+        assert_eq!(again["usage"]["uploads"]["deletable"], 0);
+        assert_eq!(again["usage"]["uploads"]["files"], 9);
+    }
+
+    #[tokio::test]
+    async fn maintenance_uploads_clean_enforces_token_and_same_origin() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state_with_cache(dir.path());
+        let router = build_router(state);
+        let cache = dir.path().join("cache");
+        let orphan = cache.join("uploads").join("orphan.pcap");
+        write_maintenance_file(&orphan, 12);
+
+        let response = request_with(
+            &router,
+            "POST",
+            "/api/maintenance/clean",
+            &[("Content-Type", "application/json")],
+            r#"{"targets":["uploads"]}"#,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let body = body_json(response).await;
+        assert_eq!(body["ok"], false);
+        assert!(body["error"].as_str().unwrap().contains("无效的访问令牌"));
+        assert!(orphan.is_file());
+
+        let response = request_with(
+            &router,
+            "POST",
+            "/api/maintenance/clean",
+            &[
+                ("Host", "127.0.0.1:8765"),
+                ("Origin", "http://evil.example"),
+                ("X-Fnet-Token", "test-token"),
+                ("Content-Type", "application/json"),
+            ],
+            r#"{"targets":["uploads"]}"#,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let body = body_json(response).await;
+        assert!(body["error"].as_str().unwrap().contains("跨站请求被拒绝"));
+        assert!(orphan.is_file());
+
+        let response = request_with(
+            &router,
+            "POST",
+            "/api/maintenance/clean",
+            &[
+                ("Host", "127.0.0.1:8765"),
+                ("Sec-Fetch-Site", "cross-site"),
+                ("X-Fnet-Token", "test-token"),
+                ("Content-Type", "application/json"),
+            ],
+            r#"{"targets":["uploads"]}"#,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(orphan.is_file());
+
+        let response = request_with(
+            &router,
+            "POST",
+            "/api/maintenance/clean",
+            &[
+                ("Host", "127.0.0.1:8765"),
+                ("Origin", "http://127.0.0.1:8765"),
+                ("X-Fnet-Token", "test-token"),
+                ("Content-Type", "application/json"),
+            ],
+            r#"{"targets":["uploads"]}"#,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["cleaned"]["targets"], json!(["uploads"]));
+        assert_eq!(body["cleaned"]["files_deleted"], 1);
+        assert_eq!(body["cleaned"]["bytes_freed"], 12);
+        assert_eq!(body["usage"]["uploads"]["deletable"], 0);
+        assert!(!orphan.exists());
     }
 }
