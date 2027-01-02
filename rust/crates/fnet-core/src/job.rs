@@ -391,7 +391,16 @@ pub struct MaintenanceCleanResult {
     pub targets: Vec<String>,
     pub bytes_freed: u64,
     pub jobs_deleted: usize,
+    pub files_deleted: usize,
     pub usage: Value,
+}
+
+#[derive(Default)]
+struct UploadUsage {
+    bytes: u64,
+    files: u64,
+    deletable: u64,
+    deletable_bytes: u64,
 }
 
 fn terminal_job_status(status: &str) -> bool {
@@ -473,6 +482,97 @@ fn persisted_job_status(dir: &Path) -> Option<String> {
     let text = fs::read_to_string(dir.join("job.json")).ok()?;
     let data: Value = serde_json::from_str(&text).ok()?;
     data.get("status").and_then(Value::as_str).map(str::to_string)
+}
+
+fn is_partial_upload(path: &Path) -> bool {
+    path.file_name()
+        .map(|name| name.to_string_lossy().to_ascii_lowercase().ends_with(".part"))
+        .unwrap_or(false)
+}
+
+fn lexical_normalize(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() && !out.has_root() {
+                    out.push(component.as_os_str());
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn collect_reference_strings(value: &Value, out: &mut HashSet<String>) {
+    match value {
+        Value::String(text) => {
+            out.insert(text.clone());
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_reference_strings(item, out);
+            }
+        }
+        Value::Object(map) => {
+            for item in map.values() {
+                collect_reference_strings(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_job_reference_strings(data: &Value, out: &mut HashSet<String>) {
+    let Some(map) = data.as_object() else {
+        return;
+    };
+    for key in ["pcap", "input", "input_path", "source", "path", "file", "file_path"] {
+        if let Some(Value::String(text)) = map.get(key) {
+            out.insert(text.clone());
+        }
+    }
+    if let Some(params) = map.get("params") {
+        collect_reference_strings(params, out);
+    }
+}
+
+fn insert_path_keys(raw: &str, out: &mut HashSet<PathBuf>) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let expanded = paths::expanduser(trimmed);
+    let absolute = if expanded.is_absolute() {
+        expanded
+    } else {
+        match std::env::current_dir() {
+            Ok(cwd) => cwd.join(&expanded),
+            Err(_) => expanded,
+        }
+    };
+    if let Ok(canonical) = fs::canonicalize(&absolute) {
+        out.insert(canonical);
+    }
+    out.insert(lexical_normalize(&absolute));
+}
+
+fn upload_path_referenced(path: &Path, references: &HashSet<PathBuf>) -> bool {
+    if references.is_empty() {
+        return false;
+    }
+    if references.contains(&lexical_normalize(path)) {
+        return true;
+    }
+    if let Ok(canonical) = fs::canonicalize(path) {
+        if references.contains(&canonical) {
+            return true;
+        }
+    }
+    false
 }
 
 fn clean_directory_contents(dir: &Path) {
@@ -1377,6 +1477,80 @@ impl JobManager {
         false
     }
 
+    fn upload_references(&self) -> HashSet<PathBuf> {
+        let mut raw = HashSet::new();
+        let live: Vec<Arc<Mutex<Job>>> = self.inner.jobs.lock().values().cloned().collect();
+        for job in &live {
+            let snapshot = job.lock().snapshot();
+            collect_job_reference_strings(&snapshot, &mut raw);
+        }
+        let jobs_root = self.cache_dir().join("jobs");
+        for (_id, dir) in job_directories(&jobs_root) {
+            let path = dir.join("job.json");
+            let is_file = fs::symlink_metadata(&path)
+                .map(|meta| meta.file_type().is_file())
+                .unwrap_or(false);
+            if !is_file {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(data) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            collect_job_reference_strings(&data, &mut raw);
+        }
+        let mut references = HashSet::new();
+        for text in raw {
+            insert_path_keys(&text, &mut references);
+        }
+        references
+    }
+
+    fn upload_usage(&self) -> UploadUsage {
+        let uploads_path = self.cache_dir().join("uploads");
+        let mut usage = UploadUsage::default();
+        let Ok(root_meta) = fs::symlink_metadata(&uploads_path) else {
+            return usage;
+        };
+        if !root_meta.file_type().is_dir() {
+            return usage;
+        }
+        let references = self.upload_references();
+        let mut stack = vec![uploads_path];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(meta) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                let file_type = meta.file_type();
+                if file_type.is_symlink() {
+                    continue;
+                }
+                if file_type.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if !file_type.is_file() {
+                    continue;
+                }
+                usage.files = usage.files.saturating_add(1);
+                usage.bytes = usage.bytes.saturating_add(meta.len());
+                if is_partial_upload(&path) || upload_path_referenced(&path, &references) {
+                    continue;
+                }
+                usage.deletable = usage.deletable.saturating_add(1);
+                usage.deletable_bytes = usage.deletable_bytes.saturating_add(meta.len());
+            }
+        }
+        usage
+    }
+
     /// Snapshot of cache, job and upload disk usage for the maintenance UI.
     pub fn maintenance_usage(&self) -> Value {
         let cache = self.cache_dir();
@@ -1385,7 +1559,7 @@ impl JobManager {
         let uploads_path = cache.join("uploads");
         let (tshark_bytes, tshark_files) = directory_usage(&tshark_path);
         let (jobs_bytes, _) = directory_usage(&jobs_path);
-        let (uploads_bytes, uploads_files) = directory_usage(&uploads_path);
+        let uploads = self.upload_usage();
         let dirs = job_directories(&jobs_path);
         let mut active = 0usize;
         let mut deletable = 0usize;
@@ -1401,7 +1575,7 @@ impl JobManager {
         }
         let total_bytes = tshark_bytes
             .saturating_add(jobs_bytes)
-            .saturating_add(uploads_bytes);
+            .saturating_add(uploads.bytes);
         json!({
             "tshark_cache": {
                 "path": tshark_path.to_string_lossy().to_string(),
@@ -1417,8 +1591,10 @@ impl JobManager {
             },
             "uploads": {
                 "path": uploads_path.to_string_lossy().to_string(),
-                "bytes": uploads_bytes,
-                "files": uploads_files,
+                "bytes": uploads.bytes,
+                "files": uploads.files,
+                "deletable": uploads.deletable,
+                "deletable_bytes": uploads.deletable_bytes,
             },
             "total_bytes": total_bytes,
         })
@@ -1435,7 +1611,7 @@ impl JobManager {
         let mut normalized: Vec<&str> = Vec::new();
         for target in targets {
             match target.as_str() {
-                "tshark_cache" | "completed_jobs" => {
+                "tshark_cache" | "completed_jobs" | "uploads" => {
                     if !normalized.iter().any(|item| *item == target.as_str()) {
                         normalized.push(target.as_str());
                     }
@@ -1460,6 +1636,7 @@ impl JobManager {
         let cache = self.cache_dir();
         let mut bytes_freed = 0u64;
         let mut jobs_deleted = 0usize;
+        let mut files_deleted = 0usize;
         if normalized.contains(&"tshark_cache") {
             let tshark_path = cache.join("tshark");
             let before = directory_usage(&tshark_path).0;
@@ -1487,6 +1664,47 @@ impl JobManager {
                 }
             }
         }
+        if normalized.contains(&"uploads") {
+            let uploads_path = cache.join("uploads");
+            let is_root_dir = fs::symlink_metadata(&uploads_path)
+                .map(|meta| meta.file_type().is_dir())
+                .unwrap_or(false);
+            if is_root_dir {
+                let references = self.upload_references();
+                let mut stack = vec![uploads_path];
+                while let Some(dir) = stack.pop() {
+                    let Ok(entries) = fs::read_dir(&dir) else {
+                        continue;
+                    };
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        let Ok(meta) = fs::symlink_metadata(&path) else {
+                            continue;
+                        };
+                        let file_type = meta.file_type();
+                        if file_type.is_symlink() {
+                            continue;
+                        }
+                        if file_type.is_dir() {
+                            stack.push(path);
+                            continue;
+                        }
+                        if !file_type.is_file() {
+                            continue;
+                        }
+                        if is_partial_upload(&path) || upload_path_referenced(&path, &references)
+                        {
+                            continue;
+                        }
+                        let size = meta.len();
+                        if fs::remove_file(&path).is_ok() {
+                            files_deleted = files_deleted.saturating_add(1);
+                            bytes_freed = bytes_freed.saturating_add(size);
+                        }
+                    }
+                }
+            }
+        }
         let cleaned_targets = normalized
             .iter()
             .map(|target| (*target).to_string())
@@ -1495,6 +1713,7 @@ impl JobManager {
             targets: cleaned_targets,
             bytes_freed,
             jobs_deleted,
+            files_deleted,
             usage: self.maintenance_usage(),
         })
     }
@@ -5337,6 +5556,44 @@ mod tests {
         fs::write(path, vec![b'a'; size]).unwrap();
     }
 
+    fn write_maintenance_job_ref(
+        cache: &Path,
+        id: &str,
+        status: &str,
+        pcap: &str,
+        params: Value,
+    ) -> PathBuf {
+        let dir = cache.join("jobs").join(id);
+        fs::create_dir_all(&dir).unwrap();
+        let payload = json!({
+            "id": id,
+            "pcap": pcap,
+            "pcap_name": "input.pcap",
+            "kind": "pcap",
+            "features": ["demo.ok"],
+            "feature_titles": ["demo.ok"],
+            "params": params,
+            "status": status,
+            "progress": 100,
+            "created": "2026-01-02T03:04:05",
+            "started": "2026-01-02T03:04:05",
+            "finished": "2026-01-02T03:04:06",
+            "succeeded": 1,
+            "failed": 0,
+            "completed": ["demo.ok"],
+            "feature_status": {"demo.ok": "done"},
+            "shards": 1,
+            "report": "",
+            "report_markdown": "",
+            "report_html": "",
+            "findings": "",
+            "findings_csv": "",
+            "findings_count": 0
+        });
+        fs::write(dir.join("job.json"), serde_json::to_string_pretty(&payload).unwrap()).unwrap();
+        dir
+    }
+
     #[test]
     fn maintenance_usage_counts_files_and_job_states_without_following_symlinks() {
         let dir = tempfile::tempdir().unwrap();
@@ -5582,5 +5839,181 @@ mod tests {
             .unwrap();
         assert_eq!(again.jobs_deleted, 0);
         assert_eq!(again.bytes_freed, 0);
+    }
+
+    #[test]
+    fn maintenance_usage_reports_deletable_uploads_without_counting_partial_or_referenced() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_manager(dir.path());
+        let cache = dir.path().join("cache");
+        let uploads = cache.join("uploads");
+        write_file(&uploads.join("referenced.pcap"), 9);
+        write_file(&uploads.join("param.log"), 6);
+        write_file(&uploads.join("orphan.pcap"), 11);
+        write_file(&uploads.join("nested").join("orphan.log"), 13);
+        write_file(&uploads.join("upload-1234.part"), 17);
+        write_file(&uploads.join("upload-5678.PART"), 19);
+        let referenced = uploads.join("referenced.pcap");
+        let param_file = uploads.join("param.log");
+        write_maintenance_job_ref(
+            &cache,
+            "aaaaaaaaaaaaaaaa",
+            "done",
+            &referenced.to_string_lossy(),
+            json!({}),
+        );
+        write_maintenance_job_ref(
+            &cache,
+            "bbbbbbbbbbbbbbbb",
+            "running",
+            "/tmp/other.pcap",
+            json!({"extra": {"keylog": param_file.to_string_lossy()}}),
+        );
+
+        let usage = manager.maintenance_usage();
+        assert_eq!(usage["uploads"]["files"], 6);
+        assert_eq!(usage["uploads"]["bytes"], 9 + 6 + 11 + 13 + 17 + 19);
+        assert_eq!(usage["uploads"]["deletable"], 2);
+        assert_eq!(usage["uploads"]["deletable_bytes"], 11 + 13);
+        assert_eq!(
+            usage["uploads"]["path"].as_str().unwrap(),
+            uploads.to_string_lossy()
+        );
+    }
+
+    #[test]
+    fn maintenance_clean_uploads_keeps_referenced_and_partial_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = make_manager(dir.path());
+        let cache = dir.path().join("cache");
+        let uploads = cache.join("uploads");
+        write_file(&cache.join("keys").join("keep.pem"), 4);
+        write_file(&cache.join("rules").join("keep.yar"), 5);
+        write_file(&cache.join("tshark").join("keep.tsv"), 6);
+        write_file(&uploads.join("done.pcap"), 8);
+        write_file(&uploads.join("error.pcap"), 9);
+        write_file(&uploads.join("cancelled.pcap"), 10);
+        write_file(&uploads.join("paused.pcap"), 11);
+        write_file(&uploads.join("running.pcap"), 12);
+        write_file(&uploads.join("queued.pcap"), 13);
+        write_file(&uploads.join("interrupted.pcap"), 14);
+        write_file(&uploads.join("param.log"), 15);
+        write_file(&uploads.join("live-queued.log"), 16);
+        write_file(&uploads.join("live-paused.log"), 17);
+        write_file(&uploads.join("orphan.pcap"), 21);
+        write_file(&uploads.join("nested").join("orphan.log"), 22);
+        write_file(&uploads.join("upload-deadbeef.part"), 23);
+        write_file(&uploads.join("upload-cafebabe.PART"), 24);
+
+        for (id, status, name) in [
+            ("aaaaaaaaaaaaaaaa", "done", "done.pcap"),
+            ("bbbbbbbbbbbbbbbb", "error", "error.pcap"),
+            ("cccccccccccccccc", "cancelled", "cancelled.pcap"),
+            ("dddddddddddddddd", "paused", "paused.pcap"),
+            ("eeeeeeeeeeeeeeee", "running", "running.pcap"),
+            ("ffffffffffffffff", "queued", "queued.pcap"),
+            ("1111111111111111", "interrupted", "interrupted.pcap"),
+        ] {
+            let target = uploads.join(name);
+            write_maintenance_job_ref(
+                &cache,
+                id,
+                status,
+                &target.to_string_lossy(),
+                json!({}),
+            );
+        }
+        write_maintenance_job_ref(
+            &cache,
+            "2222222222222222",
+            "paused",
+            "/tmp/other.pcap",
+            json!({"tls_keylog": uploads.join("param.log").to_string_lossy()}),
+        );
+
+        let live_queued = manager
+            .create(
+                &uploads.join("live-queued.log").to_string_lossy(),
+                &["demo.ok".into()],
+                Map::new(),
+                1,
+            )
+            .unwrap();
+        assert_eq!(live_queued.lock().status, "queued");
+        let live_paused = manager
+            .create(
+                &uploads.join("live-paused.log").to_string_lossy(),
+                &["demo.ok".into()],
+                Map::new(),
+                1,
+            )
+            .unwrap();
+        live_paused.lock().status = "paused".into();
+
+        let before = manager.maintenance_usage();
+        assert_eq!(before["uploads"]["files"], 14);
+        assert_eq!(before["uploads"]["deletable"], 2);
+        assert_eq!(before["uploads"]["deletable_bytes"], 43);
+
+        let result = manager
+            .clean_maintenance(&["uploads".to_string()])
+            .unwrap();
+        assert_eq!(result.targets, vec!["uploads".to_string()]);
+        assert_eq!(result.jobs_deleted, 0);
+        assert_eq!(result.files_deleted, 2);
+        assert_eq!(result.bytes_freed, 43);
+        assert_eq!(result.usage["uploads"]["files"], 12);
+        assert_eq!(result.usage["uploads"]["deletable"], 0);
+        assert_eq!(result.usage["uploads"]["deletable_bytes"], 0);
+        assert_eq!(
+            result.usage["total_bytes"].as_u64().unwrap(),
+            before["total_bytes"].as_u64().unwrap() - 43
+        );
+
+        for name in [
+            "done.pcap",
+            "error.pcap",
+            "cancelled.pcap",
+            "paused.pcap",
+            "running.pcap",
+            "queued.pcap",
+            "interrupted.pcap",
+            "param.log",
+            "live-queued.log",
+            "live-paused.log",
+            "upload-deadbeef.part",
+            "upload-cafebabe.PART",
+        ] {
+            assert!(
+                uploads.join(name).is_file(),
+                "upload {name} should be preserved"
+            );
+        }
+        assert!(!uploads.join("orphan.pcap").exists());
+        assert!(!uploads.join("nested").join("orphan.log").exists());
+        assert!(cache.join("keys").join("keep.pem").is_file());
+        assert!(cache.join("rules").join("keep.yar").is_file());
+        assert!(cache.join("tshark").join("keep.tsv").is_file());
+        for id in [
+            "aaaaaaaaaaaaaaaa",
+            "bbbbbbbbbbbbbbbb",
+            "cccccccccccccccc",
+            "dddddddddddddddd",
+            "eeeeeeeeeeeeeeee",
+            "ffffffffffffffff",
+            "1111111111111111",
+            "2222222222222222",
+        ] {
+            assert!(cache.join("jobs").join(id).join("job.json").is_file());
+        }
+
+        let again = manager
+            .clean_maintenance(&["uploads".to_string()])
+            .unwrap();
+        assert_eq!(again.files_deleted, 0);
+        assert_eq!(again.bytes_freed, 0);
+        assert_eq!(again.jobs_deleted, 0);
+        assert_eq!(again.usage["uploads"]["deletable"], 0);
+        assert_eq!(again.usage["uploads"]["files"], 12);
     }
 }
