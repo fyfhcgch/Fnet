@@ -15,7 +15,7 @@ use fnet_core::context::FeatureContext;
 use fnet_core::pcap::{hex_to_bytes, payload_text_bytes, printable_ratio};
 use parking_lot::Mutex;
 
-use crate::common::tshark_rows;
+use crate::common::{tshark_rows, tshark_rows_checked};
 
 const MAX_CACHE_ENTRIES: usize = 64;
 const MAX_CACHE_BYTES: usize = 160 * 1024 * 1024;
@@ -33,6 +33,7 @@ fn superset_fields(display_filter: &str) -> &'static [&'static str] {
             "http.cookie",
             "http.authorization",
             "http.www_authenticate",
+            "http.response",
             "http.response.code",
             "http.content_type",
             "http.referer",
@@ -554,12 +555,15 @@ struct Fetched {
     fields: Vec<String>,
     rows: Vec<Vec<String>>,
     fetched_limit: usize,
+    missing: Vec<String>,
+    source_missing: bool,
 }
 
 fn ensure_entry(
     ctx: &FeatureContext,
     key: &CacheKey,
     display_filter: &str,
+    protocol_filter: &str,
     requested_fields: &[String],
     requested_limit: usize,
     extra: Option<&[String]>,
@@ -576,11 +580,20 @@ fn ensure_entry(
         }
         (fields, limit)
     };
-    let rows = tshark_rows(ctx, &fetch_fields, display_filter, fetch_limit, extra);
+    let checked = tshark_rows_checked(
+        ctx,
+        &fetch_fields,
+        display_filter,
+        protocol_filter,
+        fetch_limit,
+        extra,
+    );
     Fetched {
         fields: fetch_fields,
-        rows,
+        rows: checked.rows,
         fetched_limit: fetch_limit,
+        missing: checked.missing,
+        source_missing: checked.source_missing,
     }
 }
 
@@ -685,23 +698,46 @@ pub fn rows(
     if ctx.check_cancel().is_err() {
         return Vec::new();
     }
-    if protocol_missing(ctx, display_filter, extra) {
-        return tshark_rows(ctx, fields, display_filter, limit, extra);
+    let extra_empty = extra.map(|items| items.is_empty()).unwrap_or(true);
+    if display_filter == "http.response"
+        && extra_empty
+        && !fields.iter().any(|field| field == "frame.time_delta_displayed")
+    {
+        return http_response_rows(ctx, fields, limit);
     }
     let key = key_for(ctx, display_filter, extra);
     if let Some(projected) = lookup_projection(&key, fields, limit, None) {
+        if protocol_missing(ctx, display_filter, extra) {
+            return tshark_rows(ctx, fields, display_filter, limit, extra);
+        }
         return projected;
     }
     let gate = gate_for(&key);
     let _guard = gate.lock();
     if let Some(projected) = lookup_projection(&key, fields, limit, None) {
+        if protocol_missing(ctx, display_filter, extra) {
+            return tshark_rows(ctx, fields, display_filter, limit, extra);
+        }
         return projected;
     }
     let Fetched {
         fields: fetched_fields,
         rows: fetched_rows,
         fetched_limit,
-    } = ensure_entry(ctx, &key, display_filter, fields, limit, extra);
+        missing,
+        source_missing: _,
+    } = ensure_entry(
+        ctx,
+        &key,
+        display_filter,
+        display_filter,
+        fields,
+        limit,
+        extra,
+    );
+    if !missing.is_empty() {
+        return Vec::new();
+    }
     let bytes = estimate_entry_bytes(&fetched_fields, &fetched_rows);
     let compact = if bytes <= MAX_CACHE_BYTES {
         CompactRows::from_rows(&fetched_fields, &fetched_rows)
@@ -739,24 +775,40 @@ pub fn derived_rows(
     if ctx.check_cancel().is_err() {
         return Vec::new();
     }
-    if protocol_missing(ctx, original_filter, extra) {
-        return tshark_rows(ctx, output_fields, original_filter, limit, extra);
-    }
     let keep_ref: &dyn Fn(&RowRef<'_>) -> bool = &keep;
     let key = key_for(ctx, source_filter, extra);
     if let Some(projected) = lookup_projection(&key, output_fields, limit, Some(keep_ref)) {
+        if protocol_missing(ctx, original_filter, extra) {
+            return tshark_rows(ctx, output_fields, original_filter, limit, extra);
+        }
         return projected;
     }
     let gate = gate_for(&key);
     let _guard = gate.lock();
     if let Some(projected) = lookup_projection(&key, output_fields, limit, Some(keep_ref)) {
+        if protocol_missing(ctx, original_filter, extra) {
+            return tshark_rows(ctx, output_fields, original_filter, limit, extra);
+        }
         return projected;
     }
     let Fetched {
         fields: fetched_fields,
         rows: fetched_rows,
         fetched_limit,
-    } = ensure_entry(ctx, &key, source_filter, output_fields, limit, extra);
+        missing,
+        source_missing,
+    } = ensure_entry(
+        ctx,
+        &key,
+        source_filter,
+        original_filter,
+        output_fields,
+        limit,
+        extra,
+    );
+    if !missing.is_empty() && !source_missing {
+        return Vec::new();
+    }
     let bytes = estimate_entry_bytes(&fetched_fields, &fetched_rows);
     let compact = if bytes <= MAX_CACHE_BYTES {
         CompactRows::from_rows(&fetched_fields, &fetched_rows)
@@ -888,23 +940,39 @@ pub fn cached_rows(
     if ctx.check_cancel().is_err() {
         return RowSet::from_slice(Vec::new());
     }
-    if protocol_missing(ctx, display_filter, extra) {
-        return RowSet::from_slice(tshark_rows(ctx, fields, display_filter, limit, extra));
-    }
     let key = key_for(ctx, display_filter, extra);
     if let Some(snapshot) = lookup_snapshot(&key, fields, limit) {
+        if protocol_missing(ctx, display_filter, extra) {
+            return RowSet::from_slice(tshark_rows(ctx, fields, display_filter, limit, extra));
+        }
         return RowSet::from_snapshot(snapshot, fields, limit);
     }
     let gate = gate_for(&key);
     let _guard = gate.lock();
     if let Some(snapshot) = lookup_snapshot(&key, fields, limit) {
+        if protocol_missing(ctx, display_filter, extra) {
+            return RowSet::from_slice(tshark_rows(ctx, fields, display_filter, limit, extra));
+        }
         return RowSet::from_snapshot(snapshot, fields, limit);
     }
     let Fetched {
         fields: fetched_fields,
         rows: fetched_rows,
         fetched_limit,
-    } = ensure_entry(ctx, &key, display_filter, fields, limit, extra);
+        missing,
+        source_missing: _,
+    } = ensure_entry(
+        ctx,
+        &key,
+        display_filter,
+        display_filter,
+        fields,
+        limit,
+        extra,
+    );
+    if !missing.is_empty() {
+        return RowSet::from_slice(Vec::new());
+    }
     let bytes = estimate_entry_bytes(&fetched_fields, &fetched_rows);
     let compact = if bytes <= MAX_CACHE_BYTES {
         CompactRows::from_rows(&fetched_fields, &fetched_rows)
@@ -951,6 +1019,23 @@ pub fn http_request_rows(
         row.has("http.request.method")
     })
 }
+
+/// HTTP response rows derived from the shared `http` superset query.
+///
+/// tshark's `http.response` display filter selects the response frames of the
+/// `http` dissector, which are exactly the rows carrying the `http.response`
+/// protocol field.  Queries that need filter-relative fields such as
+/// `frame.time_delta_displayed` keep their direct tshark run.
+pub fn http_response_rows(
+    ctx: &FeatureContext,
+    fields: &[String],
+    limit: usize,
+) -> Vec<Vec<String>> {
+    derived_rows(ctx, "http", "http.response", fields, limit, None, |row| {
+        row.has("http.response")
+    })
+}
+
 
 /// Python ``str.splitlines()`` (splits on the Unicode line boundaries).
 fn python_splitlines(text: &str) -> Vec<&str> {
@@ -1227,5 +1312,220 @@ mod tests {
         assert_eq!(set.cell(0, 1), "1");
         assert_eq!(set.cell(0, 2), "");
         assert_eq!(set.cell(1, 0), "");
+    }
+
+    #[cfg(unix)]
+    struct CollectLog {
+        lines: Mutex<Vec<(String, String)>>,
+    }
+
+    #[cfg(unix)]
+    impl fnet_core::logger::LogSink for CollectLog {
+        fn log(&self, text: &str, level: &str) {
+            self.lines
+                .lock()
+                .push((level.to_string(), text.to_string()));
+        }
+    }
+
+    #[cfg(unix)]
+    fn prefilter_ctx(
+        dir: &std::path::Path,
+        tool: &std::path::Path,
+        pcap: &std::path::Path,
+        logs: Arc<CollectLog>,
+    ) -> FeatureContext {
+        use fnet_core::config::Config;
+        use fnet_core::context::CancelToken;
+        use fnet_core::logger::LogSink;
+        use fnet_core::tshark::{TShark, TSharkMemoryCache};
+        let config = Arc::new(Config::new(Some(dir.join("config.ini"))));
+        let sink: Arc<dyn LogSink> = logs;
+        let mut tshark = TShark::new(tool.to_string_lossy().to_string())
+            .with_cache_root(dir.join("cache"));
+        tshark.cache = false;
+        tshark.protocol_prefilter = true;
+        tshark.memory_cache = Arc::new(TSharkMemoryCache::new(0, 0));
+        FeatureContext::new(
+            config,
+            sink,
+            Some(tshark),
+            pcap.to_string_lossy().to_string(),
+            serde_json::Map::new(),
+            None,
+            CancelToken::new(),
+            dir.join("out"),
+            "pcap".into(),
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn derived_rows_source_missing_logs_once_and_caches_empty_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let pcap = dir.path().join("cap.pcap");
+        std::fs::write(&pcap, b"pcap").unwrap();
+        let tool = dir.path().join("tshark");
+        let calls = dir.path().join("calls.log");
+        write_test_script(
+            &tool,
+            &format!(
+                "echo \"$*\" >> '{calls}'\ncase \" $* \" in\n  *\" -z io,phs \"*) printf 'eth frames:1 bytes:10\\n  ip frames:1 bytes:10\\n  tcp frames:1 bytes:10\\n    http2 frames:1 bytes:10\\n'; exit 0 ;;\nesac\nprintf '\"1\"\\t\"x\"\\n'\n",
+                calls = calls.display()
+            ),
+        );
+        let logs = Arc::new(CollectLog {
+            lines: Mutex::new(Vec::new()),
+        });
+        let ctx = prefilter_ctx(dir.path(), &tool, &pcap, logs.clone());
+        let fields: Vec<String> = ["frame.number", "http.request.method"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let skip_count = || {
+            logs.lines
+                .lock()
+                .iter()
+                .filter(|(level, text)| {
+                    level == "info" && text == "抓包中未出现 HTTP 协议，跳过"
+                })
+                .count()
+        };
+        let rows =
+            super::derived_rows(&ctx, "http", "http.request", &fields, 100, None, |_| true);
+        assert!(rows.is_empty());
+        assert_eq!(skip_count(), 1);
+        let calls_after_first = std::fs::read_to_string(&calls).unwrap().lines().count();
+        let rows =
+            super::derived_rows(&ctx, "http", "http.request", &fields, 100, None, |_| true);
+        assert!(rows.is_empty());
+        assert_eq!(
+            skip_count(),
+            1,
+            "cached empty entry must not repeat the skip message"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&calls).unwrap().lines().count(),
+            calls_after_first
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn http_derived_queries_share_the_http_superset() {
+        let dir = tempfile::tempdir().unwrap();
+        let pcap = dir.path().join("cap.pcap");
+        std::fs::write(&pcap, b"pcap").unwrap();
+        let tool = dir.path().join("tshark");
+        let calls = dir.path().join("calls.log");
+        let build_row = |fields: &[&str], values: &[(&str, &str)]| -> String {
+            fields
+                .iter()
+                .map(|field| {
+                    let value = values
+                        .iter()
+                        .find(|(name, _)| name == field)
+                        .map(|(_, value)| *value)
+                        .unwrap_or("");
+                    format!("\"{value}\"")
+                })
+                .collect::<Vec<_>>()
+                .join("\t")
+        };
+        let http_fields = super::superset_fields("http");
+        let req_row = build_row(
+            http_fields,
+            &[
+                ("frame.number", "4"),
+                ("tcp.stream", "1"),
+                ("http.request.method", "GET"),
+                ("http.request.uri", "/x"),
+            ],
+        );
+        let resp_row = build_row(
+            http_fields,
+            &[
+                ("frame.number", "7"),
+                ("tcp.stream", "1"),
+                ("http.response", "True"),
+                ("http.response.code", "200"),
+                ("http.file_data", "6869"),
+                ("http.content_type", "text/html"),
+            ],
+        );
+        let response_fields = super::superset_fields("http.response");
+        let direct_row = build_row(
+            response_fields,
+            &[
+                ("frame.number", "7"),
+                ("tcp.stream", "1"),
+                ("http.response.code", "200"),
+                ("http.file_data", "6869"),
+                ("frame.time_delta_displayed", "0.001000000"),
+                ("http.content_type", "text/html"),
+            ],
+        );
+        write_test_script(
+            &tool,
+            &format!(
+                "echo \"$*\" >> '{calls}'\ncase \" $* \" in\n  *\" -Y http.response \"*) printf '%s\\n' '{direct}' ;;\n  *\" -Y http \"*) printf '%s\\n%s\\n' '{req}' '{resp}' ;;\n  *) : ;;\nesac\n",
+                calls = calls.display(),
+                direct = direct_row,
+                req = req_row,
+                resp = resp_row,
+            ),
+        );
+        let ctx = cache_test_ctx(dir.path(), &tool, &pcap);
+        let field_vec = |names: &[&str]| -> Vec<String> {
+            names.iter().map(|name| name.to_string()).collect()
+        };
+
+        let resp_requested = field_vec(&[
+            "frame.number",
+            "tcp.stream",
+            "http.response.code",
+            "http.file_data",
+        ]);
+        let rows = super::rows(&ctx, &resp_requested, "http.response", 100, None);
+        assert_eq!(
+            rows,
+            vec![vec![
+                "7".to_string(),
+                "1".to_string(),
+                "200".to_string(),
+                "6869".to_string()
+            ]]
+        );
+        let call_text = std::fs::read_to_string(&calls).unwrap();
+        assert_eq!(call_text.lines().count(), 1, "{call_text}");
+        assert!(call_text.contains("-Y http "), "{call_text}");
+        assert!(!call_text.contains("-Y http.response"), "{call_text}");
+
+        let request_fields = field_vec(&["frame.number", "http.request.method"]);
+        let rows = super::http_request_rows(&ctx, &request_fields, 100);
+        assert_eq!(rows, vec![vec!["4".to_string(), "GET".to_string()]]);
+        assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 1);
+
+        let sql_fields = field_vec(&[
+            "frame.number",
+            "tcp.stream",
+            "http.response.code",
+            "http.file_data",
+            "frame.time_delta_displayed",
+        ]);
+        let rows = super::rows(&ctx, &sql_fields, "http.response", 100, None);
+        assert_eq!(
+            rows,
+            vec![vec![
+                "7".to_string(),
+                "1".to_string(),
+                "200".to_string(),
+                "6869".to_string(),
+                "0.001000000".to_string()
+            ]]
+        );
+        let call_text = std::fs::read_to_string(&calls).unwrap();
+        assert_eq!(call_text.lines().count(), 2, "{call_text}");
+        assert!(call_text.contains("-Y http.response"), "{call_text}");
     }
 }

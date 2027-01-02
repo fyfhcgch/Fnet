@@ -126,14 +126,15 @@ fn pair_rows(reqs: Vec<Vec<String>>, resps: Vec<Vec<String>>) -> Vec<Pair> {
 }
 
 fn pairs(ctx: &FeatureContext) -> Vec<Pair> {
-    let reqs = query_cache::http_request_rows(ctx, &field_list(REQ_FIELDS), 200_000);
-    let resps = query_cache::rows(
-        ctx,
-        &field_list(RESP_FIELDS),
-        "http.response",
-        200_000,
-        None,
-    );
+    let resp_fields = field_list(RESP_FIELDS);
+    let req_fields = field_list(REQ_FIELDS);
+    let (resps, reqs) = std::thread::scope(|scope| {
+        let resps = scope.spawn(|| {
+            query_cache::rows(ctx, &resp_fields, "http.response", 200_000, None)
+        });
+        let reqs = query_cache::http_request_rows(ctx, &req_fields, 200_000);
+        (resps.join().unwrap_or_default(), reqs)
+    });
     if reqs.is_empty() {
         ctx.report("没有发现 HTTP 请求，无法进行盲注还原", "warn");
         return Vec::new();
