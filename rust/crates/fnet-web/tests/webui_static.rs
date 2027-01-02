@@ -5581,6 +5581,285 @@ fn run_diagnostics_panel_dom_render_i18n_and_responsive_contract() {
 }
 
 #[test]
+fn run_diagnostics_export_copy_download_slowest_summary_and_i18n_contract() {
+    let log_panel = slice_between(INDEX_HTML, "id=\"tab-log\"", "id=\"tab-findings\"");
+    let diagnostics_panel = slice_between(
+        log_panel,
+        "id=\"run-diagnostics\"",
+        "<div class=\"log-console\">",
+    );
+    for id in [
+        "diagnostics-status-summary",
+        "diagnostics-actions",
+        "diagnostics-copy",
+        "diagnostics-json",
+        "diagnostics-csv",
+    ] {
+        assert!(
+            diagnostics_panel.contains(&format!("id=\"{id}\"")),
+            "diagnostics panel is missing #{id}"
+        );
+    }
+    let actions = tag_with_id(INDEX_HTML, "diagnostics-actions");
+    assert_eq!(attr_value(actions, "class"), Some("diagnostics-actions hidden"));
+    let status_summary = tag_with_id(INDEX_HTML, "diagnostics-status-summary");
+    assert_eq!(attr_value(status_summary, "role"), Some("group"));
+    assert_eq!(
+        attr_value(status_summary, "data-i18n-aria-label"),
+        Some("diagnostics_status_summary_label")
+    );
+    for (id, label_key, aria_key, text) in [
+        ("diagnostics-copy", "diagnostics_copy", "diagnostics_copy_aria", "复制诊断"),
+        ("diagnostics-json", "diagnostics_download_json", "diagnostics_json_aria", "下载 JSON"),
+        ("diagnostics-csv", "diagnostics_download_csv", "diagnostics_csv_aria", "下载 CSV"),
+    ] {
+        let tag = tag_with_id(INDEX_HTML, id);
+        assert_eq!(attr_value(tag, "type"), Some("button"), "#{id} should be a button");
+        assert!(
+            attr_value(tag, "class").is_some_and(|value| value.contains("ghost") && value.contains("small")),
+            "#{id} should use the compact ghost button style: {tag}"
+        );
+        assert_eq!(attr_value(tag, "data-i18n"), Some(label_key));
+        assert_eq!(attr_value(tag, "data-i18n-aria-label"), Some(aria_key));
+        assert_eq!(attr_value(tag, "data-i18n-title"), Some(aria_key));
+        assert!(
+            INDEX_HTML.contains(&format!("data-i18n=\"{label_key}\"")),
+            "missing button label hook {label_key}"
+        );
+        assert!(
+            INDEX_HTML.contains(&format!(">{text}</button>")),
+            "missing static Chinese button label {text}"
+        );
+    }
+
+    let render = slice_between(
+        APP_JS,
+        "function diagnosticsDuration(value) {",
+        "function updateJob(job, artifacts) {",
+    );
+    for marker in [
+        "function diagnosticsStatusClass(status) {",
+        "function diagnosticsStatusBucket(status) {",
+        "function diagnosticsRows() {",
+        "function diagnosticsSnapshot() {",
+        "function diagnosticsFileBase() {",
+        "function buildDiagnosticsJson() {",
+        "function buildDiagnosticsCsv() {",
+        "function diagnosticsSummaryText() {",
+        "async function diagnosticsCopyText(text) {",
+        "navigator.clipboard.writeText(text)",
+        "document.execCommand(\"copy\")",
+        "async function runDiagnosticsAction(button, action) {",
+        "const restoreFocus = !!button && document.activeElement === button",
+        "state.diagnosticsBusy = true",
+        "item.setAttribute(\"aria-busy\", \"true\")",
+        "button.removeAttribute(\"aria-busy\")",
+        "button.focus({ preventScroll: true })",
+        "async function copyDiagnostics(button) {",
+        "async function downloadDiagnosticsJson(button) {",
+        "async function downloadDiagnosticsCsv(button) {",
+        "const DIAGNOSTICS_CSV_COLUMNS = [\"checkbox\", \"title\", \"status\", \"ms\"]",
+        "rows.map((row) => row.map(csvCell).join(\",\")).join(\"\\r\\n\") + \"\\r\\n\"",
+        "job_id: snapshot.jobId",
+        "job_name: snapshot.jobName",
+        "generated_at: new Date().toISOString()",
+        "total_ms: snapshot.totalMs",
+        "feature_count: snapshot.features.length",
+        "status_counts: snapshot.statusCounts",
+        "slowest: snapshot.slowest",
+        "features: snapshot.features",
+        "slowest = rows.filter((row) => row.ms === maxMs)",
+        "statusCounts = { done: 0, error: 0, skipped: 0, other: 0 }",
+        "const slowest = row.ms === max;",
+        "diagnostics-slowest",
+        "diagnostics-row${slowest ? \" slowest\" : \"\"}",
+        "diagnostics-status-summary",
+        "diagnostics-actions",
+        "actions.classList.add(\"hidden\")",
+        "actions.classList.remove(\"hidden\")",
+        "button.disabled = true",
+        "button.disabled = !!state.diagnosticsBusy",
+        "fnet-diagnostics-${safe || exportFileTag(raw)}",
+        "downloadText(`${diagnosticsFileBase()}.json`, json, \"application/json;charset=utf-8\")",
+        "downloadText(`${diagnosticsFileBase()}.csv`, csv, \"text/csv;charset=utf-8\")",
+        "job.pcap_name",
+        "jobId: job && job.id ? String(job.id) : \"\"",
+        "diagnostics_copy_job_id",
+        "diagnostics_copy_job_name",
+        "diagnostics_copy_total",
+        "diagnostics_copy_features",
+        "diagnostics_copy_status",
+        "diagnostics_copy_breakdown",
+        "t(\"diagnostics_slowest\")",
+        "t(\"diagnostics_copied\")",
+        "t(\"diagnostics_copy_failed\")",
+        "t(\"diagnostics_json_downloaded\")",
+        "t(\"diagnostics_csv_downloaded\")",
+        "t(\"diagnostics_export_failed\")",
+        "t(\"diagnostics_empty\")",
+        "t(\"diagnostics_status_done\")",
+        "t(\"diagnostics_status_error\")",
+        "t(\"diagnostics_status_skipped\")",
+        "t(\"diagnostics_status_other\")",
+    ] {
+        assert!(
+            render.contains(marker),
+            "diagnostics export renderer is missing marker {marker}"
+        );
+    }
+    let bind = slice_between(
+        APP_JS,
+        "function bindEvents() {",
+        "function bindModal() {",
+    );
+    for marker in [
+        "[\"diagnostics-copy\", copyDiagnostics]",
+        "[\"diagnostics-json\", downloadDiagnosticsJson]",
+        "[\"diagnostics-csv\", downloadDiagnosticsCsv]",
+        "button.addEventListener(\"click\", () => handler(button))",
+    ] {
+        assert!(
+            bind.contains(marker),
+            "bindEvents is missing diagnostics wiring {marker}"
+        );
+    }
+    assert!(
+        APP_JS.matches("state.diagnosticsBusy = false;").count() >= 2,
+        "attaching or clearing a job must reset diagnostics busy state"
+    );
+    for marker in [
+        "function downloadText(filename, text, type = \"text/plain;charset=utf-8\") {",
+        "new Blob([text], { type })",
+        "URL.createObjectURL(blob)",
+        "setTimeout(() => URL.revokeObjectURL(link.href), 2000)",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "diagnostics downloads must use Blob/object URL cleanup: missing {marker}"
+        );
+    }
+
+    let diagnostics_css = slice_between(
+        STYLE_CSS,
+        "/* ---------------------------------------------------------- diagnostics */",
+        ".log-console {",
+    );
+    for marker in [
+        ".diagnostics-toolbar {",
+        ".diagnostics-status-summary {",
+        ".diagnostics-stat {",
+        ".diagnostics-stat.done",
+        ".diagnostics-stat.error",
+        ".diagnostics-stat.skipped",
+        ".diagnostics-stat-value {",
+        ".diagnostics-actions {",
+        ".diagnostics-actions button.small { height: 26px; }",
+        ".diagnostics-actions button[aria-busy=\"true\"] { cursor: progress; }",
+        ".diagnostics-row.slowest .diagnostics-name",
+        ".diagnostics-row.slowest .diagnostics-bar-fill",
+        ".diagnostics-slowest {",
+        "var(--accent-soft)",
+        "var(--ok-soft)",
+        "var(--danger-soft)",
+        "var(--warn-soft)",
+        "var(--radius-full)",
+    ] {
+        assert!(
+            diagnostics_css.contains(marker),
+            "diagnostics export CSS is missing marker {marker}"
+        );
+    }
+    assert!(
+        !diagnostics_css.contains('#'),
+        "diagnostics CSS should use theme tokens instead of hard-coded hex colours"
+    );
+    let mobile = slice_between(
+        STYLE_CSS,
+        "@media (max-width: 560px)",
+        "@media (prefers-reduced-motion: reduce)",
+    );
+    for marker in [
+        ".diagnostics-toolbar { align-items: flex-start; }",
+        ".diagnostics-status-summary { gap: 4px; }",
+        ".diagnostics-actions { width: 100%; margin-left: 0; }",
+        ".diagnostics-actions button.small { flex: 1 1 auto; min-width: 0; }",
+    ] {
+        assert!(
+            mobile.contains(marker),
+            "390px diagnostics export rule is missing {marker}"
+        );
+    }
+    let reduced_start = STYLE_CSS
+        .rfind("@media (prefers-reduced-motion: reduce)")
+        .expect("missing reduced motion breakpoint");
+    assert!(
+        STYLE_CSS[reduced_start..]
+            .contains(".diagnostics-bar-fill, .diagnostics-slowest { transition: none !important; }"),
+        "reduced motion should disable diagnostics bar/badge transitions"
+    );
+
+    let html_keys = html_i18n_keys(INDEX_HTML);
+    let zh = dictionary_keys(i18n_section(APP_JS, "zh"));
+    let en = dictionary_keys(i18n_section(APP_JS, "en"));
+    for key in [
+        "diagnostics_copy",
+        "diagnostics_download_json",
+        "diagnostics_download_csv",
+        "diagnostics_copy_aria",
+        "diagnostics_json_aria",
+        "diagnostics_csv_aria",
+        "diagnostics_status_summary_label",
+        "diagnostics_status_done",
+        "diagnostics_status_error",
+        "diagnostics_status_skipped",
+        "diagnostics_status_other",
+        "diagnostics_slowest",
+        "diagnostics_slowest_title",
+        "diagnostics_copied",
+        "diagnostics_copy_failed",
+        "diagnostics_json_downloaded",
+        "diagnostics_csv_downloaded",
+        "diagnostics_export_failed",
+        "diagnostics_empty",
+        "diagnostics_copy_job_id",
+        "diagnostics_copy_job_name",
+        "diagnostics_copy_total",
+        "diagnostics_copy_features",
+        "diagnostics_copy_status",
+        "diagnostics_copy_breakdown",
+    ] {
+        assert!(zh.contains(key), "missing zh diagnostics export key {key}");
+        assert!(en.contains(key), "missing en diagnostics export key {key}");
+    }
+    for key in [
+        "diagnostics_copy",
+        "diagnostics_download_json",
+        "diagnostics_download_csv",
+        "diagnostics_copy_aria",
+        "diagnostics_json_aria",
+        "diagnostics_csv_aria",
+        "diagnostics_status_summary_label",
+    ] {
+        assert!(
+            html_keys.contains(key),
+            "index.html is missing i18n hook for {key}"
+        );
+    }
+    let zh_section = i18n_section(APP_JS, "zh");
+    let en_section = i18n_section(APP_JS, "en");
+    for (zh_text, en_text) in [
+        ("diagnostics_copy: \"复制诊断\"", "diagnostics_copy: \"Copy diagnostics\""),
+        ("diagnostics_download_json: \"下载 JSON\"", "diagnostics_download_json: \"Download JSON\""),
+        ("diagnostics_download_csv: \"下载 CSV\"", "diagnostics_download_csv: \"Download CSV\""),
+        ("diagnostics_slowest: \"最慢\"", "diagnostics_slowest: \"Slowest\""),
+        ("diagnostics_status_skipped: \"跳过\"", "diagnostics_status_skipped: \"Skipped\""),
+    ] {
+        assert!(zh_section.contains(zh_text), "zh dictionary is missing {zh_text}");
+        assert!(en_section.contains(en_text), "en dictionary is missing {en_text}");
+    }
+}
+
+#[test]
 fn scene_presets_sidebar_dom_apply_and_i18n_contract() {
     let presets_tag = tag_with_id(INDEX_HTML, "feature-presets");
     assert!(

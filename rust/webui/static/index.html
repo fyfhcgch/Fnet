@@ -467,6 +467,25 @@
               <span class="muted small" data-i18n="diagnostics_hint">按耗时降序排列</span>
               <span id="diagnostics-total" class="diagnostics-total mono"></span>
             </div>
+            <div class="diagnostics-toolbar">
+              <div id="diagnostics-status-summary" class="diagnostics-status-summary"
+                   role="group" aria-label="状态汇总"
+                   data-i18n-aria-label="diagnostics_status_summary_label"></div>
+              <div id="diagnostics-actions" class="diagnostics-actions hidden">
+                <button id="diagnostics-copy" class="ghost small" type="button"
+                        data-i18n="diagnostics_copy"
+                        aria-label="复制诊断摘要" data-i18n-aria-label="diagnostics_copy_aria"
+                        title="复制诊断摘要" data-i18n-title="diagnostics_copy_aria">复制诊断</button>
+                <button id="diagnostics-json" class="ghost small" type="button"
+                        data-i18n="diagnostics_download_json"
+                        aria-label="下载诊断 JSON" data-i18n-aria-label="diagnostics_json_aria"
+                        title="下载诊断 JSON" data-i18n-title="diagnostics_json_aria">下载 JSON</button>
+                <button id="diagnostics-csv" class="ghost small" type="button"
+                        data-i18n="diagnostics_download_csv"
+                        aria-label="下载诊断 CSV" data-i18n-aria-label="diagnostics_csv_aria"
+                        title="下载诊断 CSV" data-i18n-title="diagnostics_csv_aria">下载 CSV</button>
+              </div>
+            </div>
             <div id="diagnostics-list" class="diagnostics-list" role="list"
                  aria-label="功能耗时列表" data-i18n-aria-label="diagnostics_list_label"></div>
           </div>
