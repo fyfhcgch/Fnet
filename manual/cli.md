@@ -63,7 +63,9 @@ FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet \
   解密功能保持整包，findings 与帧号与单分片一致。
 - 冷启动字段校验采用惰性策略：跳过首次 `tshark -G fields` 字段表预加载，非法字段
   按需从 stderr 识别并缓存；≤8MiB 小抓包还允许协议探测与最多 2 个字段/导出查询并发，
-  HTTP 超集派生 request/response、SQL 请求响应并发；小抓包多特征冷启动更快，输出契约不变。
+  HTTP 超集派生 request/response、SQL 请求响应并发；probe 判缺协议时立即终止
+  speculative 查询且不写缓存，无明文 web 标记的小抓包 web/ntlm/smb 查询改用 probe-first
+  串行（DNS/TLS 缺协议回退恢复基线）；小抓包多特征冷启动更快，输出契约不变。
 - 构建、性能基准、测试与已知差异见
   [Rust 加速版]({{ '/manual/rust/' | relative_url }})。
 

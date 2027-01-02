@@ -10,7 +10,7 @@ Fnet 使用 **Rust** 实现（`rust/` Cargo workspace，二进制 **`fnet`**）�
 
 - 57 个复选框功能**全部**实现，另有 9 个 `protocols.*` 处理器与 7 个额外处理器
   （共 73 个已注册 handler）。
-- `cargo test --workspace --locked` 共 **772 项**单元/集成/契约/快照测试通过。
+- `cargo test --workspace --locked` 共 **787 项**单元/集成/契约/快照测试通过。
 - WebUI、MCP stdio、PCAP-over-IP 与实时抓包均为 Rust 原生实现，前端静态资源位于
   `rust/webui/static`，内置字典/密钥/默认配置位于 `rust/assets`。
 
@@ -33,7 +33,7 @@ cd Fnet/rust
 cargo build --release
 # 产物：rust/target/release/fnet
 
-cargo test --workspace --locked  # 可选：运行 772 项单元/集成/契约/快照测试
+cargo test --workspace --locked  # 可选：运行 787 项单元/集成/契约/快照测试
 ```
 
 从仓库根目录运行 `fnet`，程序会自动找到 `rust/assets` 与 `rust/webui/static`；
@@ -118,7 +118,7 @@ tshark）、日志解析缓存、原生 TCP 流重组与协议解析、tshark �
 
 ```bash
 cd rust
-cargo test --workspace --locked   # 772 项测试
+cargo test --workspace --locked   # 787 项测试
 cargo build --release --workspace --locked
 cd ..
 node --check rust/webui/static/app.js
@@ -145,7 +145,11 @@ RSS 持平）；T 波日志内存优化把 64 MB 日志 4 项 / 含关联 5 项�
 Y 波在小抓包重叠协议探测与字段/导出查询、预剔除旧 NTLM 字段、HTTP 超集派生
 request/response 并并发 SQL 请求响应，`--preset web` 冷启动 246→190 ms（PM 复测
 219→167 ms）、`checkBox_39` 201→81 ms、SQL 26/46 210→91 ms、`checkBox_32` 147→85 ms；
-缺协议抓包（DNS/TLS）有少量额外探测开销，大抓包保持串行。
+Z 波让 probe 判缺协议时立即终止 speculative tshark 且不写查询/导出缓存，并对无明文
+web 标记的小抓包 web/ntlm/smb 查询改用 probe-first 串行：冷 `http_ntlm --preset web`
+相对 pre-Y3 262→181 ms（-30.9%，Y3 基线噪声内），`dns_arp_icmp`/`tls_deep` 缺协议
+回退恢复基线（dns 91→77 ms、tls 111→95 ms，tshark 调用 3/4→1/2）；HTTP/3 或 keylog
+解密等无明文标记场景仅少 overlap 收益，结果不变，大抓包保持串行。
 文本工具另提供纯前端 JWT 解码
 （Header/Payload/签名摘要与 `exp`/`iat`/`nbf` 本地/UTC 时间状态）与可选签名校验
 （HS256/HS384/HS512、RS256/RS384/RS512，支持 SPKI/PKCS#1 PEM 公钥；密钥/公钥不落盘、

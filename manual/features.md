@@ -230,10 +230,12 @@ WebUI 命令面板（`Ctrl/Cmd+Shift+P`、顶栏按钮或帮助菜单）可搜�
 场景预设、主题/语言切换与全部 57 个功能；支持匹配高亮、↑↓/Home/End/PageUp/PageDown、
 空查询最近使用分组与中英文。
 
-“设置 → 存储与清理…”显示 tshark 缓存、任务目录与上传临时文件占用，可清理 tshark
-缓存（活跃任务期间禁用）、已完成/失败/取消任务（保留暂停与活跃任务）或未被任何任务
-引用的上传文件（保留任务引用、`.part` 与符号链接），需二次确认；对应
-`GET /api/maintenance` 与 `POST /api/maintenance/clean`。
+“设置 → 存储与清理…”显示 tshark 缓存、任务目录与上传临时文件占用与路径，可清理
+tshark 缓存（活跃任务期间禁用）、已完成/失败/取消任务（保留暂停与活跃任务）或未被
+任何任务引用的上传文件（保留任务引用、`.part`、符号链接与默认 600 秒宽限期内的
+最近修改文件，可用 `maintenance_upload_grace_secs` 调整或设 0 关闭），支持一键复制
+路径，需二次确认；对应 `GET /api/maintenance` 与 `POST /api/maintenance/clean`。
+任务完成后的“运行诊断”支持复制摘要、下载 JSON/CSV 与最慢功能高亮。
 
 ## 选择建议
 

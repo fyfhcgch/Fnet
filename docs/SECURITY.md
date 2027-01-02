@@ -89,9 +89,12 @@ Fnet 不会：
   写入独立目录，便于清理。WebUI“设置 → 存储与清理…”（`GET /api/maintenance`、
   `POST /api/maintenance/clean`）可查看占用并清理 tshark 缓存、已完成/失败/取消
   任务或未引用上传文件：任务清理保留 queued/running/paused；`uploads` 清理只删除
-  `<cache>/uploads` 下未被任何任务引用的已落盘普通文件，保留任务引用、`.part`、
-  符号链接及 keys/rules/tshark/任务目录；tshark 缓存在 queued/running 任务期间
-  拒绝清理（409），未知 target 返回 400，接口沿用 token 与同源 Origin 校验。
+  `<cache>/uploads` 下未被任何任务引用且已过宽限期的已落盘普通文件，保留任务引用、
+  `.part`、符号链接、默认最近 600 秒内修改的文件（`maintenance_upload_grace_secs`
+  可调，0 关闭；mtime 不可读或位于未来时保守保留）及 keys/rules/tshark/任务目录；
+  tshark 缓存在 queued/running 任务期间拒绝清理（409），未知 target 返回 400，接口
+  沿用 token 与同源 Origin 校验。维护弹窗的“复制路径”仅在浏览器本地写入剪贴板
+  （clipboard API + execCommand fallback），不落盘、不经过网络。
 
 ## 已知限制
 

@@ -145,6 +145,7 @@ FNET_HOME=/tmp/fnet-scratch fnet --no-browser
 | `tshark_max_field_kb` | `256` | 单个字段的最大字节数 |
 | `tshark_max_concurrency` | `0` | tshark 并发上限（0=自动 `min(CPU, 8)`） |
 | `feature_parallelism` | `0` | 功能并行度（0=自动 `min(CPU, 8)`） |
+| `maintenance_upload_grace_secs` | `600` | 上传清理宽限期（秒；0=关闭，非法值回退 600，负值归 0） |
 
 ## 可选工具
 

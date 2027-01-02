@@ -43,9 +43,12 @@ description: Rust 重写的 CTF 与流量取证工具箱：把 pcap 或文本日
   单 `checkBox_10` 464→88 ms（5.27x）、暖态 57→26 ms；Y 波在小抓包重叠协议探测与
   字段/导出查询、预剔除旧 NTLM 字段、HTTP 超集派生 request/response 并并发 SQL 请求
   响应，`--preset web` 冷启动 246→190 ms（PM 复测 219→167 ms）、`checkBox_39` 201→81 ms、
-  SQL 26/46 210→91 ms、`checkBox_32` 147→85 ms；静态资源 gzip 有界缓存把
+  SQL 26/46 210→91 ms、`checkBox_32` 147→85 ms；Z 波让 probe 判缺协议时立即终止
+  speculative 查询且不写缓存，无明文 web 标记的小抓包改用 probe-first 串行，冷
+  `http_ntlm --preset web` 相对 pre-Y3 262→181 ms（-30.9%），DNS/TLS 缺协议回退恢复
+  基线（tshark 调用 3/4→1/2）；静态资源 gzip 有界缓存把
   `app.js` 压缩响应从 10 ms 降到 0.12 ms。
-- **可验证**：`cargo test --workspace --locked` 772 项测试通过；CI 在 Linux 运行
+- **可验证**：`cargo test --workspace --locked` 787 项测试通过；CI 在 Linux 运行
   全量测试、release 构建、CLI 冒烟与 Docker 镜像冒烟，macOS arm64 / Windows
   x86_64 做跨平台构建冒烟；标签或手动触发发布多平台归档与 GitHub Release。
 - **怎么用**：见 [Rust 加速版]({{ '/manual/rust/' | relative_url }}) 与
@@ -67,9 +70,10 @@ description: Rust 重写的 CTF 与流量取证工具箱：把 pcap 或文本日
 - **结果可交付**：findings 支持人工标注、误报标记与批量标注，报告三格式同步渲染，任务可暂停/
   续跑与对比；`--json`、`--rules`、`--compare`、`--mcp`、`--pcap-over-ip` 便于自动化；
   WebUI 采用现代石墨视觉重设计（电光蓝强调色、毛玻璃顶栏、胶囊标签与等宽日志控制台），
-  支持 6 个场景预设一键切换、内置示例抓包/日志一键体验、每功能耗时“运行诊断”面板、
+  支持 6 个场景预设一键切换、内置示例抓包/日志一键体验、每功能耗时“运行诊断”面板
+  （状态汇总、最慢高亮、复制摘要与 JSON/CSV 导出）、
   命令面板（`Ctrl/Cmd+Shift+P`，补全菜单动作/匹配高亮/Home/End/PageUp/PageDown/最近使用分组）
-  与设置菜单“存储与清理”（含未引用上传清理）、
+  与设置菜单“存储与清理”（含未引用上传清理、宽限期保护与复制路径）、
   完整中英文界面、五套高对比配色、键盘操作与快捷键帮助、findings 虚拟滚动、
   标注筛选与批量标注、配置导入导出、文本工具文件读写、纯前端 JWT 解码与 HS*/RS* 签名校验、日志分页窗口与全量导出、gzip 压缩与安全
   响应头/ETag 缓存、实时抓包与批量队列；CLI `--preset`/`--list-presets` 与 WebUI 共用预设，`--compare` 与 WebUI 对比弹窗均支持 text/json/csv/html/markdown 输出与下载，

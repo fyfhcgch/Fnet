@@ -138,8 +138,8 @@ fnet --pcap-over-ip 18000 --features checkBox_10
 
 tshark 字段提取默认启用磁盘缓存、内存查询缓存与超时重试，可通过 `config.ini`
 的 `tshark_cache`、`tshark_retry`、`tshark_timeout`、`tshark_max_field_kb`、
-`tshark_max_rows`、`tshark_max_concurrency`、`feature_parallelism` 调整缓存、
-并发与内存上限（并发设为 0 时自动取 `min(CPU, 8)`；进程内查询缓存上限 64 项 /
+`tshark_max_rows`、`tshark_max_concurrency`、`feature_parallelism`、
+`maintenance_upload_grace_secs` 调整缓存、并发、上传清理宽限期与内存上限（并发设为 0 时自动取 `min(CPU, 8)`；进程内查询缓存上限 64 项 /
 160 MiB，流重组缓存 8 项 / 192 MiB）。磁盘缓存默认上限 **512 MB / 14 天**，
 超出后按最近最少使用自动淘汰，也可随时手动清理。WebUI 的 Host 白名单可用
 `allowed_hosts` 配置（逗号分隔，`*` 任意；默认回环绑定仅允许
@@ -159,14 +159,14 @@ fnet --clean-cache
 | 左侧功能栏 | 57 个功能按 14 个分类折叠展示，可全选/全不选；6 个场景预设（Web/凭据/C2/工控/日志/全量）一键替换勾选，最近使用快捷标签 |
 | 顶部       | 全局功能搜索、命令面板（`Ctrl/Cmd+Shift+P`）、文件/统计/设置/工具/专项功能/帮助菜单、tshark 状态、中英文切换、五套主题切换 |
 | 命令面板   | `Ctrl/Cmd+Shift+P`、顶栏按钮或帮助菜单打开；搜索并执行操作（含存储清理、TLS 上传、配置保存/重载、导入规则、分离/修复/ETL 等）、页面导航、6 个场景预设、主题/语言切换与全部 57 个功能；支持匹配高亮、↑↓/Home/End/PageUp/PageDown、最近使用分组与中英文 |
-| 存储维护   | 设置菜单“存储与清理…”统计 tshark 缓存/任务目录/上传临时文件占用；可清理 tshark 缓存、已完成任务与未引用上传文件（保留任务引用与 `.part`），活跃任务时禁用 tshark 清理，操作需二次确认 |
+| 存储维护   | 设置菜单“存储与清理…”统计 tshark 缓存/任务目录/上传临时文件占用；可清理 tshark 缓存、已完成任务与未引用上传文件（保留任务引用、`.part` 与默认 600 秒宽限期内的最近修改文件，`maintenance_upload_grace_secs` 可调/0 关闭），三个区块可一键复制路径，活跃任务时禁用 tshark 清理，操作需二次确认 |
 | 主区域     | 拖拽区提供内置示例抓包/日志一键体验；分析日志、分析结果、产出文件、批量队列、统计图表、任务历史、文本工具、关于 |
 | 分析结果   | 凭据、哈希、flag、导出文件等汇总为表格：新增“时间”列、默认按时间倒序，支持类别/级别/标注状态筛选、搜索、分页、虚拟滚动、列显示/隐藏、批量复制、按帧号跳转与 CSV/JSON 导出；选中多条可批量标为已确认/误报/星标或清除标注 |
 | 任务历史   | 保存历次分析记录，支持搜索、按功能/状态过滤与排序；可回看报告（复制/下载 HTML/Markdown）、一键重跑、对比 findings diff（支持互换基准/目标与新增/消失/共有筛选）或删除 |
 | 文本工具   | 一键解码编码串（Base64/Hex/URL 等）之外，提供纯前端编码/哈希/JWT 工具：Base64、URL、Hex、ROT13、JSON 格式化/压缩、SHA-1/SHA-256 与 JWT 解码（Header/Payload/签名摘要，exp/iat/nbf 本地与 UTC 时间及状态）；JWT 可选签名校验支持 HS256/HS384/HS512（HMAC 密钥）与 RS256/RS384/RS512（SPKI/PKCS#1 PEM 公钥），密钥/公钥不落盘、不进入输出/复制/下载；支持载入 UTF-8 文件、下载结果、复制/交换/清空与中文错误提示 |
 | 批量队列   | 一次拖入多个抓包或日志，按并发数排队执行，可暂停/继续、拖拽排序、逐包查看日志、取消并合并报告                        |
 | 统计图表   | 流量时间线、协议分层、Top 会话与会话拓扑；日志任务同样可用（级别分层、Top 实体与「实体统计」维度卡片），时间线支持缩放/框选、键盘选桶与点击/Enter 下钻，下钻弹窗可复制文本或下载 CSV/JSON，图表可导出 SVG/PNG/CSV |
-| 日志区     | 级别过滤、关键字过滤、分页窗口（每页最多 1000 行，加载更早/回到最新/新日志提示）、全量复制与导出、进度与取消；日志中的帧号可点击定位数据包；任务完成后显示可折叠「运行诊断」，按耗时降序列出每功能耗时/状态与总耗时 |
+| 日志区     | 级别过滤、关键字过滤、分页窗口（每页最多 1000 行，加载更早/回到最新/新日志提示）、全量复制与导出、进度与取消；日志中的帧号可点击定位数据包；任务完成后显示可折叠「运行诊断」，按耗时降序列出每功能耗时/状态与总耗时，支持状态汇总、最慢功能高亮、复制诊断摘要与下载 JSON/CSV（RFC4180 + CRLF） |
 | 产出区     | 任务结束后列出报告与导出文件，可单文件下载或打包下载；分析结果类文件（findings/log_*.csv 等）不出现在产出列表，详细发现在分析结果与统计图表查看 |
 | 报告导出   | 自动生成 `report.txt` / `report.md` / `report.html`，可自选章节，HTML 可直接打印为 PDF；历史报告弹窗可复制或下载 HTML/Markdown |
 | 快捷键帮助 | 帮助菜单或按 `?` 打开快捷键面板，分组列出全局、分析结果、时间线、文本工具与菜单/列表快捷键（含命令面板入口） |
@@ -187,8 +187,10 @@ TLS keylog/私钥上传、保存/重载配置、导入规则、打开日志目�
 设置菜单的**“存储与清理…”**会统计 tshark 缓存、任务目录与上传临时文件占用；
 可清理 tshark 缓存（有活跃任务时禁用，后端在 queued/running 期间返回 409）、删除
 已完成/失败/取消任务（保留 paused/queued/running，并同步清理历史与缓存）或清理
-未被任何任务引用的上传文件（保留任务引用、`.part` 与符号链接），均需二次确认；
-接口为 `GET /api/maintenance` 与 `POST /api/maintenance/clean`。
+未被任何任务引用的上传文件（保留任务引用、`.part`、符号链接与默认 600 秒宽限期
+内的最近修改文件；`[config] maintenance_upload_grace_secs` 可调，0 关闭，mtime
+不可读/未来保守保留），均需二次确认；弹窗展示宽限期说明与受保护数量，并支持复制
+三个目录路径；接口为 `GET /api/maintenance` 与 `POST /api/maintenance/clean`。
 
 “文件”菜单里的“查看 HTML 报告 / 导出分析报告…”使用同一套报告渲染器：
 任务详情、功能清单、关键发现、完整日志、产出文件与分析参数都可以单独勾选，
@@ -267,7 +269,12 @@ tshark，可信抓包跳过不必要的 tshark 探测），日志解析带缓存
 560→228 ms（2.46x）、单 `checkBox_10` 464→88 ms（5.27x）、暖态 57→26 ms；Y 波在小抓包（≤8MiB）重叠协议探测与字段/导出查询、预剔除旧 NTLM 字段、
 HTTP 超集同时派生 request/response 并并发 SQL 请求响应，`--preset web` 冷启动
 246→190 ms（PM 复测 219→167 ms）、`checkBox_39` 201→81 ms、SQL 26/46 210→91 ms、
-`checkBox_32` 147→85 ms；缺协议抓包（DNS/TLS）有少量探测开销。完整数据与 C/H/J/L/M/R/T/W/X/Y 波前后对比见
+`checkBox_32` 147→85 ms；Z 波让 probe 判缺协议时立即终止 speculative tshark 且不写缓存，
+并对无明文 web 标记的小抓包 web/ntlm/smb 查询改用 probe-first 串行：冷
+`http_ntlm --preset web` 相对 pre-Y3 262→181 ms（-30.9%，Y3 基线噪声内），
+DNS/TLS 缺协议回退恢复基线（dns 91→77 ms、tls 111→95 ms，tshark 调用 3/4→1/2）；
+同时为「运行诊断」增加复制摘要、JSON/CSV 导出与最慢高亮，维护弹窗增加上传清理
+600 秒宽限期与三个目录的复制路径。完整数据与 C/H/J/L/M/R/T/W/X/Y/Z 波前后对比见
 [`docs/RUST_PERFORMANCE.md`](docs/RUST_PERFORMANCE.md)，说明见
 [`docs/RUST.md`](docs/RUST.md)。
 
@@ -332,16 +339,16 @@ Fnet/
 
 ```bash
 cd rust
-cargo test --workspace --locked   # 772 项单元/集成/契约/快照测试
+cargo test --workspace --locked   # 787 项单元/集成/契约/快照测试
 cargo build --release --workspace --locked  # 产物：rust/target/release/fnet
 cd ..
 node --check rust/webui/static/app.js
 ```
 
-Rust 测试共 772 项：核心基础设施 196 项（含解析器健壮性 9 项与管道安全 4 项）、
+Rust 测试共 787 项：核心基础设施 208 项（单元 195 + 解析器健壮性 9 + 管道安全 4）、
 功能处理器与协议/加解密单元测试 334 项 + 日志健壮性 2 项、快照/样例断言 13 项
-（oracle 3、shards 6、w1f 4）、WebUI 175 项（单元 75 + API 契约 13 + MCP 契约 13 +
-压缩契约 9 + 跟随流契约 2 + Host/Origin 3 + 管道安全 3 + 响应加固 3 + 静态契约 54）、CLI 49 项
+（oracle 3、shards 6、w1f 4）、WebUI 178 项（单元 76 + API 契约 13 + MCP 契约 13 +
+压缩契约 9 + 跟随流契约 2 + Host/Origin 3 + 管道安全 3 + 响应加固 3 + 静态契约 56）、CLI 49 项
 （单元 26 + 契约 20 + smoke 2 + shards 1）、fnet-bench 3 项。CI 在 ubuntu-24.04 上安装 `tshark` 后
 先执行 `node --check rust/webui/static/app.js`，再运行 `cargo test --workspace --locked`、release 构建与 CLI 冒烟（含 `--list-presets`）；macOS arm64 与
 Windows x86_64 runner 做 release 构建与 CLI 冒烟；Docker job 构建并冒烟镜像。

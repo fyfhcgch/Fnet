@@ -222,9 +222,49 @@ PM 合并 Y1/Y2 后在 master 上独立复测（同机 release，3 次中位）�
 133→75 ms、`checkBox_10` 88→86 ms、暖 web 28→29 ms。tradeoff：缺协议抓包
 （DNS/TLS）因探测与最多 2 个 spec query 并发，tshark 调用次数增加；实测
 `dns_arp_icmp --preset web` 75→85 ms、`tls_deep --preset web` 95→100 ms 左右
-（子代理测得 tls 97→111 ms）。21 场景 parity 中 20 场景 stdout/stderr/report/findings/
-artifacts/job log 一致，仅暖 web 全局 debug 日志的文件名哈希与并行行序不同，
-report/findings/stdout 完全一致。
+（子代理测得 tls 97→111 ms）；该回退已在 Z 波 Z1 中收敛（见下节）。21 场景 parity
+中 20 场景 stdout/stderr/report/findings/artifacts/job log 一致，仅暖 web 全局
+debug 日志的文件名哈希与并行行序不同，report/findings/stdout 完全一致。
+
+## Z 波缺协议冷启动回归收敛（#94）
+
+Z1（#94）修复 Y3 的两个问题：speculative 字段/导出查询只接收 job cancel，probe 判定
+缺协议时 abort 只在尝试前后检查，查询进程仍会跑完并可能写入查询/归档缓存；以及缺协议
+抓包上 probe 与 speculative tshark 同时启动争用进程启动开销。
+
+- 引入组合取消信号 `CancelSignal { job, abort }`：任一触发即终止 tshark（spawn 前
+  已 abort 不启动，abort 轮询 1ms）；取消/缺协议时删除 `.tmp`、不 rename、不写查询
+  缓存；`ProbeWait` 让 speculative 查询在提交内存/磁盘缓存前等待 probe 结论；导出
+  查询在 probe 确认协议存在前不写 `.objects` 归档并重置输出目录；skip 日志与
+  `source_missing` 语义不变。
+- 自适应 overlap 门控：过滤条件所需协议全部属于 `{http,http2,http3,websocket,
+  ntlmssp,smb,smb2,nbss}`、抓包为合法 pcap/pcapng 且原始载荷不含 `HTTP/`、`GET /`、
+  `POST /`、`Host:`、`NTLMSSP`、`\xfeSMB`/`SMB` 等明文标记时，改为 probe-first
+  串行；含标记的 web 抓包仍保留 Y3 overlap；未知格式/非 web 过滤保持原 overlap
+  （只影响性能，不影响正确性）。提示按 pcap identity 缓存在内存缓存（上限 64 条）。
+- `spawn_process` 对瞬时 `ETXTBSY` 重试（最多 10×2ms），修复并行测试 stub 偶发
+  `Text file busy`；新增 8 个 tshark 单测（abort 提前终止、组合取消、取消/缺协议
+  不写查询与导出缓存、自适应门控、overlap claim RAII 释放）。
+
+基准（release，`tests/data/*.pcap`，独立 `FNET_HOME`，同机 7 次交错测量中位数；
+括号为 tshark 调用次数）：
+
+| 优化（PR） | 场景 | pre-Y3 22a08ef9 | Y3 257163ff | Z1 e0f7364d | Z1 vs pre-Y3 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 缺协议 abort/门控（#94） | 冷 `http_ntlm --preset web` | 262 ms (8) | 176 ms (7) | 181 ms (7) | -30.9%（Y3 噪声内） |
+| 缺协议 abort/门控（#94） | 冷 `dns_arp_icmp --preset web` | 77 ms (1) | 91 ms (3) | 77 ms (1) | 0%（恢复基线） |
+| 缺协议 abort/门控（#94） | 冷 `tls_deep --preset web` | 95 ms (2) | 111 ms (4) | 95 ms (2) | 0%（恢复基线） |
+| 缺协议 abort/门控（#94） | 冷 `checkBox_39` | 205 ms (3) | 84 ms (2) | 84 ms (2) | -59.0% |
+| 缺协议 abort/门控（#94） | 冷 `checkBox_26,46`（SQL） | 206 ms (3) | 90 ms (3) | 86 ms (3) | -58.3% |
+| 缺协议 abort/门控（#94） | 冷 `checkBox_32` | 147 ms (2) | 82 ms (2) | 85 ms (2) | -42.2%（噪声） |
+| 缺协议 abort/门控（#94） | 冷 `checkBox_10` | 92 ms (1) | 96 ms (1) | 95 ms (1) | 噪声 |
+| 缺协议 abort/门控（#94） | 暖 `http_ntlm --preset web` | 31 ms (0) | 32 ms (0) | 34 ms (0) | 噪声（9 次配对 28–30 ms） |
+
+第二轮轮转复测趋势一致（冷 http_ntlm web：Z1 199 / Y3 208 / pre-Y3 269 ms；
+dns 75 / 71 / 71 ms；tls 86 / 86 / 86 ms）。22 场景归一化 parity（stdout/stderr/
+report/findings/job/artifacts/目录）全部一致，仅个别场景存在并行导致的 report/日志
+行序差异；日志排序后一致。限制：HTTP/3（QUIC 二进制）或 keylog 解密 HTTPS 等无明文
+标记场景会退回 probe-first，仅少 overlap 收益，结果不变；`MAX_PROBE_OVERLAPS` 保持 2。
 
 ## C 波优化前后对比
 
