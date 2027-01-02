@@ -64,6 +64,7 @@
     kindLabels: {},
     jobMeta: null,
     diagnostics: { timings: {}, statuses: {}, features: [], titles: [] },
+    diagnosticsBusy: false,
     fileSize: 0,
     uploading: false,
     inputKind: "",
@@ -317,6 +318,31 @@
       diagnostics_summary: "{count} 个功能 · 总耗时 {total}",
       diagnostics_total: "总耗时 {total}",
       diagnostics_ms_unit: "ms",
+      diagnostics_copy: "复制诊断",
+      diagnostics_download_json: "下载 JSON",
+      diagnostics_download_csv: "下载 CSV",
+      diagnostics_copy_aria: "复制诊断摘要",
+      diagnostics_json_aria: "下载诊断 JSON",
+      diagnostics_csv_aria: "下载诊断 CSV",
+      diagnostics_status_summary_label: "状态汇总",
+      diagnostics_status_done: "完成",
+      diagnostics_status_error: "失败",
+      diagnostics_status_skipped: "跳过",
+      diagnostics_status_other: "其他",
+      diagnostics_slowest: "最慢",
+      diagnostics_slowest_title: "耗时最长的功能",
+      diagnostics_copied: "诊断摘要已复制",
+      diagnostics_copy_failed: "复制失败，请手动选择文本",
+      diagnostics_json_downloaded: "诊断 JSON 已下载",
+      diagnostics_csv_downloaded: "诊断 CSV 已下载",
+      diagnostics_export_failed: "导出诊断失败：{error}",
+      diagnostics_empty: "当前任务没有诊断数据",
+      diagnostics_copy_job_id: "任务 ID",
+      diagnostics_copy_job_name: "任务名称",
+      diagnostics_copy_total: "总耗时",
+      diagnostics_copy_features: "功能数",
+      diagnostics_copy_status: "状态汇总",
+      diagnostics_copy_breakdown: "功能耗时（按耗时降序）",
       log_cleared: "日志已清空。",
       log_load_earlier: "加载更早",
       log_jump_latest: "回到最新",
@@ -786,6 +812,18 @@
       maintenance_uploads: "上传临时文件",
       maintenance_uploads_meta: "共 {count} 个文件 · 可清理 {deletable} 个（{size}）",
       maintenance_uploads_empty: "没有可清理的未引用上传文件。",
+      maintenance_uploads_grace_minutes: "最近 {minutes} 分钟内修改的文件会保留。",
+      maintenance_uploads_grace_seconds: "最近 {seconds} 秒内修改的文件会保留。",
+      maintenance_uploads_grace_off: "上传清理宽限期已关闭，所有未引用上传都可被清理。",
+      maintenance_uploads_recent: "其中 {count} 个最近修改的文件（{size}）受宽限期保护。",
+      maintenance_uploads_only_recent: "当前仅有 {count} 个最近修改的文件（{size}）受宽限期保护，稍后可清理。",
+      maintenance_copy_path: "复制路径",
+      maintenance_copy_path_tshark: "复制 tshark 缓存路径",
+      maintenance_copy_path_jobs: "复制已完成任务路径",
+      maintenance_copy_path_uploads: "复制上传临时文件路径",
+      maintenance_path_copied: "路径已复制",
+      maintenance_path_copy_failed: "复制路径失败，请手动选择文本",
+      maintenance_path_empty: "没有可复制的路径",
       maintenance_path: "路径：{path}",
       maintenance_files: "{count} 个文件",
       maintenance_jobs_meta: "共 {count} 个任务 · 可清理 {deletable} 个 · 活跃 {active} 个",
@@ -794,7 +832,7 @@
       maintenance_clean_uploads: "清理未引用上传",
       maintenance_confirm_tshark: "确认清理 tshark 缓存？将删除缓存目录中的全部文件，不会影响 keys、规则、上传文件和任务。",
       maintenance_confirm_jobs: "确认清理已完成任务？将永久删除已完成、失败和已取消任务的目录及其产物与标注，暂停和活跃任务会保留。",
-      maintenance_confirm_uploads: "确认清理未引用上传？将删除 uploads 目录中未被任何任务引用的文件；上传中的 .part 文件、被任务引用的文件以及 keys、规则、tshark 缓存和任务目录都会保留。",
+      maintenance_confirm_uploads: "确认清理未引用上传？将删除 uploads 目录中未被任何任务引用的文件；上传中的 .part 文件、被任务引用的文件、最近修改且在宽限期内的文件以及 keys、规则、tshark 缓存和任务目录都会保留。",
       maintenance_confirm: "确认清理",
       maintenance_cancel: "取消",
       maintenance_busy: "清理中…",
@@ -802,6 +840,7 @@
       maintenance_cleaned: "清理完成，已释放 {size}",
       maintenance_cleaned_jobs: "清理完成：删除 {count} 个任务，已释放 {size}",
       maintenance_cleaned_uploads: "清理完成：删除 {count} 个未引用上传文件，已释放 {size}",
+      maintenance_cleaned_uploads_kept: "清理完成：删除 {count} 个未引用上传文件，保留 {kept} 个宽限期内的最近文件，已释放 {size}",
       maintenance_failed: "清理失败：{error}",
       maintenance_load_failed: "读取存储占用失败：{error}",
     },
@@ -1045,6 +1084,31 @@
       diagnostics_summary: "{count} feature(s) · total {total}",
       diagnostics_total: "Total {total}",
       diagnostics_ms_unit: "ms",
+      diagnostics_copy: "Copy diagnostics",
+      diagnostics_download_json: "Download JSON",
+      diagnostics_download_csv: "Download CSV",
+      diagnostics_copy_aria: "Copy diagnostics summary",
+      diagnostics_json_aria: "Download diagnostics JSON",
+      diagnostics_csv_aria: "Download diagnostics CSV",
+      diagnostics_status_summary_label: "Status summary",
+      diagnostics_status_done: "Done",
+      diagnostics_status_error: "Failed",
+      diagnostics_status_skipped: "Skipped",
+      diagnostics_status_other: "Other",
+      diagnostics_slowest: "Slowest",
+      diagnostics_slowest_title: "Longest-running feature",
+      diagnostics_copied: "Diagnostics summary copied",
+      diagnostics_copy_failed: "Copy failed; select the text manually",
+      diagnostics_json_downloaded: "Diagnostics JSON downloaded",
+      diagnostics_csv_downloaded: "Diagnostics CSV downloaded",
+      diagnostics_export_failed: "Failed to export diagnostics: {error}",
+      diagnostics_empty: "No diagnostics data for this job",
+      diagnostics_copy_job_id: "Job ID",
+      diagnostics_copy_job_name: "Job name",
+      diagnostics_copy_total: "Total duration",
+      diagnostics_copy_features: "Features",
+      diagnostics_copy_status: "Status summary",
+      diagnostics_copy_breakdown: "Feature timings (slowest first)",
       log_cleared: "Log cleared.",
       log_load_earlier: "Load earlier",
       log_jump_latest: "Jump to latest",
@@ -1519,6 +1583,18 @@
       maintenance_uploads: "Uploaded temporary files",
       maintenance_uploads_meta: "{count} file(s) · {deletable} cleanable ({size})",
       maintenance_uploads_empty: "No unreferenced uploads to clean.",
+      maintenance_uploads_grace_minutes: "Files modified within the last {minutes} minute(s) are kept.",
+      maintenance_uploads_grace_seconds: "Files modified within the last {seconds} second(s) are kept.",
+      maintenance_uploads_grace_off: "The upload cleanup grace period is disabled; all unreferenced uploads can be cleaned.",
+      maintenance_uploads_recent: "{count} recently modified file(s) ({size}) are protected by the grace period.",
+      maintenance_uploads_only_recent: "Only {count} recently modified file(s) ({size}) are protected by the grace period; they can be cleaned later.",
+      maintenance_copy_path: "Copy path",
+      maintenance_copy_path_tshark: "Copy tshark cache path",
+      maintenance_copy_path_jobs: "Copy completed jobs path",
+      maintenance_copy_path_uploads: "Copy uploaded temporary files path",
+      maintenance_path_copied: "Path copied",
+      maintenance_path_copy_failed: "Failed to copy path; select it manually",
+      maintenance_path_empty: "No path to copy",
       maintenance_path: "Path: {path}",
       maintenance_files: "{count} file(s)",
       maintenance_jobs_meta: "{count} job(s) · {deletable} deletable · {active} active",
@@ -1527,7 +1603,7 @@
       maintenance_clean_uploads: "Clean unreferenced uploads",
       maintenance_confirm_tshark: "Confirm cleaning the tshark cache? All files in the cache directory will be deleted; keys, rules, uploads and jobs are untouched.",
       maintenance_confirm_jobs: "Confirm cleaning completed jobs? Directories, artifacts and annotations of done, failed and cancelled jobs will be permanently deleted; paused and active jobs are kept.",
-      maintenance_confirm_uploads: "Confirm cleaning unreferenced uploads? Files in the uploads directory that no job references will be deleted; in-progress .part files, referenced files, keys, rules, tshark cache and job directories are kept.",
+      maintenance_confirm_uploads: "Confirm cleaning unreferenced uploads? Files in the uploads directory that no job references will be deleted; in-progress .part files, referenced files, recently modified files within the grace period, keys, rules, tshark cache and job directories are kept.",
       maintenance_confirm: "Confirm cleanup",
       maintenance_cancel: "Cancel",
       maintenance_busy: "Cleaning…",
@@ -1535,6 +1611,7 @@
       maintenance_cleaned: "Cleanup complete, freed {size}",
       maintenance_cleaned_jobs: "Cleanup complete: removed {count} job(s), freed {size}",
       maintenance_cleaned_uploads: "Cleanup complete: removed {count} unreferenced upload file(s), freed {size}",
+      maintenance_cleaned_uploads_kept: "Cleanup complete: removed {count} unreferenced upload file(s), kept {kept} recent file(s) within the grace period, freed {size}",
       maintenance_failed: "Cleanup failed: {error}",
       maintenance_load_failed: "Failed to load storage usage: {error}",
     },
@@ -3510,6 +3587,9 @@
       renderArtifacts(null, []);
       setText("#artifact-count", "0");
       resetFindings();
+      state.diagnostics = { timings: {}, statuses: {}, features: [], titles: [] };
+      state.diagnosticsBusy = false;
+      renderDiagnostics();
       setText("#job-state", t("status_idle"));
       $("#job-state").className = "badge muted";
       setProgress(0);
@@ -4937,6 +5017,7 @@
     state.artifacts = [];
     state.jobMeta = null;
     state.diagnostics = { timings: {}, statuses: {}, features: [], titles: [] };
+    state.diagnosticsBusy = false;
     renderDiagnostics();
     resetLogView();
     showLogEmpty("log_empty");
@@ -5059,40 +5140,300 @@
     return featureTitle({ checkbox: key, feature: fallback }) || fallback;
   }
 
-  function renderDiagnostics() {
-    const panel = $("#run-diagnostics");
-    if (!panel) return;
+  const DIAGNOSTICS_STATUS_KEYS = {
+    done: "diagnostics_status_done",
+    error: "diagnostics_status_error",
+    skipped: "diagnostics_status_skipped",
+    other: "diagnostics_status_other",
+  };
+
+  function diagnosticsStatusClass(status) {
+    return ["done", "error", "cancelled", "running", "paused"].includes(status)
+      ? status : "other";
+  }
+
+  // Summary buckets: done, error, skipped (cancelled/skipped), other.
+  function diagnosticsStatusBucket(status) {
+    if (status === "done") return "done";
+    if (status === "error") return "error";
+    if (status === "cancelled" || status === "canceled" || status === "skipped") {
+      return "skipped";
+    }
+    return "other";
+  }
+
+  function diagnosticsJobName(jobId) {
     const data = state.diagnostics || {};
-    const timings = data.timings && typeof data.timings === "object" ? data.timings : {};
-    const statuses = data.statuses && typeof data.statuses === "object" ? data.statuses : {};
+    const source = data.jobName
+      || (state.jobMeta && state.jobMeta.pcap)
+      || state.fileName || state.pcap || "";
+    const base = String(source).split(/[\\/]/).pop() || "";
+    return base || String(jobId || "");
+  }
+
+  function diagnosticsRows() {
+    const data = state.diagnostics || {};
+    const timings = data.timings && typeof data.timings === "object"
+      && !Array.isArray(data.timings) ? data.timings : {};
+    const statuses = data.statuses && typeof data.statuses === "object"
+      && !Array.isArray(data.statuses) ? data.statuses : {};
     const features = Array.isArray(data.features) ? data.features : [];
     const titles = new Map();
     (Array.isArray(data.titles) ? data.titles : []).forEach((title, index) => {
       const key = features[index];
       if (key && title) titles.set(String(key), String(title));
     });
-    const rows = Object.entries(timings).map(([key, raw]) => {
+    return Object.entries(timings).map(([key, raw]) => {
       if (raw === null || raw === undefined || raw === "" || typeof raw === "boolean") return null;
       const ms = Number(raw);
       if (!Number.isFinite(ms) || ms < 0) return null;
-      return { key, ms };
+      const status = String(statuses[key] || "done");
+      return {
+        checkbox: key,
+        key,
+        title: diagnosticsLabel(key, titles),
+        status,
+        statusClass: diagnosticsStatusClass(status),
+        statusBucket: diagnosticsStatusBucket(status),
+        ms: Math.round(ms * 1000) / 1000,
+      };
     }).filter(Boolean).sort((left, right) =>
       right.ms - left.ms || left.key.localeCompare(right.key));
+  }
+
+  function diagnosticsSnapshot() {
+    const rows = diagnosticsRows();
+    const totalMs = Math.round(rows.reduce((sum, row) => sum + row.ms, 0) * 1000) / 1000;
+    const maxMs = rows.length ? Math.max(...rows.map((row) => row.ms)) : 0;
+    const statusCounts = { done: 0, error: 0, skipped: 0, other: 0 };
+    rows.forEach((row) => { statusCounts[row.statusBucket] += 1; });
+    const slowest = rows.filter((row) => row.ms === maxMs).map((row) => row.checkbox);
+    const data = state.diagnostics || {};
+    const jobId = String(data.jobId || state.jobId || "");
+    const features = rows.map((row) => ({
+      checkbox: row.checkbox,
+      title: row.title,
+      status: row.status,
+      ms: row.ms,
+    }));
+    return {
+      rows,
+      totalMs,
+      maxMs,
+      statusCounts,
+      slowest,
+      jobId,
+      jobName: diagnosticsJobName(jobId),
+      features,
+    };
+  }
+
+  function diagnosticsButtons() {
+    return ["#diagnostics-copy", "#diagnostics-json", "#diagnostics-csv"]
+      .map((selector) => $(selector)).filter(Boolean);
+  }
+
+  function diagnosticsFileBase() {
+    const data = state.diagnostics || {};
+    const raw = String(data.jobId || state.jobId || "").trim();
+    const safe = raw.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+    return `fnet-diagnostics-${safe || exportFileTag(raw)}`;
+  }
+
+  // Stable export schema for diagnostics JSON/CSV:
+  //   JSON: { job_id, job_name, generated_at, total_ms, feature_count,
+  //           status_counts: { done, error, skipped, other },
+  //           slowest: [checkbox, ...],  // ties included
+  //           features: [{ checkbox, title, status, ms }, ...] }
+  //   CSV:  header checkbox,title,status,ms (RFC4180, CRLF), rows sorted by ms desc.
+  function buildDiagnosticsJson() {
+    const snapshot = diagnosticsSnapshot();
+    if (!snapshot.rows.length) return "";
+    const payload = {
+      job_id: snapshot.jobId,
+      job_name: snapshot.jobName,
+      generated_at: new Date().toISOString(),
+      total_ms: snapshot.totalMs,
+      feature_count: snapshot.features.length,
+      status_counts: snapshot.statusCounts,
+      slowest: snapshot.slowest,
+      features: snapshot.features,
+    };
+    return JSON.stringify(payload, null, 2) + "\n";
+  }
+
+  const DIAGNOSTICS_CSV_COLUMNS = ["checkbox", "title", "status", "ms"];
+
+  function buildDiagnosticsCsv() {
+    const snapshot = diagnosticsSnapshot();
+    if (!snapshot.rows.length) return "";
+    const rows = [DIAGNOSTICS_CSV_COLUMNS];
+    snapshot.features.forEach((item) => {
+      rows.push([item.checkbox, item.title, item.status, item.ms]);
+    });
+    return rows.map((row) => row.map(csvCell).join(",")).join("\r\n") + "\r\n";
+  }
+
+  function diagnosticsSummaryText() {
+    const snapshot = diagnosticsSnapshot();
+    if (!snapshot.rows.length) return "";
+    const unit = t("diagnostics_ms_unit");
+    const counts = snapshot.statusCounts;
+    const statusLine = [
+      `${t("diagnostics_status_done")} ${counts.done}`,
+      `${t("diagnostics_status_error")} ${counts.error}`,
+      `${t("diagnostics_status_skipped")} ${counts.skipped}`,
+      `${t("diagnostics_status_other")} ${counts.other}`,
+    ].join(" · ");
+    const lines = [
+      t("diagnostics_title"),
+      `${t("diagnostics_copy_job_id")}: ${snapshot.jobId || "-"}`,
+      `${t("diagnostics_copy_job_name")}: ${snapshot.jobName || "-"}`,
+      `${t("diagnostics_copy_total")}: ${diagnosticsDuration(snapshot.totalMs)} ${unit}`,
+      `${t("diagnostics_copy_features")}: ${snapshot.rows.length}`,
+      `${t("diagnostics_copy_status")}: ${statusLine}`,
+      `${t("diagnostics_copy_breakdown")}:`,
+    ];
+    snapshot.rows.forEach((row) => {
+      const slowest = row.ms === snapshot.maxMs;
+      lines.push(`- ${row.title} [${row.checkbox}] ${statusLabel(row.status)} `
+        + `${diagnosticsDuration(row.ms)} ${unit}`
+        + (slowest ? ` [${t("diagnostics_slowest")}]` : ""));
+    });
+    return lines.join("\n");
+  }
+
+  async function diagnosticsCopyText(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (error) {}
+    }
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.top = "-1000px";
+    area.style.left = "-1000px";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    const selection = typeof document.getSelection === "function"
+      ? document.getSelection() : null;
+    const previous = selection && selection.rangeCount > 0
+      ? selection.getRangeAt(0) : null;
+    area.focus();
+    area.select();
+    let ok = false;
+    try {
+      ok = typeof document.execCommand === "function" && document.execCommand("copy");
+    } catch (error) {
+      ok = false;
+    }
+    area.remove();
+    if (previous && selection) {
+      selection.removeAllRanges();
+      selection.addRange(previous);
+    }
+    return ok;
+  }
+
+  async function runDiagnosticsAction(button, action) {
+    if (button && button.disabled) return;
+    if (!diagnosticsRows().length) {
+      toast(t("diagnostics_empty"), "warn", 2400);
+      return;
+    }
+    const restoreFocus = !!button && document.activeElement === button;
+    state.diagnosticsBusy = true;
+    diagnosticsButtons().forEach((item) => {
+      item.disabled = true;
+      item.setAttribute("aria-busy", "true");
+    });
+    try {
+      await action();
+    } catch (error) {
+      const detail = (error && error.message) || String(error);
+      toast(t("diagnostics_export_failed").replace("{error}", () => detail), "error", 7000);
+    } finally {
+      state.diagnosticsBusy = false;
+      const hasRows = diagnosticsRows().length > 0;
+      diagnosticsButtons().forEach((item) => {
+        item.disabled = !hasRows;
+        item.removeAttribute("aria-busy");
+      });
+      if (button && restoreFocus && !button.disabled
+          && !button.closest(".hidden")
+          && (document.activeElement === document.body || document.activeElement === null)) {
+        button.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  async function copyDiagnostics(button) {
+    await runDiagnosticsAction(button, async () => {
+      const text = diagnosticsSummaryText();
+      if (!text) {
+        toast(t("diagnostics_empty"), "warn", 2400);
+        return;
+      }
+      const ok = await diagnosticsCopyText(text);
+      if (ok) toast(t("diagnostics_copied"), "good", 1800);
+      else toast(t("diagnostics_copy_failed"), "warn", 5000);
+    });
+  }
+
+  async function downloadDiagnosticsJson(button) {
+    await runDiagnosticsAction(button, async () => {
+      const json = buildDiagnosticsJson();
+      if (!json) {
+        toast(t("diagnostics_empty"), "warn", 2400);
+        return;
+      }
+      downloadText(`${diagnosticsFileBase()}.json`, json, "application/json;charset=utf-8");
+      toast(t("diagnostics_json_downloaded"), "good", 1800);
+    });
+  }
+
+  async function downloadDiagnosticsCsv(button) {
+    await runDiagnosticsAction(button, async () => {
+      const csv = buildDiagnosticsCsv();
+      if (!csv) {
+        toast(t("diagnostics_empty"), "warn", 2400);
+        return;
+      }
+      downloadText(`${diagnosticsFileBase()}.csv`, csv, "text/csv;charset=utf-8");
+      toast(t("diagnostics_csv_downloaded"), "good", 1800);
+    });
+  }
+
+  function renderDiagnostics() {
+    const panel = $("#run-diagnostics");
+    if (!panel) return;
+    const snapshot = diagnosticsSnapshot();
+    const rows = snapshot.rows;
     const list = $("#diagnostics-list");
     const summary = $("#diagnostics-summary");
     const totalEl = $("#diagnostics-total");
+    const statusEl = $("#diagnostics-status-summary");
+    const actions = $("#diagnostics-actions");
+    const buttons = diagnosticsButtons();
     if (!rows.length) {
       panel.classList.add("hidden");
       if (list) list.innerHTML = "";
       if (summary) summary.textContent = "";
       if (totalEl) totalEl.textContent = "";
+      if (statusEl) statusEl.innerHTML = "";
+      if (actions) actions.classList.add("hidden");
+      buttons.forEach((button) => {
+        button.disabled = true;
+        button.removeAttribute("aria-busy");
+      });
       return;
     }
     panel.classList.remove("hidden");
-    const total = rows.reduce((sum, row) => sum + row.ms, 0);
-    const max = Math.max(...rows.map((row) => row.ms), 0);
     const unit = t("diagnostics_ms_unit");
-    const totalText = `${diagnosticsDuration(total)} ${unit}`;
+    const totalText = `${diagnosticsDuration(snapshot.totalMs)} ${unit}`;
     if (summary) {
       summary.textContent = t("diagnostics_summary")
         .replace("{count}", String(rows.length))
@@ -5101,18 +5442,35 @@
     if (totalEl) {
       totalEl.textContent = t("diagnostics_total").replace("{total}", totalText);
     }
+    if (statusEl) {
+      statusEl.innerHTML = ["done", "error", "skipped", "other"].map((bucket) => {
+        const label = t(DIAGNOSTICS_STATUS_KEYS[bucket]);
+        return `<span class="diagnostics-stat ${bucket}" title="${esc(label)}">`
+          + `<span class="diagnostics-stat-label">${esc(label)}</span> `
+          + `<span class="diagnostics-stat-value">${snapshot.statusCounts[bucket]}</span></span>`;
+      }).join("");
+    }
+    if (actions) actions.classList.remove("hidden");
+    buttons.forEach((button) => {
+      button.disabled = !!state.diagnosticsBusy;
+    });
     if (!list) return;
+    const max = snapshot.maxMs;
     list.innerHTML = rows.map((row) => {
-      const status = String(statuses[row.key] || "done");
-      const statusClass = ["done", "error", "cancelled", "running", "paused"].includes(status)
-        ? status : "other";
+      const status = row.status;
+      const statusClass = row.statusClass;
       const pct = max > 0 && row.ms > 0
         ? Math.max(2, Math.round((row.ms / max) * 100)) : 0;
-      const name = diagnosticsLabel(row.key, titles);
-      return `<div class="diagnostics-row" role="listitem">
+      const name = row.title;
+      const slowest = row.ms === max;
+      const slowestBadge = slowest
+        ? `<span class="diagnostics-slowest" title="${esc(t("diagnostics_slowest_title"))}">${esc(t("diagnostics_slowest"))}</span>`
+        : "";
+      return `<div class="diagnostics-row${slowest ? " slowest" : ""}" role="listitem" data-checkbox="${esc(row.checkbox)}" data-status="${esc(status)}"${slowest ? " data-slowest=\"true\"" : ""}>
         <div class="diagnostics-row-head">
           <span class="diagnostics-name" title="${esc(name)}">${esc(name)}</span>
           <span class="diagnostics-meta">
+            ${slowestBadge}
             <span class="diagnostics-status ${esc(statusClass)}">${esc(statusLabel(status))}</span>
             <span class="diagnostics-ms">${esc(diagnosticsDuration(row.ms))} ${esc(unit)}</span>
           </span>
@@ -5126,9 +5484,12 @@
     const timings = job && job.feature_timings && typeof job.feature_timings === "object"
       && !Array.isArray(job.feature_timings) ? job.feature_timings : {};
     state.diagnostics = {
+      jobId: job && job.id ? String(job.id) : "",
+      jobName: job && (job.pcap_name || job.pcap)
+        ? String(job.pcap_name || job.pcap) : "",
       timings,
       statuses: job && job.feature_status && typeof job.feature_status === "object"
-        ? job.feature_status : {},
+        && !Array.isArray(job.feature_status) ? job.feature_status : {},
       features: job && Array.isArray(job.features) ? job.features : [],
       titles: job && Array.isArray(job.feature_titles) ? job.feature_titles : [],
     };
@@ -9152,6 +9513,14 @@
       const text = logExportText();
       downloadText(`fnet-log-${Date.now()}.txt`, text || msg("（无日志）", "(no logs)"));
     });
+    for (const [id, handler] of [
+      ["diagnostics-copy", copyDiagnostics],
+      ["diagnostics-json", downloadDiagnosticsJson],
+      ["diagnostics-csv", downloadDiagnosticsCsv],
+    ]) {
+      const button = $("#" + id);
+      if (button) button.addEventListener("click", () => handler(button));
+    }
 
     const tabs = $$(".tab");
     tabs.forEach((tab, index) => {
@@ -11242,6 +11611,73 @@
     setText("#modal-title", t("maintenance_title"));
   }
 
+  function maintenancePathFor(usage, target) {
+    if (!usage) return "";
+    if (target === "tshark_cache") {
+      return String((usage.tshark_cache && usage.tshark_cache.path) || "");
+    }
+    if (target === "completed_jobs") {
+      return String((usage.jobs && usage.jobs.path) || "");
+    }
+    if (target === "uploads") {
+      return String((usage.uploads && usage.uploads.path) || "");
+    }
+    return "";
+  }
+
+  async function copyTextWithFallback(text) {
+    const value = String(text ?? "");
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try {
+        await navigator.clipboard.writeText(value);
+        return true;
+      } catch (error) { /* fall back to execCommand below */ }
+    }
+    const area = document.createElement("textarea");
+    area.value = value;
+    area.setAttribute("readonly", "");
+    area.setAttribute("aria-hidden", "true");
+    area.style.position = "fixed";
+    area.style.top = "-1000px";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch (error) {
+      ok = false;
+    }
+    area.remove();
+    return ok;
+  }
+
+  async function copyMaintenancePath(text, button = null) {
+    const value = String(text || "");
+    if (!value) {
+      toast(t("maintenance_path_empty"), "warn", 3200);
+      return false;
+    }
+    const ok = await copyTextWithFallback(value);
+    if (ok) {
+      toast(t("maintenance_path_copied"), "good", 2200);
+    } else {
+      toast(t("maintenance_path_copy_failed"), "warn", 5000);
+    }
+    if (button && button.isConnected
+        && (document.activeElement === document.body || document.activeElement === null)) {
+      button.focus({ preventScroll: true });
+    }
+    return ok;
+  }
+
+  function maintenanceCopyPathButton(target, ariaKey) {
+    return `<button type="button" class="ghost small maintenance-copy-path-btn"`
+      + ` data-maintenance-action="copy-path" data-maintenance-target="${target}"`
+      + ` aria-label="${esc(t(ariaKey))}" title="${esc(t("maintenance_copy_path"))}">`
+      + `${esc(t("maintenance_copy_path"))}</button>`;
+  }
+
   function maintenanceUsageHtml(usage, ui = {}) {
     const tshark = usage.tshark_cache || {};
     const jobs = usage.jobs || {};
@@ -11258,14 +11694,23 @@
     const uploadsHasDeletable = uploads.deletable !== undefined && uploads.deletable !== null;
     const uploadsDeletable = Number(uploads.deletable) || 0;
     const uploadsDeletableBytes = Number(uploads.deletable_bytes) || 0;
+    const uploadsRecent = Number(uploads.recent) || 0;
+    const uploadsRecentBytes = Number(uploads.recent_bytes) || 0;
+    const uploadsGraceSecs = uploads.grace_secs === undefined || uploads.grace_secs === null
+      ? 600 : Math.max(0, Number(uploads.grace_secs) || 0);
     const busy = ui.busy || "";
     const confirming = ui.confirming || "";
     const error = ui.error || "";
     const tsharkBlocked = jobsActive > 0;
     const tsharkDisabled = busy || tsharkBlocked ? " disabled" : "";
     const jobsDisabled = busy ? " disabled" : "";
-    const uploadsEmpty = uploadsHasDeletable && uploadsDeletable === 0;
-    const uploadsDisabled = busy || uploadsEmpty ? " disabled" : "";
+    const uploadsOnlyRecent = uploadsHasDeletable && uploadsDeletable === 0 && uploadsRecent > 0;
+    const uploadsEmpty = uploadsHasDeletable && uploadsDeletable === 0 && uploadsRecent === 0;
+    const uploadsDisabled = busy || uploadsEmpty || uploadsOnlyRecent ? " disabled" : "";
+    const uploadsDescribedBy = uploadsEmpty ? "maintenance-uploads-hint"
+      : uploadsOnlyRecent ? "maintenance-uploads-recent" : "";
+    const uploadsAria = uploadsDescribedBy
+      ? ` aria-describedby="${uploadsDescribedBy}"` : "";
     const confirmBlock = (target) => {
       if (confirming !== target || busy) return "";
       const key = maintenanceConfirmKey(target);
@@ -11296,10 +11741,28 @@
         .replace("{deletable}", () => String(uploadsDeletable))
         .replace("{size}", () => fmtSize(uploadsDeletableBytes))
       : t("maintenance_files").replace("{count}", () => String(uploadsFiles));
-    const uploadsHint = uploadsEmpty && !busy
+    const uploadsGraceText = uploadsGraceSecs <= 0
+      ? t("maintenance_uploads_grace_off")
+      : uploadsGraceSecs % 60 === 0
+        ? t("maintenance_uploads_grace_minutes")
+          .replace("{minutes}", () => String(uploadsGraceSecs / 60))
+        : t("maintenance_uploads_grace_seconds")
+          .replace("{seconds}", () => String(uploadsGraceSecs));
+    const uploadsGrace = `<p id="maintenance-uploads-grace" class="maintenance-grace">`
+      + `${esc(uploadsGraceText)}</p>`;
+    const uploadsRecentKey = uploadsOnlyRecent
+      ? "maintenance_uploads_only_recent" : "maintenance_uploads_recent";
+    const uploadsRecentHint = uploadsRecent > 0
+      ? `<p id="maintenance-uploads-recent" class="maintenance-hint" role="status"`
+        + ` data-i18n="${uploadsRecentKey}">${esc(t(uploadsRecentKey)
+          .replace("{count}", () => String(uploadsRecent))
+          .replace("{size}", () => fmtSize(uploadsRecentBytes)))}</p>`
+      : "";
+    const uploadsEmptyHint = uploadsEmpty && !busy
       ? `<p id="maintenance-uploads-hint" class="maintenance-hint" role="status"`
         + ` data-i18n="maintenance_uploads_empty">${esc(t("maintenance_uploads_empty"))}</p>`
       : "";
+    const uploadsHint = uploadsRecentHint + uploadsEmptyHint;
     return `<div class="maintenance-summary">`
       + `<span class="maintenance-summary-label" data-i18n="maintenance_total">`
       + `${esc(t("maintenance_total"))}</span>`
@@ -11316,8 +11779,11 @@
       + `</div>`
       + `<div class="maintenance-item-meta">`
       + `<span>${esc(t("maintenance_files").replace("{count}", () => String(tsharkFiles)))}</span>`
+      + `<div class="maintenance-path-row">`
       + `<span class="maintenance-path">${esc(t("maintenance_path")
         .replace("{path}", () => String(tshark.path || "")))}</span>`
+      + maintenanceCopyPathButton("tshark_cache", "maintenance_copy_path_tshark")
+      + `</div>`
       + `</div>`
       + tsharkHint
       + `<div class="maintenance-item-actions">`
@@ -11340,8 +11806,11 @@
         .replace("{count}", () => String(jobsCount))
         .replace("{deletable}", () => String(jobsDeletable))
         .replace("{active}", () => String(jobsActive)))}</span>`
+      + `<div class="maintenance-path-row">`
       + `<span class="maintenance-path">${esc(t("maintenance_path")
         .replace("{path}", () => String(jobs.path || "")))}</span>`
+      + maintenanceCopyPathButton("completed_jobs", "maintenance_copy_path_jobs")
+      + `</div>`
       + `</div>`
       + `<div class="maintenance-item-actions">`
       + `<button id="maintenance-clean-jobs" type="button" class="ghost small maintenance-clean-btn"`
@@ -11359,14 +11828,18 @@
       + `</div>`
       + `<div class="maintenance-item-meta">`
       + `<span>${esc(uploadsMeta)}</span>`
+      + `<div class="maintenance-path-row">`
       + `<span class="maintenance-path">${esc(t("maintenance_path")
         .replace("{path}", () => String(uploads.path || "")))}</span>`
+      + maintenanceCopyPathButton("uploads", "maintenance_copy_path_uploads")
       + `</div>`
+      + `</div>`
+      + uploadsGrace
       + uploadsHint
       + `<div class="maintenance-item-actions">`
       + `<button id="maintenance-clean-uploads" type="button" class="ghost small maintenance-clean-btn"`
       + ` data-maintenance-action="clean" data-maintenance-target="uploads"`
-      + `${uploadsEmpty ? ' aria-describedby="maintenance-uploads-hint"' : ""}${uploadsDisabled}>`
+      + `${uploadsAria}${uploadsDisabled}>`
       + `${esc(cleanLabel("uploads", "maintenance_clean_uploads"))}</button>`
       + `</div>`
       + confirmBlock("uploads")
@@ -11454,6 +11927,7 @@
         const freed = Number(cleaned.bytes_freed) || 0;
         const deleted = Number(cleaned.jobs_deleted) || 0;
         const deletedFiles = Number(cleaned.files_deleted) || 0;
+        const skippedRecent = Number(cleaned.files_skipped_recent) || 0;
         const size = fmtSize(freed);
         if (target === "completed_jobs") {
           toast(t("maintenance_cleaned_jobs")
@@ -11461,9 +11935,16 @@
             .replace("{size}", () => size), "good", 5000);
           loadHistory().catch(() => {});
         } else if (target === "uploads") {
-          toast(t("maintenance_cleaned_uploads")
-            .replace("{count}", () => String(deletedFiles))
-            .replace("{size}", () => size), "good", 5000);
+          if (skippedRecent > 0) {
+            toast(t("maintenance_cleaned_uploads_kept")
+              .replace("{count}", () => String(deletedFiles))
+              .replace("{kept}", () => String(skippedRecent))
+              .replace("{size}", () => size), "good", 5000);
+          } else {
+            toast(t("maintenance_cleaned_uploads")
+              .replace("{count}", () => String(deletedFiles))
+              .replace("{size}", () => size), "good", 5000);
+          }
         } else {
           toast(t("maintenance_cleaned")
             .replace("{size}", () => size), "good", 5000);
@@ -11495,6 +11976,10 @@
           const target = button.dataset.maintenanceTarget || "";
           if (action === "retry") {
             loadUsage();
+            return;
+          }
+          if (action === "copy-path") {
+            copyMaintenancePath(maintenancePathFor(ctx.usage, target), button);
             return;
           }
           if (ctx.busy) return;

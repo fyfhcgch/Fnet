@@ -5581,6 +5581,285 @@ fn run_diagnostics_panel_dom_render_i18n_and_responsive_contract() {
 }
 
 #[test]
+fn run_diagnostics_export_copy_download_slowest_summary_and_i18n_contract() {
+    let log_panel = slice_between(INDEX_HTML, "id=\"tab-log\"", "id=\"tab-findings\"");
+    let diagnostics_panel = slice_between(
+        log_panel,
+        "id=\"run-diagnostics\"",
+        "<div class=\"log-console\">",
+    );
+    for id in [
+        "diagnostics-status-summary",
+        "diagnostics-actions",
+        "diagnostics-copy",
+        "diagnostics-json",
+        "diagnostics-csv",
+    ] {
+        assert!(
+            diagnostics_panel.contains(&format!("id=\"{id}\"")),
+            "diagnostics panel is missing #{id}"
+        );
+    }
+    let actions = tag_with_id(INDEX_HTML, "diagnostics-actions");
+    assert_eq!(attr_value(actions, "class"), Some("diagnostics-actions hidden"));
+    let status_summary = tag_with_id(INDEX_HTML, "diagnostics-status-summary");
+    assert_eq!(attr_value(status_summary, "role"), Some("group"));
+    assert_eq!(
+        attr_value(status_summary, "data-i18n-aria-label"),
+        Some("diagnostics_status_summary_label")
+    );
+    for (id, label_key, aria_key, text) in [
+        ("diagnostics-copy", "diagnostics_copy", "diagnostics_copy_aria", "复制诊断"),
+        ("diagnostics-json", "diagnostics_download_json", "diagnostics_json_aria", "下载 JSON"),
+        ("diagnostics-csv", "diagnostics_download_csv", "diagnostics_csv_aria", "下载 CSV"),
+    ] {
+        let tag = tag_with_id(INDEX_HTML, id);
+        assert_eq!(attr_value(tag, "type"), Some("button"), "#{id} should be a button");
+        assert!(
+            attr_value(tag, "class").is_some_and(|value| value.contains("ghost") && value.contains("small")),
+            "#{id} should use the compact ghost button style: {tag}"
+        );
+        assert_eq!(attr_value(tag, "data-i18n"), Some(label_key));
+        assert_eq!(attr_value(tag, "data-i18n-aria-label"), Some(aria_key));
+        assert_eq!(attr_value(tag, "data-i18n-title"), Some(aria_key));
+        assert!(
+            INDEX_HTML.contains(&format!("data-i18n=\"{label_key}\"")),
+            "missing button label hook {label_key}"
+        );
+        assert!(
+            INDEX_HTML.contains(&format!(">{text}</button>")),
+            "missing static Chinese button label {text}"
+        );
+    }
+
+    let render = slice_between(
+        APP_JS,
+        "function diagnosticsDuration(value) {",
+        "function updateJob(job, artifacts) {",
+    );
+    for marker in [
+        "function diagnosticsStatusClass(status) {",
+        "function diagnosticsStatusBucket(status) {",
+        "function diagnosticsRows() {",
+        "function diagnosticsSnapshot() {",
+        "function diagnosticsFileBase() {",
+        "function buildDiagnosticsJson() {",
+        "function buildDiagnosticsCsv() {",
+        "function diagnosticsSummaryText() {",
+        "async function diagnosticsCopyText(text) {",
+        "navigator.clipboard.writeText(text)",
+        "document.execCommand(\"copy\")",
+        "async function runDiagnosticsAction(button, action) {",
+        "const restoreFocus = !!button && document.activeElement === button",
+        "state.diagnosticsBusy = true",
+        "item.setAttribute(\"aria-busy\", \"true\")",
+        "button.removeAttribute(\"aria-busy\")",
+        "button.focus({ preventScroll: true })",
+        "async function copyDiagnostics(button) {",
+        "async function downloadDiagnosticsJson(button) {",
+        "async function downloadDiagnosticsCsv(button) {",
+        "const DIAGNOSTICS_CSV_COLUMNS = [\"checkbox\", \"title\", \"status\", \"ms\"]",
+        "rows.map((row) => row.map(csvCell).join(\",\")).join(\"\\r\\n\") + \"\\r\\n\"",
+        "job_id: snapshot.jobId",
+        "job_name: snapshot.jobName",
+        "generated_at: new Date().toISOString()",
+        "total_ms: snapshot.totalMs",
+        "feature_count: snapshot.features.length",
+        "status_counts: snapshot.statusCounts",
+        "slowest: snapshot.slowest",
+        "features: snapshot.features",
+        "slowest = rows.filter((row) => row.ms === maxMs)",
+        "statusCounts = { done: 0, error: 0, skipped: 0, other: 0 }",
+        "const slowest = row.ms === max;",
+        "diagnostics-slowest",
+        "diagnostics-row${slowest ? \" slowest\" : \"\"}",
+        "diagnostics-status-summary",
+        "diagnostics-actions",
+        "actions.classList.add(\"hidden\")",
+        "actions.classList.remove(\"hidden\")",
+        "button.disabled = true",
+        "button.disabled = !!state.diagnosticsBusy",
+        "fnet-diagnostics-${safe || exportFileTag(raw)}",
+        "downloadText(`${diagnosticsFileBase()}.json`, json, \"application/json;charset=utf-8\")",
+        "downloadText(`${diagnosticsFileBase()}.csv`, csv, \"text/csv;charset=utf-8\")",
+        "job.pcap_name",
+        "jobId: job && job.id ? String(job.id) : \"\"",
+        "diagnostics_copy_job_id",
+        "diagnostics_copy_job_name",
+        "diagnostics_copy_total",
+        "diagnostics_copy_features",
+        "diagnostics_copy_status",
+        "diagnostics_copy_breakdown",
+        "t(\"diagnostics_slowest\")",
+        "t(\"diagnostics_copied\")",
+        "t(\"diagnostics_copy_failed\")",
+        "t(\"diagnostics_json_downloaded\")",
+        "t(\"diagnostics_csv_downloaded\")",
+        "t(\"diagnostics_export_failed\")",
+        "t(\"diagnostics_empty\")",
+        "t(\"diagnostics_status_done\")",
+        "t(\"diagnostics_status_error\")",
+        "t(\"diagnostics_status_skipped\")",
+        "t(\"diagnostics_status_other\")",
+    ] {
+        assert!(
+            render.contains(marker),
+            "diagnostics export renderer is missing marker {marker}"
+        );
+    }
+    let bind = slice_between(
+        APP_JS,
+        "function bindEvents() {",
+        "function bindModal() {",
+    );
+    for marker in [
+        "[\"diagnostics-copy\", copyDiagnostics]",
+        "[\"diagnostics-json\", downloadDiagnosticsJson]",
+        "[\"diagnostics-csv\", downloadDiagnosticsCsv]",
+        "button.addEventListener(\"click\", () => handler(button))",
+    ] {
+        assert!(
+            bind.contains(marker),
+            "bindEvents is missing diagnostics wiring {marker}"
+        );
+    }
+    assert!(
+        APP_JS.matches("state.diagnosticsBusy = false;").count() >= 2,
+        "attaching or clearing a job must reset diagnostics busy state"
+    );
+    for marker in [
+        "function downloadText(filename, text, type = \"text/plain;charset=utf-8\") {",
+        "new Blob([text], { type })",
+        "URL.createObjectURL(blob)",
+        "setTimeout(() => URL.revokeObjectURL(link.href), 2000)",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "diagnostics downloads must use Blob/object URL cleanup: missing {marker}"
+        );
+    }
+
+    let diagnostics_css = slice_between(
+        STYLE_CSS,
+        "/* ---------------------------------------------------------- diagnostics */",
+        ".log-console {",
+    );
+    for marker in [
+        ".diagnostics-toolbar {",
+        ".diagnostics-status-summary {",
+        ".diagnostics-stat {",
+        ".diagnostics-stat.done",
+        ".diagnostics-stat.error",
+        ".diagnostics-stat.skipped",
+        ".diagnostics-stat-value {",
+        ".diagnostics-actions {",
+        ".diagnostics-actions button.small { height: 26px; }",
+        ".diagnostics-actions button[aria-busy=\"true\"] { cursor: progress; }",
+        ".diagnostics-row.slowest .diagnostics-name",
+        ".diagnostics-row.slowest .diagnostics-bar-fill",
+        ".diagnostics-slowest {",
+        "var(--accent-soft)",
+        "var(--ok-soft)",
+        "var(--danger-soft)",
+        "var(--warn-soft)",
+        "var(--radius-full)",
+    ] {
+        assert!(
+            diagnostics_css.contains(marker),
+            "diagnostics export CSS is missing marker {marker}"
+        );
+    }
+    assert!(
+        !diagnostics_css.contains('#'),
+        "diagnostics CSS should use theme tokens instead of hard-coded hex colours"
+    );
+    let mobile = slice_between(
+        STYLE_CSS,
+        "@media (max-width: 560px)",
+        "@media (prefers-reduced-motion: reduce)",
+    );
+    for marker in [
+        ".diagnostics-toolbar { align-items: flex-start; }",
+        ".diagnostics-status-summary { gap: 4px; }",
+        ".diagnostics-actions { width: 100%; margin-left: 0; }",
+        ".diagnostics-actions button.small { flex: 1 1 auto; min-width: 0; }",
+    ] {
+        assert!(
+            mobile.contains(marker),
+            "390px diagnostics export rule is missing {marker}"
+        );
+    }
+    let reduced_start = STYLE_CSS
+        .rfind("@media (prefers-reduced-motion: reduce)")
+        .expect("missing reduced motion breakpoint");
+    assert!(
+        STYLE_CSS[reduced_start..]
+            .contains(".diagnostics-bar-fill, .diagnostics-slowest { transition: none !important; }"),
+        "reduced motion should disable diagnostics bar/badge transitions"
+    );
+
+    let html_keys = html_i18n_keys(INDEX_HTML);
+    let zh = dictionary_keys(i18n_section(APP_JS, "zh"));
+    let en = dictionary_keys(i18n_section(APP_JS, "en"));
+    for key in [
+        "diagnostics_copy",
+        "diagnostics_download_json",
+        "diagnostics_download_csv",
+        "diagnostics_copy_aria",
+        "diagnostics_json_aria",
+        "diagnostics_csv_aria",
+        "diagnostics_status_summary_label",
+        "diagnostics_status_done",
+        "diagnostics_status_error",
+        "diagnostics_status_skipped",
+        "diagnostics_status_other",
+        "diagnostics_slowest",
+        "diagnostics_slowest_title",
+        "diagnostics_copied",
+        "diagnostics_copy_failed",
+        "diagnostics_json_downloaded",
+        "diagnostics_csv_downloaded",
+        "diagnostics_export_failed",
+        "diagnostics_empty",
+        "diagnostics_copy_job_id",
+        "diagnostics_copy_job_name",
+        "diagnostics_copy_total",
+        "diagnostics_copy_features",
+        "diagnostics_copy_status",
+        "diagnostics_copy_breakdown",
+    ] {
+        assert!(zh.contains(key), "missing zh diagnostics export key {key}");
+        assert!(en.contains(key), "missing en diagnostics export key {key}");
+    }
+    for key in [
+        "diagnostics_copy",
+        "diagnostics_download_json",
+        "diagnostics_download_csv",
+        "diagnostics_copy_aria",
+        "diagnostics_json_aria",
+        "diagnostics_csv_aria",
+        "diagnostics_status_summary_label",
+    ] {
+        assert!(
+            html_keys.contains(key),
+            "index.html is missing i18n hook for {key}"
+        );
+    }
+    let zh_section = i18n_section(APP_JS, "zh");
+    let en_section = i18n_section(APP_JS, "en");
+    for (zh_text, en_text) in [
+        ("diagnostics_copy: \"复制诊断\"", "diagnostics_copy: \"Copy diagnostics\""),
+        ("diagnostics_download_json: \"下载 JSON\"", "diagnostics_download_json: \"Download JSON\""),
+        ("diagnostics_download_csv: \"下载 CSV\"", "diagnostics_download_csv: \"Download CSV\""),
+        ("diagnostics_slowest: \"最慢\"", "diagnostics_slowest: \"Slowest\""),
+        ("diagnostics_status_skipped: \"跳过\"", "diagnostics_status_skipped: \"Skipped\""),
+    ] {
+        assert!(zh_section.contains(zh_text), "zh dictionary is missing {zh_text}");
+        assert!(en_section.contains(en_text), "en dictionary is missing {en_text}");
+    }
+}
+
+#[test]
 fn scene_presets_sidebar_dom_apply_and_i18n_contract() {
     let presets_tag = tag_with_id(INDEX_HTML, "feature-presets");
     assert!(
@@ -6840,4 +7119,313 @@ fn command_palette_highlight_css_contract() {
         !contains_hex_color(css),
         "command highlight CSS should use theme tokens instead of hard-coded hex colours"
     );
+}
+
+
+#[test]
+fn maintenance_uploads_grace_copy_path_and_mobile_contract() {
+    for marker in [
+        "function maintenancePathFor(usage, target)",
+        "async function copyTextWithFallback(text)",
+        "async function copyMaintenancePath(text, button = null)",
+        "function maintenanceCopyPathButton(target, ariaKey)",
+        "navigator.clipboard",
+        "document.execCommand(\"copy\")",
+        "data-maintenance-action=\"copy-path\"",
+        "aria-label=\"${esc(t(ariaKey))}\"",
+        "title=\"${esc(t(\"maintenance_copy_path\"))}\"",
+        "class=\"ghost small maintenance-copy-path-btn\"",
+        "maintenance_copy_path",
+        "maintenance_copy_path_tshark",
+        "maintenance_copy_path_jobs",
+        "maintenance_copy_path_uploads",
+        "maintenance_path_copied",
+        "maintenance_path_copy_failed",
+        "maintenance_path_empty",
+        "action === \"copy-path\"",
+        "copyMaintenancePath(maintenancePathFor(ctx.usage, target), button)",
+        "button.focus({ preventScroll: true })",
+        "Number(uploads.recent) || 0",
+        "Number(uploads.recent_bytes) || 0",
+        "uploads.grace_secs",
+        "maintenance_uploads_grace_minutes",
+        "maintenance_uploads_grace_seconds",
+        "maintenance_uploads_grace_off",
+        "maintenance_uploads_recent",
+        "maintenance_uploads_only_recent",
+        "uploadsOnlyRecent",
+        "uploadsRecentHint",
+        "uploadsEmptyHint",
+        "const uploadsHint = uploadsRecentHint + uploadsEmptyHint;",
+        "uploadsGrace",
+        "id=\"maintenance-uploads-grace\"",
+        "class=\"maintenance-grace\"",
+        "id=\"maintenance-uploads-recent\"",
+        "class=\"maintenance-path-row\"",
+        "cleaned.files_skipped_recent",
+        "maintenance_cleaned_uploads_kept",
+        ".replace(\"{kept}\", () => String(skippedRecent))",
+    ] {
+        assert!(
+            APP_JS.contains(marker),
+            "app.js is missing upload grace/copy-path marker {marker}"
+        );
+    }
+
+    let copy_fallback = slice_between(
+        APP_JS,
+        "async function copyTextWithFallback(text) {",
+        "async function copyMaintenancePath(text, button = null) {",
+    );
+    for marker in [
+        "navigator.clipboard",
+        "navigator.clipboard.writeText(value)",
+        "document.createElement(\"textarea\")",
+        "area.setAttribute(\"readonly\", \"\")",
+        "document.body.appendChild(area)",
+        "document.execCommand(\"copy\")",
+        "area.remove()",
+    ] {
+        assert!(
+            copy_fallback.contains(marker),
+            "copyTextWithFallback is missing {marker}"
+        );
+    }
+    let copy_path = slice_between(
+        APP_JS,
+        "async function copyMaintenancePath(text, button = null) {",
+        "function maintenanceCopyPathButton(target, ariaKey) {",
+    );
+    for marker in [
+        "toast(t(\"maintenance_path_empty\"), \"warn\"",
+        "copyTextWithFallback(value)",
+        "toast(t(\"maintenance_path_copied\"), \"good\"",
+        "toast(t(\"maintenance_path_copy_failed\"), \"warn\"",
+        "document.activeElement === document.body",
+        "button.focus({ preventScroll: true })",
+    ] {
+        assert!(
+            copy_path.contains(marker),
+            "copyMaintenancePath is missing {marker}"
+        );
+    }
+    let copy_button = slice_between(
+        APP_JS,
+        "function maintenanceCopyPathButton(target, ariaKey) {",
+        "function maintenanceUsageHtml(usage, ui = {}) {",
+    );
+    for marker in [
+        "class=\"ghost small maintenance-copy-path-btn\"",
+        "data-maintenance-action=\"copy-path\"",
+        "data-maintenance-target=\"${target}\"",
+        "aria-label=\"${esc(t(ariaKey))}\"",
+        "title=\"${esc(t(\"maintenance_copy_path\"))}\"",
+        "esc(t(ariaKey))",
+        "esc(t(\"maintenance_copy_path\"))",
+    ] {
+        assert!(
+            copy_button.contains(marker),
+            "copy path button is missing {marker}"
+        );
+    }
+    let bind_actions = slice_between(
+        APP_JS,
+        "const bindActions = () => {",
+        "ctx.render = () => {",
+    );
+    assert!(
+        bind_actions.contains("if (action === \"copy-path\") {")
+            && bind_actions.contains("copyMaintenancePath(maintenancePathFor(ctx.usage, target), button);"),
+        "maintenance click handler must support copy-path with focusable button"
+    );
+    assert!(
+        bind_actions.find("action === \"copy-path\"").unwrap()
+            < bind_actions.find("if (ctx.busy) return;").unwrap(),
+        "copy-path should work even while cleanup is busy"
+    );
+
+    let grace_block = slice_between(
+        APP_JS,
+        "const uploadsGraceText =",
+        "const uploadsRecentKey =",
+    );
+    for marker in [
+        "uploadsGraceSecs <= 0",
+        "maintenance_uploads_grace_off",
+        "uploadsGraceSecs % 60 === 0",
+        "maintenance_uploads_grace_minutes",
+        ".replace(\"{minutes}\", () => String(uploadsGraceSecs / 60))",
+        "maintenance_uploads_grace_seconds",
+        ".replace(\"{seconds}\", () => String(uploadsGraceSecs))",
+        "id=\"maintenance-uploads-grace\"",
+        "class=\"maintenance-grace\"",
+    ] {
+        assert!(
+            grace_block.contains(marker),
+            "uploads grace block is missing {marker}"
+        );
+    }
+    let hint_block = slice_between(
+        APP_JS,
+        "const uploadsRecentKey =",
+        "return `<div class=\"maintenance-summary\">`",
+    );
+    for marker in [
+        "uploadsOnlyRecent",
+        "\"maintenance_uploads_only_recent\"",
+        "\"maintenance_uploads_recent\"",
+        "uploadsEmpty && !busy",
+        "\"maintenance_uploads_empty\"",
+        "id=\"maintenance-uploads-recent\"",
+        "id=\"maintenance-uploads-hint\"",
+        ".replace(\"{count}\", () => String(uploadsRecent))",
+        ".replace(\"{size}\", () => fmtSize(uploadsRecentBytes))",
+    ] {
+        assert!(
+            hint_block.contains(marker),
+            "uploads recent/empty hint block is missing {marker}"
+        );
+    }
+
+    let tshark_section = slice_between(
+        APP_JS,
+        "data-maintenance-item=\"tshark_cache\"",
+        "data-maintenance-item=\"completed_jobs\"",
+    );
+    let jobs_section = slice_between(
+        APP_JS,
+        "data-maintenance-item=\"completed_jobs\"",
+        "data-maintenance-item=\"uploads\"",
+    );
+    let uploads_section = slice_between(
+        APP_JS,
+        "data-maintenance-item=\"uploads\"",
+        "confirmBlock(\"uploads\")",
+    );
+    for (label, section, target, aria_key) in [
+        ("tshark", tshark_section, "tshark_cache", "maintenance_copy_path_tshark"),
+        ("jobs", jobs_section, "completed_jobs", "maintenance_copy_path_jobs"),
+        ("uploads", uploads_section, "uploads", "maintenance_copy_path_uploads"),
+    ] {
+        for marker in [
+            "class=\"maintenance-path-row\"",
+            "class=\"maintenance-path\"",
+            &format!("maintenanceCopyPathButton(\"{target}\", \"{aria_key}\")"),
+        ] {
+            assert!(
+                section.contains(marker),
+                "{label} maintenance section is missing {marker}"
+            );
+        }
+    }
+    for marker in [
+        "uploadsGrace",
+        "uploadsHint",
+        "uploadsAria",
+        "uploadsDisabled",
+        "esc(uploadsMeta)",
+        "id=\"maintenance-clean-uploads\"",
+        "data-maintenance-action=\"clean\" data-maintenance-target=\"uploads\"",
+    ] {
+        assert!(
+            uploads_section.contains(marker),
+            "uploads maintenance section is missing {marker}"
+        );
+    }
+
+    let zh_keys = dictionary_keys(i18n_section(APP_JS, "zh"));
+    let en_keys = dictionary_keys(i18n_section(APP_JS, "en"));
+    for key in [
+        "maintenance_uploads_grace_minutes",
+        "maintenance_uploads_grace_seconds",
+        "maintenance_uploads_grace_off",
+        "maintenance_uploads_recent",
+        "maintenance_uploads_only_recent",
+        "maintenance_copy_path",
+        "maintenance_copy_path_tshark",
+        "maintenance_copy_path_jobs",
+        "maintenance_copy_path_uploads",
+        "maintenance_path_copied",
+        "maintenance_path_copy_failed",
+        "maintenance_path_empty",
+        "maintenance_cleaned_uploads_kept",
+    ] {
+        assert!(zh_keys.contains(key), "missing zh maintenance key {key}");
+        assert!(en_keys.contains(key), "missing en maintenance key {key}");
+    }
+    let zh_section = i18n_section(APP_JS, "zh");
+    let en_section = i18n_section(APP_JS, "en");
+    for needle in [
+        "最近 {minutes} 分钟内修改的文件会保留。",
+        "最近 {seconds} 秒内修改的文件会保留。",
+        "上传清理宽限期已关闭",
+        "受宽限期保护",
+        "复制路径",
+        "复制 tshark 缓存路径",
+        "复制已完成任务路径",
+        "复制上传临时文件路径",
+        "路径已复制",
+        "复制路径失败，请手动选择文本",
+        "保留 {kept} 个宽限期内的最近文件",
+    ] {
+        assert!(
+            zh_section.contains(needle),
+            "zh dictionary is missing upload grace/copy-path text {needle}"
+        );
+    }
+    for needle in [
+        "Files modified within the last {minutes} minute(s) are kept.",
+        "Files modified within the last {seconds} second(s) are kept.",
+        "grace period is disabled",
+        "protected by the grace period",
+        "Copy path",
+        "Copy tshark cache path",
+        "Copy completed jobs path",
+        "Copy uploaded temporary files path",
+        "Path copied",
+        "Failed to copy path; select it manually",
+        "kept {kept} recent file(s) within the grace period",
+    ] {
+        assert!(
+            en_section.contains(needle),
+            "en dictionary is missing upload grace/copy-path text {needle}"
+        );
+    }
+
+    let css = slice_between(STYLE_CSS, ".maintenance-panel {", ".compare-swap-row {");
+    for marker in [
+        ".maintenance-path-row {",
+        ".maintenance-path-row .maintenance-path {",
+        ".maintenance-copy-path-btn { flex: 0 0 auto; }",
+        ".maintenance-grace {",
+        "color: var(--muted);",
+        "flex: 1 1 180px;",
+    ] {
+        assert!(
+            css.contains(marker),
+            "maintenance CSS is missing upload grace/copy-path marker {marker}"
+        );
+    }
+    assert!(
+        !css.contains('#'),
+        "maintenance copy-path/grace CSS should use theme tokens instead of hard-coded hex colours"
+    );
+    let mobile = slice_between(
+        STYLE_CSS,
+        "@media (max-width: 560px)",
+        "@media (prefers-reduced-motion: reduce)",
+    );
+    for marker in [
+        ".maintenance-path-row { align-items: stretch; }",
+        ".maintenance-copy-path-btn {",
+        "flex: 1 1 100%;",
+        "min-width: 0;",
+        "min-height: 34px;",
+        "white-space: normal;",
+    ] {
+        assert!(
+            mobile.contains(marker),
+            "390px maintenance copy-path rule is missing {marker}"
+        );
+    }
 }

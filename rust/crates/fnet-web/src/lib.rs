@@ -2231,6 +2231,7 @@ async fn maintenance_clean(
                 "bytes_freed": result.bytes_freed,
                 "jobs_deleted": result.jobs_deleted,
                 "files_deleted": result.files_deleted,
+                "files_skipped_recent": result.files_skipped_recent,
             },
             "usage": result.usage,
         })),
@@ -10398,6 +10399,12 @@ esac
         fs::write(path, vec![b'm'; size]).unwrap();
     }
 
+    fn age_maintenance_file(path: &Path, age_secs: u64) {
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_secs(age_secs))
+            .unwrap();
+    }
+
     fn write_maintenance_job(cache: &Path, id: &str, status: &str, extra: &[(&str, usize)]) -> PathBuf {
         write_maintenance_job_ref(
             cache,
@@ -10508,6 +10515,11 @@ esac
         );
         assert_eq!(body["uploads"]["bytes"], 12);
         assert_eq!(body["uploads"]["files"], 2);
+        assert_eq!(body["uploads"]["deletable"], 0);
+        assert_eq!(body["uploads"]["deletable_bytes"], 0);
+        assert_eq!(body["uploads"]["recent"], 2);
+        assert_eq!(body["uploads"]["recent_bytes"], 12);
+        assert_eq!(body["uploads"]["grace_secs"], 600);
         assert_eq!(body["jobs"]["count"], 7);
         assert_eq!(body["jobs"]["active"], 4);
         assert_eq!(body["jobs"]["deletable"], 3);
@@ -10797,6 +10809,8 @@ esac
         write_maintenance_file(&uploads.join("live.log"), 16);
         write_maintenance_file(&uploads.join("orphan.pcap"), 21);
         write_maintenance_file(&uploads.join("nested").join("orphan.log"), 22);
+        age_maintenance_file(&uploads.join("orphan.pcap"), 3600);
+        age_maintenance_file(&uploads.join("nested").join("orphan.log"), 3600);
         write_maintenance_file(&uploads.join("upload-deadbeef.part"), 23);
         for (id, status, name) in [
             ("aaaaaaaaaaaaaaaa", "done", "done.pcap"),
@@ -10842,6 +10856,9 @@ esac
         assert_eq!(before["uploads"]["bytes"], 8 + 9 + 10 + 11 + 12 + 13 + 15 + 16 + 21 + 22 + 23);
         assert_eq!(before["uploads"]["deletable"], 2);
         assert_eq!(before["uploads"]["deletable_bytes"], 43);
+        assert_eq!(before["uploads"]["recent"], 0);
+        assert_eq!(before["uploads"]["recent_bytes"], 0);
+        assert_eq!(before["uploads"]["grace_secs"], 600);
         assert_eq!(before["usage"]["uploads"]["deletable"], 2);
 
         let (status, body) = post_json(
@@ -10866,10 +10883,13 @@ esac
         assert_eq!(body["cleaned"]["targets"], json!(["uploads"]));
         assert_eq!(body["cleaned"]["jobs_deleted"], 0);
         assert_eq!(body["cleaned"]["files_deleted"], 2);
+        assert_eq!(body["cleaned"]["files_skipped_recent"], 0);
         assert_eq!(body["cleaned"]["bytes_freed"], 43);
         assert_eq!(body["usage"]["uploads"]["files"], 9);
         assert_eq!(body["usage"]["uploads"]["deletable"], 0);
         assert_eq!(body["usage"]["uploads"]["deletable_bytes"], 0);
+        assert_eq!(body["usage"]["uploads"]["recent"], 0);
+        assert_eq!(body["usage"]["uploads"]["recent_bytes"], 0);
         assert_eq!(
             body["usage"]["total_bytes"].as_u64().unwrap(),
             before_total - 43
@@ -10919,9 +10939,123 @@ esac
         assert_eq!(again["cleaned"]["targets"], json!(["uploads"]));
         assert_eq!(again["cleaned"]["jobs_deleted"], 0);
         assert_eq!(again["cleaned"]["files_deleted"], 0);
+        assert_eq!(again["cleaned"]["files_skipped_recent"], 0);
         assert_eq!(again["cleaned"]["bytes_freed"], 0);
         assert_eq!(again["usage"]["uploads"]["deletable"], 0);
         assert_eq!(again["usage"]["uploads"]["files"], 9);
+    }
+
+    #[tokio::test]
+    async fn maintenance_uploads_grace_protects_recent_files_and_reports_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state_with_cache(dir.path());
+        let router = build_router(state);
+        let cache = dir.path().join("cache");
+        let uploads = cache.join("uploads");
+        write_maintenance_file(&uploads.join("old-orphan.pcap"), 21);
+        age_maintenance_file(&uploads.join("old-orphan.pcap"), 3600);
+        write_maintenance_file(&uploads.join("recent-orphan.pcap"), 22);
+        write_maintenance_file(&uploads.join("recent-referenced.pcap"), 23);
+        write_maintenance_file(&uploads.join("recent-part.part"), 24);
+        write_maintenance_file(&uploads.join("old-referenced.pcap"), 25);
+        age_maintenance_file(&uploads.join("old-referenced.pcap"), 3600);
+        write_maintenance_job_ref(
+            &cache,
+            "aaaaaaaaaaaaaaaa",
+            "done",
+            &uploads.join("recent-referenced.pcap").to_string_lossy(),
+            json!({"extra": {"file": uploads.join("old-referenced.pcap").to_string_lossy()}}),
+            &[],
+        );
+
+        let (status, before) = get_json(&router, "/api/maintenance").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(before["uploads"]["files"], 5);
+        assert_eq!(before["uploads"]["bytes"], 21 + 22 + 23 + 24 + 25);
+        assert_eq!(before["uploads"]["deletable"], 1);
+        assert_eq!(before["uploads"]["deletable_bytes"], 21);
+        assert_eq!(before["uploads"]["recent"], 1);
+        assert_eq!(before["uploads"]["recent_bytes"], 22);
+        assert_eq!(before["uploads"]["grace_secs"], 600);
+        assert_eq!(before["usage"]["uploads"]["recent"], 1);
+        assert_eq!(before["usage"]["uploads"]["recent_bytes"], 22);
+        assert_eq!(before["usage"]["uploads"]["grace_secs"], 600);
+
+        let (status, body) = post_json(
+            &router,
+            "/api/maintenance/clean",
+            json!({"targets": ["uploads", "unknown_target"]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["ok"], false);
+        assert!(uploads.join("old-orphan.pcap").is_file());
+
+        let before_total = before["total_bytes"].as_u64().unwrap();
+        let (status, body) = post_json(
+            &router,
+            "/api/maintenance/clean",
+            json!({"targets": ["uploads"]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["cleaned"]["targets"], json!(["uploads"]));
+        assert_eq!(body["cleaned"]["jobs_deleted"], 0);
+        assert_eq!(body["cleaned"]["files_deleted"], 1);
+        assert_eq!(body["cleaned"]["files_skipped_recent"], 1);
+        assert_eq!(body["cleaned"]["bytes_freed"], 21);
+        assert_eq!(
+            body["usage"]["total_bytes"].as_u64().unwrap(),
+            before_total - 21
+        );
+        assert_eq!(body["usage"]["uploads"]["files"], 4);
+        assert_eq!(body["usage"]["uploads"]["deletable"], 0);
+        assert_eq!(body["usage"]["uploads"]["deletable_bytes"], 0);
+        assert_eq!(body["usage"]["uploads"]["recent"], 1);
+        assert_eq!(body["usage"]["uploads"]["recent_bytes"], 22);
+        assert_eq!(body["usage"]["uploads"]["grace_secs"], 600);
+        assert!(!uploads.join("old-orphan.pcap").exists());
+        for name in [
+            "recent-orphan.pcap",
+            "recent-referenced.pcap",
+            "recent-part.part",
+            "old-referenced.pcap",
+        ] {
+            assert!(
+                uploads.join(name).is_file(),
+                "upload {name} should be preserved"
+            );
+        }
+
+        let zero_dir = tempfile::tempdir().unwrap();
+        fs::write(
+            zero_dir.path().join("config.ini"),
+            "[config]\nmaintenance_upload_grace_secs = 0\n",
+        )
+        .unwrap();
+        let zero_state = test_state_with_cache(zero_dir.path());
+        let zero_router = build_router(zero_state);
+        let zero_uploads = zero_dir.path().join("cache").join("uploads");
+        write_maintenance_file(&zero_uploads.join("fresh.pcap"), 31);
+        let (status, usage) = get_json(&zero_router, "/api/maintenance").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(usage["uploads"]["grace_secs"], 0);
+        assert_eq!(usage["uploads"]["recent"], 0);
+        assert_eq!(usage["uploads"]["recent_bytes"], 0);
+        assert_eq!(usage["uploads"]["deletable"], 1);
+        assert_eq!(usage["uploads"]["deletable_bytes"], 31);
+        let (status, body) = post_json(
+            &zero_router,
+            "/api/maintenance/clean",
+            json!({"targets": ["uploads"]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["cleaned"]["files_deleted"], 1);
+        assert_eq!(body["cleaned"]["files_skipped_recent"], 0);
+        assert_eq!(body["cleaned"]["bytes_freed"], 31);
+        assert!(!zero_uploads.join("fresh.pcap").exists());
     }
 
     #[tokio::test]
@@ -10932,6 +11066,7 @@ esac
         let cache = dir.path().join("cache");
         let orphan = cache.join("uploads").join("orphan.pcap");
         write_maintenance_file(&orphan, 12);
+        age_maintenance_file(&orphan, 3600);
 
         let response = request_with(
             &router,
@@ -10999,8 +11134,10 @@ esac
         assert_eq!(body["ok"], true);
         assert_eq!(body["cleaned"]["targets"], json!(["uploads"]));
         assert_eq!(body["cleaned"]["files_deleted"], 1);
+        assert_eq!(body["cleaned"]["files_skipped_recent"], 0);
         assert_eq!(body["cleaned"]["bytes_freed"], 12);
         assert_eq!(body["usage"]["uploads"]["deletable"], 0);
+        assert_eq!(body["usage"]["uploads"]["recent"], 0);
         assert!(!orphan.exists());
     }
 }
