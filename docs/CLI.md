@@ -43,13 +43,20 @@ fnet --clean-cache
 ```
 
 缓存只影响速度，删掉不会丢任何分析结果。WebUI 的“设置 → 存储与清理…”也可查看
-占用并清理 tshark 缓存与已完成任务（接口 `GET /api/maintenance`、
+占用并清理 tshark 缓存、已完成任务与未引用上传文件（接口 `GET /api/maintenance`、
 `POST /api/maintenance/clean`，详见 [docs/WEBUI.md](WEBUI.md)）。
 
 冷启动字段校验采用惰性策略：不再预先执行 `tshark -G fields` 加载完整字段表，而是
 直接执行查询；tshark 因非法字段失败时从 stderr 识别字段名并剔除重试，非法字段
 缓存到 `cache/tshark/invalid_fields_<hash>.txt`（仅当无法识别时回退 `-G fields`）。
 因此新 `FNET_HOME` 的小抓包首次查询无需承担约 340 ms 字段表开销，结果与缓存 key 不变。
+
+Y 波继续压缩小抓包冷启动：≤8MiB 抓包允许最多 2 个字段/导出查询与 `io,phs`
+协议探测并发（缺协议时丢弃查询输出并保留原跳过日志；大抓包仍串行）；现代 tshark
+已移除的 NTLMSSP 字段在首次查询前剔除并写入 invalid 缓存；`http` 超集同时派生
+`http.request`/`http.response`，SQL 请求/响应查询并发执行。`http_ntlm.pcap --preset web`
+冷启动约 246→190 ms（PM 复测 219→167 ms）、`checkBox_39` 201→81 ms、SQL 26/46
+210→91 ms、`checkBox_32` 147→85 ms；缺协议抓包（DNS/TLS）有少量额外探测开销。
 
 ### 单任务内存缓存与协议前置短路
 
