@@ -3684,6 +3684,16 @@ button.ghost.stream-format-btn[aria-pressed="true"] {
   font-size: 13px;
   font-weight: 550;
 }
+.command-highlight {
+  padding: 0 1px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  color: var(--text);
+  font-weight: inherit;
+}
+.command-option.active .command-highlight {
+  background: color-mix(in srgb, var(--accent) 38%, transparent);
+}
 .command-meta {
   min-width: 0;
   overflow: hidden;
