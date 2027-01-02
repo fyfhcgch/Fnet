@@ -746,7 +746,7 @@
       config_refresh_failed: "配置已保存，但刷新界面失败：{error}",
       command_palette_title: "命令面板",
       command_palette_button: "命令面板 (Ctrl+Shift+P)",
-      command_palette_hint: "输入关键词筛选命令，使用上下方向键选择，Enter 执行，Esc 关闭",
+      command_palette_hint: "输入关键词筛选命令，使用上下方向键或 Home/End、PageUp/PageDown 选择，Enter 执行，Esc 关闭",
       command_placeholder: "搜索命令、标签页、场景预设或功能…",
       command_input_label: "搜索命令",
       command_close: "关闭命令面板",
@@ -754,6 +754,7 @@
       command_empty_title: "没有匹配的命令",
       command_empty_hint: "试试其他关键词，或按 Esc 关闭",
       command_foot_navigate: "选择",
+      command_foot_page: "翻页",
       command_foot_run: "执行",
       command_foot_close: "关闭",
       command_group_recent: "最近使用",
@@ -783,19 +784,24 @@
       maintenance_tshark_cache: "tshark 缓存",
       maintenance_jobs: "已完成任务",
       maintenance_uploads: "上传临时文件",
+      maintenance_uploads_meta: "共 {count} 个文件 · 可清理 {deletable} 个（{size}）",
+      maintenance_uploads_empty: "没有可清理的未引用上传文件。",
       maintenance_path: "路径：{path}",
       maintenance_files: "{count} 个文件",
       maintenance_jobs_meta: "共 {count} 个任务 · 可清理 {deletable} 个 · 活跃 {active} 个",
       maintenance_clean_tshark: "清理 tshark 缓存",
       maintenance_clean_jobs: "清理已完成任务",
+      maintenance_clean_uploads: "清理未引用上传",
       maintenance_confirm_tshark: "确认清理 tshark 缓存？将删除缓存目录中的全部文件，不会影响 keys、规则、上传文件和任务。",
       maintenance_confirm_jobs: "确认清理已完成任务？将永久删除已完成、失败和已取消任务的目录及其产物与标注，暂停和活跃任务会保留。",
+      maintenance_confirm_uploads: "确认清理未引用上传？将删除 uploads 目录中未被任何任务引用的文件；上传中的 .part 文件、被任务引用的文件以及 keys、规则、tshark 缓存和任务目录都会保留。",
       maintenance_confirm: "确认清理",
       maintenance_cancel: "取消",
       maintenance_busy: "清理中…",
       maintenance_active_block: "有活跃任务正在排队或运行，暂不能清理 tshark 缓存。",
       maintenance_cleaned: "清理完成，已释放 {size}",
       maintenance_cleaned_jobs: "清理完成：删除 {count} 个任务，已释放 {size}",
+      maintenance_cleaned_uploads: "清理完成：删除 {count} 个未引用上传文件，已释放 {size}",
       maintenance_failed: "清理失败：{error}",
       maintenance_load_failed: "读取存储占用失败：{error}",
     },
@@ -1473,7 +1479,7 @@
       config_refresh_failed: "Configuration saved, but refreshing the UI failed: {error}",
       command_palette_title: "Command palette",
       command_palette_button: "Command palette (Ctrl+Shift+P)",
-      command_palette_hint: "Type to filter commands, use the arrow keys to select, Enter to run, Esc to close",
+      command_palette_hint: "Type to filter commands, use the arrow keys, Home/End or PageUp/PageDown to select, Enter to run, Esc to close",
       command_placeholder: "Search commands, tabs, scene presets or features…",
       command_input_label: "Search commands",
       command_close: "Close command palette",
@@ -1481,6 +1487,7 @@
       command_empty_title: "No matching commands",
       command_empty_hint: "Try another keyword, or press Esc to close",
       command_foot_navigate: "Select",
+      command_foot_page: "Page",
       command_foot_run: "Run",
       command_foot_close: "Close",
       command_group_recent: "Recently used",
@@ -1510,19 +1517,24 @@
       maintenance_tshark_cache: "tshark cache",
       maintenance_jobs: "Completed jobs",
       maintenance_uploads: "Uploaded temporary files",
+      maintenance_uploads_meta: "{count} file(s) · {deletable} cleanable ({size})",
+      maintenance_uploads_empty: "No unreferenced uploads to clean.",
       maintenance_path: "Path: {path}",
       maintenance_files: "{count} file(s)",
       maintenance_jobs_meta: "{count} job(s) · {deletable} deletable · {active} active",
       maintenance_clean_tshark: "Clean tshark cache",
       maintenance_clean_jobs: "Clean completed jobs",
+      maintenance_clean_uploads: "Clean unreferenced uploads",
       maintenance_confirm_tshark: "Confirm cleaning the tshark cache? All files in the cache directory will be deleted; keys, rules, uploads and jobs are untouched.",
       maintenance_confirm_jobs: "Confirm cleaning completed jobs? Directories, artifacts and annotations of done, failed and cancelled jobs will be permanently deleted; paused and active jobs are kept.",
+      maintenance_confirm_uploads: "Confirm cleaning unreferenced uploads? Files in the uploads directory that no job references will be deleted; in-progress .part files, referenced files, keys, rules, tshark cache and job directories are kept.",
       maintenance_confirm: "Confirm cleanup",
       maintenance_cancel: "Cancel",
       maintenance_busy: "Cleaning…",
       maintenance_active_block: "Active jobs are queued or running; the tshark cache cannot be cleaned right now.",
       maintenance_cleaned: "Cleanup complete, freed {size}",
       maintenance_cleaned_jobs: "Cleanup complete: removed {count} job(s), freed {size}",
+      maintenance_cleaned_uploads: "Cleanup complete: removed {count} unreferenced upload file(s), freed {size}",
       maintenance_failed: "Cleanup failed: {error}",
       maintenance_load_failed: "Failed to load storage usage: {error}",
     },
@@ -1775,6 +1787,7 @@
     code: '<path d="m9 8.5-4 3.5 4 3.5M15 8.5l4 3.5-4 3.5"/>',
     keyboard: '<rect x="3.5" y="6" width="17" height="12" rx="2"/><path d="M7 10h.01M10.5 10h.01M14 10h.01M17.5 10h.01M7.5 14h9"/>',
     broadcast: '<circle cx="12" cy="12" r="2"/><path d="M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.8 4.8a10 10 0 0 0 0 14.4M19.2 4.8a10 10 0 0 1 0 14.4"/>',
+    trash: '<path d="M4 7h16"/><path d="M9 7V4.5h6V7"/><path d="M6.5 7l1 13h9l1-13"/><path d="M10 11v5M14 11v5"/>',
   };
 
   function icon(name, cls = "") {
@@ -10498,6 +10511,7 @@
   const COMMAND_MAX_RESULTS = 60;
   const COMMAND_RECENT_KEY = "fnet.commands.recent";
   const COMMAND_RECENT_LIMIT = 5;
+  const COMMAND_PAGE_SIZE = 8;
   let commandPaletteReturnFocus = null;
 
   function prefersReducedMotion() {
@@ -10606,13 +10620,33 @@
       () => handleAction("report-export"),
       { keywords: "export download analysis report markdown 导出 报告" });
 
+    addAction("download-report", t("menu_download_report"), "download",
+      () => handleAction("download-report"),
+      { keywords: "download report text txt 下载 报告 纯文本" });
+
     addAction("export-objects", t("menu_export_objects"), "download",
       () => handleAction("export_objects"),
       { keywords: "export all files objects artifacts 导出 所有 文件" });
 
+    addAction("carve", t("menu_carve"), "folder",
+      () => handleAction("carve"),
+      { keywords: "carve extract files all 分离 提取 所有 文件" });
+
+    addAction("repair", t("menu_repair"), "refresh",
+      () => handleAction("repair"),
+      { keywords: "repair fix pcap capture 修复 流量包" });
+
+    addAction("etl", t("menu_etl"), "file",
+      () => handleAction("etl"),
+      { keywords: "etl convert pcapng 转换 流量包" });
+
     addAction("rules", t("menu_rules_settings"), "note",
       () => handleAction("rules_settings"),
       { keywords: "custom rules yara 自定义 规则" });
+
+    addAction("upload-rules", t("menu_upload_rules"), "upload",
+      () => handleAction("upload-rules"),
+      { keywords: "upload import rules yara file 导入 规则 文件" });
 
     addAction("live", t("live"), "broadcast", () => {
       const button = $("#live-btn");
@@ -10631,6 +10665,10 @@
     addAction("open-source", t("menu_help_oss"), "note",
       () => handleAction("open-source"),
       { keywords: "open source oss license 开源 说明 许可" });
+
+    addAction("github", t("menu_help_repo"), "note",
+      () => handleAction("github"),
+      { keywords: "github repository repo source 项目 仓库 源码" });
 
     addAction("update-check", t("menu_help_update"), "refresh",
       () => handleAction("update_check"),
@@ -10680,6 +10718,30 @@
     addAction("config-import", t("menu_import_config"), "upload",
       () => handleAction("import_config"),
       { keywords: "import config configuration json 导入 配置" });
+
+    addAction("save-config", t("menu_save_config"), "note",
+      () => handleAction("save_config"),
+      { keywords: "save config configuration 保存 配置" });
+
+    addAction("reload-config", t("menu_reload_config"), "refresh",
+      () => handleAction("reload_config"),
+      { keywords: "reload config configuration 重新加载 重载 配置" });
+
+    addAction("upload-tls-keylog", t("menu_upload_tls_keylog"), "upload",
+      () => handleAction("upload-tls-keylog"),
+      { keywords: "tls keylog upload import ssl decrypt 上传 导入 密钥 日志 解密" });
+
+    addAction("upload-tls-key", t("menu_upload_tls_key"), "upload",
+      () => handleAction("upload-tls-key"),
+      { keywords: "tls key private key upload import pem decrypt 上传 导入 私钥 解密" });
+
+    addAction("open-log", t("menu_open_log"), "folder",
+      () => handleAction("open_log"),
+      { keywords: "open log logs directory folder 打开 日志 目录" });
+
+    addAction("maintenance", t("menu_maintenance"), "trash",
+      () => handleAction("maintenance", {}, document.activeElement),
+      { keywords: "storage cleanup cache jobs maintenance clean disk 存储 清理 缓存 任务 空间" });
 
     const tabIcons = {
       log: "file", findings: "search", artifacts: "folder", batch: "inbox",
@@ -10788,6 +10850,50 @@
     return 6;
   }
 
+  function commandHighlightHtml(text, query) {
+    const source = String(text ?? "");
+    const tokens = String(query || "").trim().toLowerCase()
+      .split(/\s+/).filter(Boolean);
+    if (!source || !tokens.length) return esc(source);
+    const pattern = tokens
+      .filter((token, index) => tokens.indexOf(token) === index)
+      .sort((a, b) => b.length - a.length)
+      .map((token) => token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      .join("|");
+    if (!pattern) return esc(source);
+    let ranges = [];
+    try {
+      const regex = new RegExp(pattern, "gi");
+      let match;
+      while ((match = regex.exec(source)) !== null) {
+        if (!match[0]) {
+          regex.lastIndex += 1;
+          continue;
+        }
+        ranges.push([match.index, match.index + match[0].length]);
+      }
+    } catch (error) {
+      return esc(source);
+    }
+    if (!ranges.length) return esc(source);
+    ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+    const merged = [];
+    ranges.forEach((range) => {
+      const last = merged[merged.length - 1];
+      if (last && range[0] <= last[1]) last[1] = Math.max(last[1], range[1]);
+      else merged.push([range[0], range[1]]);
+    });
+    let html = "";
+    let cursor = 0;
+    merged.forEach(([start, end]) => {
+      if (start > cursor) html += esc(source.slice(cursor, start));
+      html += `<mark class="command-highlight">${esc(source.slice(start, end))}</mark>`;
+      cursor = end;
+    });
+    if (cursor < source.length) html += esc(source.slice(cursor));
+    return html;
+  }
+
   function setCommandOverflow(count) {
     const node = $("#command-overflow");
     if (!node) return;
@@ -10815,13 +10921,14 @@
     if (!query) {
       const recent = [];
       const recentIds = new Set();
-      (state.commandPalette.recent || []).forEach((id) => {
-        const item = byId.get(id);
-        if (item && !recentIds.has(id)) {
-          recentIds.add(id);
-          recent.push(item);
-        }
-      });
+      (state.commandPalette.recent || [])
+        .slice(0, COMMAND_RECENT_LIMIT).forEach((id) => {
+          const item = byId.get(id);
+          if (item && !recentIds.has(id)) {
+            recentIds.add(id);
+            recent.push(item);
+          }
+        });
       if (recent.length) {
         groups.push({
           key: "recent",
@@ -10901,14 +11008,14 @@
           trailing.push(`<kbd class="command-shortcut">${esc(item.shortcut)}</kbd>`);
         }
         const meta = item.meta
-          ? `<span class="command-meta">${esc(item.meta)}</span>` : "";
+          ? `<span class="command-meta">${commandHighlightHtml(item.meta, query)}</span>` : "";
         const titleAttr = item.title ? ` title="${esc(item.title)}"` : "";
         const currentAttr = item.current ? ' aria-current="true"' : "";
         return `<div class="command-option${active ? " active" : ""}" id="${optionId}"
           role="option" aria-selected="${active}"${currentAttr} data-command-index="${currentIndex}"${titleAttr}>
           ${commandIconHtml(item)}
           <span class="command-text">
-            <span class="command-label">${esc(item.label)}</span>
+            <span class="command-label">${commandHighlightHtml(item.label, query)}</span>
             ${meta}
           </span>
           <span class="command-trailing">${trailing.join("")}</span>
@@ -11069,7 +11176,21 @@
       });
       input.addEventListener("keydown", (event) => {
         if (event.isComposing || event.keyCode === 229) return;
-        if (event.key === "ArrowDown") {
+        const plainKey = !event.ctrlKey && !event.metaKey
+          && !event.altKey && !event.shiftKey;
+        if (plainKey && event.key === "Home") {
+          event.preventDefault();
+          setCommandActive(0, true);
+        } else if (plainKey && event.key === "End") {
+          event.preventDefault();
+          setCommandActive((state.commandPalette.shown || []).length - 1, true);
+        } else if (plainKey && event.key === "PageUp") {
+          event.preventDefault();
+          moveCommandSelection(-COMMAND_PAGE_SIZE);
+        } else if (plainKey && event.key === "PageDown") {
+          event.preventDefault();
+          moveCommandSelection(COMMAND_PAGE_SIZE);
+        } else if (event.key === "ArrowDown") {
           event.preventDefault();
           moveCommandSelection(1);
         } else if (event.key === "ArrowUp") {
@@ -11110,8 +11231,9 @@
   let activeMaintenance = null;
 
   function maintenanceConfirmKey(target) {
-    return target === "tshark_cache"
-      ? "maintenance_confirm_tshark" : "maintenance_confirm_jobs";
+    if (target === "tshark_cache") return "maintenance_confirm_tshark";
+    if (target === "uploads") return "maintenance_confirm_uploads";
+    return "maintenance_confirm_jobs";
   }
 
   function refreshMaintenanceLanguage() {
@@ -11133,12 +11255,17 @@
     const jobsDeletable = Number(jobs.deletable) || 0;
     const uploadsBytes = Number(uploads.bytes) || 0;
     const uploadsFiles = Number(uploads.files) || 0;
+    const uploadsHasDeletable = uploads.deletable !== undefined && uploads.deletable !== null;
+    const uploadsDeletable = Number(uploads.deletable) || 0;
+    const uploadsDeletableBytes = Number(uploads.deletable_bytes) || 0;
     const busy = ui.busy || "";
     const confirming = ui.confirming || "";
     const error = ui.error || "";
     const tsharkBlocked = jobsActive > 0;
     const tsharkDisabled = busy || tsharkBlocked ? " disabled" : "";
     const jobsDisabled = busy ? " disabled" : "";
+    const uploadsEmpty = uploadsHasDeletable && uploadsDeletable === 0;
+    const uploadsDisabled = busy || uploadsEmpty ? " disabled" : "";
     const confirmBlock = (target) => {
       if (confirming !== target || busy) return "";
       const key = maintenanceConfirmKey(target);
@@ -11162,6 +11289,16 @@
     const tsharkHint = tsharkBlocked
       ? `<p id="maintenance-tshark-hint" class="maintenance-hint" role="status"`
         + ` data-i18n="maintenance_active_block">${esc(t("maintenance_active_block"))}</p>`
+      : "";
+    const uploadsMeta = uploadsHasDeletable
+      ? t("maintenance_uploads_meta")
+        .replace("{count}", () => String(uploadsFiles))
+        .replace("{deletable}", () => String(uploadsDeletable))
+        .replace("{size}", () => fmtSize(uploadsDeletableBytes))
+      : t("maintenance_files").replace("{count}", () => String(uploadsFiles));
+    const uploadsHint = uploadsEmpty && !busy
+      ? `<p id="maintenance-uploads-hint" class="maintenance-hint" role="status"`
+        + ` data-i18n="maintenance_uploads_empty">${esc(t("maintenance_uploads_empty"))}</p>`
       : "";
     return `<div class="maintenance-summary">`
       + `<span class="maintenance-summary-label" data-i18n="maintenance_total">`
@@ -11221,10 +11358,18 @@
       + `<span class="maintenance-item-size">${esc(fmtSize(uploadsBytes))}</span>`
       + `</div>`
       + `<div class="maintenance-item-meta">`
-      + `<span>${esc(t("maintenance_files").replace("{count}", () => String(uploadsFiles)))}</span>`
+      + `<span>${esc(uploadsMeta)}</span>`
       + `<span class="maintenance-path">${esc(t("maintenance_path")
         .replace("{path}", () => String(uploads.path || "")))}</span>`
       + `</div>`
+      + uploadsHint
+      + `<div class="maintenance-item-actions">`
+      + `<button id="maintenance-clean-uploads" type="button" class="ghost small maintenance-clean-btn"`
+      + ` data-maintenance-action="clean" data-maintenance-target="uploads"`
+      + `${uploadsEmpty ? ' aria-describedby="maintenance-uploads-hint"' : ""}${uploadsDisabled}>`
+      + `${esc(cleanLabel("uploads", "maintenance_clean_uploads"))}</button>`
+      + `</div>`
+      + confirmBlock("uploads")
       + `</section>`
       + `</div>`;
   }
@@ -11256,10 +11401,18 @@
     const focusButton = (action, target) => {
       const node = panel();
       if (!node) return;
-      const button = $$("[data-maintenance-action]", node).find((item) =>
+      const buttons = $$("[data-maintenance-action]", node);
+      const button = buttons.find((item) =>
         item.dataset.maintenanceAction === action
         && (!target || item.dataset.maintenanceTarget === target));
-      if (button && !button.disabled) button.focus({ preventScroll: true });
+      if (button && !button.disabled) {
+        button.focus({ preventScroll: true });
+        return;
+      }
+      const fallback = buttons.find((item) =>
+        !item.disabled && item.dataset.maintenanceAction === "clean")
+        || buttons.find((item) => !item.disabled);
+      if (fallback) fallback.focus({ preventScroll: true });
     };
     let loadSeq = 0;
     const loadUsage = async () => {
@@ -11300,12 +11453,17 @@
         const cleaned = (data && data.cleaned) || {};
         const freed = Number(cleaned.bytes_freed) || 0;
         const deleted = Number(cleaned.jobs_deleted) || 0;
+        const deletedFiles = Number(cleaned.files_deleted) || 0;
         const size = fmtSize(freed);
         if (target === "completed_jobs") {
           toast(t("maintenance_cleaned_jobs")
             .replace("{count}", () => String(deleted))
             .replace("{size}", () => size), "good", 5000);
           loadHistory().catch(() => {});
+        } else if (target === "uploads") {
+          toast(t("maintenance_cleaned_uploads")
+            .replace("{count}", () => String(deletedFiles))
+            .replace("{size}", () => size), "good", 5000);
         } else {
           toast(t("maintenance_cleaned")
             .replace("{size}", () => size), "good", 5000);
