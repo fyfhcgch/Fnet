@@ -6296,6 +6296,8 @@ fn command_palette_css_token_responsive_and_motion_contract() {
         ".command-option.active {",
         ".command-icon {",
         ".command-label {",
+        ".command-highlight {",
+        ".command-option.active .command-highlight {",
         ".command-meta {",
         ".command-trailing {",
         ".command-check {",
@@ -6403,6 +6405,7 @@ fn command_palette_i18n_keys_and_copy_are_paired() {
         "command_empty_title",
         "command_empty_hint",
         "command_foot_navigate",
+        "command_foot_page",
         "command_foot_run",
         "command_foot_close",
         "command_group_recent",
@@ -6449,6 +6452,14 @@ fn command_palette_i18n_keys_and_copy_are_paired() {
         (
             "command_palette_button: \"命令面板 (Ctrl+Shift+P)\"",
             "command_palette_button: \"Command palette (Ctrl+Shift+P)\"",
+        ),
+        (
+            "command_palette_hint: \"输入关键词筛选命令，使用上下方向键或 Home/End、PageUp/PageDown 选择，Enter 执行，Esc 关闭\"",
+            "command_palette_hint: \"Type to filter commands, use the arrow keys, Home/End or PageUp/PageDown to select, Enter to run, Esc to close\"",
+        ),
+        (
+            "command_foot_page: \"翻页\"",
+            "command_foot_page: \"Page\"",
         ),
         (
             "command_group_recent: \"最近使用\"",
@@ -6514,4 +6525,260 @@ fn command_palette_i18n_keys_and_copy_are_paired() {
         assert!(zh_section.contains(zh_text), "zh dictionary is missing {zh_text}");
         assert!(en_section.contains(en_text), "en dictionary is missing {en_text}");
     }
+}
+
+#[test]
+fn command_palette_maintenance_and_menu_actions_contract() {
+    let actions = slice_between(
+        APP_JS,
+        "function buildCommandGroups() {",
+        "const tabIcons = {",
+    );
+    assert!(
+        actions.contains("group: \"actions\""),
+        "palette actions must stay in the actions group"
+    );
+    assert!(
+        actions.contains("addAction(\"maintenance\", t(\"menu_maintenance\"), \"trash\","),
+        "maintenance must reuse the menu_maintenance label and trash icon"
+    );
+    assert!(
+        actions.contains("() => handleAction(\"maintenance\", {}, document.activeElement)"),
+        "maintenance must pass the restored palette focus back into handleAction"
+    );
+    assert!(
+        APP_JS.contains("trash: '<path d=\"M4 7h16\"/>"),
+        "UI_ICONS must define the trash icon used by the maintenance command"
+    );
+    let maintenance_start = actions
+        .find("addAction(\"maintenance\"")
+        .expect("missing maintenance action");
+    let maintenance = &actions[maintenance_start..];
+    for keyword in [
+        "storage", "cleanup", "cache", "jobs", "maintenance",
+        "存储", "清理", "缓存", "任务",
+    ] {
+        assert!(
+            maintenance.contains(keyword),
+            "maintenance action keywords must cover {keyword}"
+        );
+    }
+    assert!(
+        INDEX_HTML.contains("data-action=\"maintenance\" data-i18n=\"menu_maintenance\""),
+        "settings menu should keep the shared maintenance entry"
+    );
+
+    for (id, label_key, menu_action, handler_action) in [
+        ("download-report", "menu_download_report", "download-report", "download-report"),
+        ("carve", "menu_carve", "carve", "carve"),
+        ("repair", "menu_repair", "repair", "repair"),
+        ("etl", "menu_etl", "etl", "etl"),
+        ("upload-rules", "menu_upload_rules", "upload-rules", "upload-rules"),
+        ("github", "menu_help_repo", "github", "github"),
+        ("save-config", "menu_save_config", "save_config", "save_config"),
+        ("reload-config", "menu_reload_config", "reload_config", "reload_config"),
+        ("upload-tls-keylog", "menu_upload_tls_keylog", "upload-tls-keylog", "upload-tls-keylog"),
+        ("upload-tls-key", "menu_upload_tls_key", "upload-tls-key", "upload-tls-key"),
+        ("open-log", "menu_open_log", "open_log", "open_log"),
+    ] {
+        let start = format!("addAction(\"{id}\", t(\"{label_key}\")");
+        assert!(
+            actions.contains(&start),
+            "palette actions missing {id} with reused label {label_key}"
+        );
+        let block_start = actions.find(&start).expect("action start");
+        let block_end = actions[block_start..]
+            .find("});")
+            .map(|offset| block_start + offset)
+            .unwrap_or(actions.len());
+        let block = &actions[block_start..block_end];
+        let call = format!("handleAction(\"{handler_action}\"");
+        assert!(
+            block.contains(&call),
+            "palette action {id} should call {call}"
+        );
+        assert!(
+            INDEX_HTML.contains(&format!(
+                "data-action=\"{menu_action}\" data-i18n=\"{label_key}\""
+            )),
+            "index.html menu entry for {menu_action} should reuse {label_key}"
+        );
+    }
+
+    let zh = dictionary_keys(i18n_section(APP_JS, "zh"));
+    let en = dictionary_keys(i18n_section(APP_JS, "en"));
+    for key in [
+        "menu_maintenance",
+        "menu_download_report",
+        "menu_carve",
+        "menu_repair",
+        "menu_etl",
+        "menu_upload_rules",
+        "menu_help_repo",
+        "menu_save_config",
+        "menu_reload_config",
+        "menu_upload_tls_keylog",
+        "menu_upload_tls_key",
+        "menu_open_log",
+    ] {
+        assert!(zh.contains(key), "zh dictionary is missing {key}");
+        assert!(en.contains(key), "en dictionary is missing {key}");
+    }
+
+    let execute = slice_between(
+        APP_JS,
+        "function executeCommandIndex(index) {",
+        "function openCommandPalette() {",
+    );
+    assert!(execute.contains("rememberCommand(item.id);"));
+    assert!(execute.contains("closeCommandPalette();"));
+    assert!(execute.contains("const result = item.run();"));
+    let close = slice_between(
+        APP_JS,
+        "function closeCommandPalette(",
+        "function bindCommandPalette()",
+    );
+    assert!(close.contains("syncBackgroundInert();"));
+    assert!(close.contains("restore.focus({ preventScroll: true });"));
+    assert!(APP_JS.contains("function openMaintenanceDialog(trigger = null)"));
+    assert!(APP_JS.contains("trigger && trigger.focus"));
+    assert!(APP_JS.contains("if (shown.length >= COMMAND_MAX_RESULTS) return;"));
+    assert!(APP_JS.contains("group.items.slice(0, COMMAND_MAX_RESULTS - shown.length)"));
+}
+
+#[test]
+fn command_palette_highlight_keyboard_recent_and_a11y_contract() {
+    let highlight = slice_between(
+        APP_JS,
+        "function commandHighlightHtml(text, query) {",
+        "function setCommandOverflow(count) {",
+    );
+    for marker in [
+        "const source = String(text ?? \"\");",
+        "return esc(source);",
+        "new RegExp(pattern, \"gi\")",
+        "token.replace(/[.*+?^${}()|",
+        "ranges.push([match.index, match.index + match[0].length]);",
+        "if (last && range[0] <= last[1]) last[1] = Math.max(last[1], range[1]);",
+        "<mark class=\"command-highlight\">${esc(source.slice(start, end))}</mark>",
+        "if (start > cursor) html += esc(source.slice(cursor, start));",
+        "if (cursor < source.length) html += esc(source.slice(cursor));",
+    ] {
+        assert!(
+            highlight.contains(marker),
+            "commandHighlightHtml is missing marker {marker}"
+        );
+    }
+    let render = slice_between(
+        APP_JS,
+        "function renderCommandPalette() {",
+        "function setCommandActive(index, scroll = true) {",
+    );
+    assert!(render.contains("commandHighlightHtml(item.label, query)"));
+    assert!(render.contains("commandHighlightHtml(item.meta, query)"));
+    assert!(
+        !render.contains("${query}"),
+        "raw query text must never be interpolated into palette HTML"
+    );
+    assert!(render.contains("role=\"option\" aria-selected=\"${active}\""));
+    assert!(render.contains("aria-activedescendant"));
+    assert!(render.contains("aria-expanded"));
+
+    assert!(APP_JS.contains("const COMMAND_PAGE_SIZE = 8;"));
+    let bind = slice_between(
+        APP_JS,
+        "function bindCommandPalette() {",
+        "/* ----------------------------------------------------------- maintenance */",
+    );
+    let keys = slice_between(
+        bind,
+        "input.addEventListener(\"keydown\", (event) => {",
+        "const list = $(\"#command-list\");",
+    );
+    for marker in [
+        "const plainKey = !event.ctrlKey && !event.metaKey",
+        "plainKey && event.key === \"Home\"",
+        "setCommandActive(0, true);",
+        "plainKey && event.key === \"End\"",
+        "setCommandActive((state.commandPalette.shown || []).length - 1, true);",
+        "plainKey && event.key === \"PageUp\"",
+        "moveCommandSelection(-COMMAND_PAGE_SIZE);",
+        "plainKey && event.key === \"PageDown\"",
+        "moveCommandSelection(COMMAND_PAGE_SIZE);",
+        "event.key === \"ArrowDown\"",
+        "event.key === \"ArrowUp\"",
+        "event.key === \"Enter\"",
+        "event.key === \"Escape\"",
+    ] {
+        assert!(
+            keys.contains(marker),
+            "palette keydown handler is missing marker {marker}"
+        );
+    }
+    assert!(INDEX_HTML.contains("<kbd>Home</kbd><kbd>End</kbd>"));
+    assert!(INDEX_HTML.contains("<kbd>PgUp</kbd><kbd>PgDn</kbd>"));
+    assert!(INDEX_HTML.contains("data-i18n=\"command_foot_page\""));
+    let zh = i18n_section(APP_JS, "zh");
+    let en = i18n_section(APP_JS, "en");
+    assert!(zh.contains("Home/End") && zh.contains("PageUp/PageDown"));
+    assert!(en.contains("Home/End") && en.contains("PageUp/PageDown"));
+
+    let restore = slice_between(
+        APP_JS,
+        "function restoreRecentCommands() {",
+        "function rememberCommand(id) {",
+    );
+    assert!(restore.contains("Array.isArray(raw)"));
+    assert!(restore.contains(".slice(0, COMMAND_RECENT_LIMIT)"));
+    let remember = slice_between(
+        APP_JS,
+        "function rememberCommand(id) {",
+        "function currentThemeKey() {",
+    );
+    assert!(remember.contains("[id, ...recent.filter((item) => item !== id)]"));
+    assert!(remember.contains(".slice(0, COMMAND_RECENT_LIMIT)"));
+    assert!(remember.contains("localStorage.setItem(COMMAND_RECENT_KEY"));
+
+    let recent_block = slice_between(render, "if (!query) {", "} else {");
+    assert!(recent_block.contains("(state.commandPalette.recent || [])"));
+    assert!(recent_block.contains(".slice(0, COMMAND_RECENT_LIMIT)"));
+    assert!(recent_block.contains("if (item && !recentIds.has(id))"));
+    assert!(recent_block.contains("recentIds.add(id);"));
+    assert!(recent_block.contains("recent.push(item);"));
+    assert!(recent_block.contains("key: \"recent\""));
+    assert!(recent_block.contains("title: t(\"command_group_recent\")"));
+    assert!(recent_block.contains(
+        "const items = group.items.filter((item) => !recentIds.has(item.id));"
+    ));
+    assert!(recent_block.contains("if (items.length) groups.push({ ...group, items });"));
+    let search_block = slice_between(render, "} else {", "const total = groups.reduce");
+    assert!(!search_block.contains("command_group_recent"));
+    assert!(!search_block.contains("recentIds"));
+    assert!(render.contains("const total = groups.reduce((sum, group) => sum + group.items.length, 0);"));
+    assert!(render.contains("if (shown.length >= COMMAND_MAX_RESULTS) return;"));
+    assert!(render.contains("const items = group.items.slice(0, COMMAND_MAX_RESULTS - shown.length);"));
+}
+
+#[test]
+fn command_palette_highlight_css_contract() {
+    let css = slice_between(STYLE_CSS, ".command-highlight {", ".command-meta {");
+    for marker in [
+        ".command-highlight {",
+        "padding: 0 1px;",
+        "border-radius: 4px;",
+        "background: color-mix(in srgb, var(--accent) 24%, transparent);",
+        "color: var(--text);",
+        "font-weight: inherit;",
+        ".command-option.active .command-highlight {",
+        "background: color-mix(in srgb, var(--accent) 38%, transparent);",
+    ] {
+        assert!(
+            css.contains(marker),
+            "command highlight CSS is missing marker {marker}"
+        );
+    }
+    assert!(
+        !contains_hex_color(css),
+        "command highlight CSS should use theme tokens instead of hard-coded hex colours"
+    );
 }
