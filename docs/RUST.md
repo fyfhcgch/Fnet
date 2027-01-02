@@ -4,7 +4,7 @@ Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet`），覆盖
 **57 个复选框功能**、9 个 `protocols.*` 协议处理器与 7 个额外处理器（共 73 个
 已注册 handler），以及 WebUI HTTP API、MCP stdio、PCAP-over-IP 与实时抓包。
 
-> 功能覆盖与输出契约由 `cargo test --workspace --locked` 的 772 项单元/集成/
+> 功能覆盖与输出契约由 `cargo test --workspace --locked` 的 787 项单元/集成/
 > 契约/快照测试与 `tests/data` 样例夹具校验；仓库只包含 Rust 实现、WebUI 前端
 > 静态资源与抓包夹具。
 
@@ -14,7 +14,7 @@ Fnet 使用 Rust 实现（`rust/` Cargo workspace，二进制 `fnet`），覆盖
 
 ```bash
 cd rust
-cargo test --workspace --locked        # 772 项单元/集成/契约/快照测试
+cargo test --workspace --locked        # 787 项单元/集成/契约/快照测试
 cargo build --release --workspace --locked  # 产物：rust/target/release/fnet
 cd ..
 
@@ -93,7 +93,8 @@ FNET_HOME=/tmp/fnet-dev ./rust/target/release/fnet --pcap-over-ip 18000
 性能路径：`checkBox_10` 默认走原生流式 pcap 扫描（无法原生还原的协议自动回退
 tshark）、日志解析缓存、原生 TCP 流重组与协议解析、tshark 磁盘/内存/进程查询
 缓存与冷启动字段表惰性校验（跳过 `-G fields`，非法字段按需缓存；现代 tshark 已移除
-NTLMSSP 字段预剔除）、小抓包协议探测与字段/导出查询受控并发、HTTP 超集派生
+NTLMSSP 字段预剔除）、小抓包协议探测与字段/导出查询受控并发（probe 判缺协议时
+立即 abort 并禁止写缓存，无明文 web 标记时 probe-first 串行）、HTTP 超集派生
 request/response 与 SQL 请求响应并发、功能并行调度（`feature_parallelism` /
 `tshark_max_concurrency`，默认 `0` = 自动 `min(CPU, 8)`）、WebUI findings/report/ZIP
 流式与指纹缓存。
@@ -144,11 +145,13 @@ SQL 26/46 210→91 ms、`checkBox_32` 147→85 ms；缺协议抓包（DNS/TLS）
   内置示例 `samples`、主题/工具/路径/initial）、`GET/POST /api/config`（热更新到
   后续任务与 tshark 设置，无需重启）、`/api/rules`（与 CLI 共用 `fancy-regex` 规则引擎）；
 - 存储维护：`GET /api/maintenance`（tshark 缓存/任务/上传临时文件占用与活跃/可清理
-  任务数，`uploads` 含 `deletable`/`deletable_bytes`）、`POST /api/maintenance/clean`
+  任务数，`uploads` 含 `deletable`/`deletable_bytes` 与宽限期字段
+  `recent`/`recent_bytes`/`grace_secs`）、`POST /api/maintenance/clean`
   （`targets` 支持 `tshark_cache`、`completed_jobs`、`uploads`；`uploads` 仅删未被
-  任何任务引用的上传普通文件，保留任务引用/`.part`/符号链接与 keys/rules/tshark/任务
-  目录，响应含 `files_deleted`；活跃 queued/running 时拒绝 tshark 清理 409，未知
-  target 400，需 token 与同源 Origin）；
+  任何任务引用且已过宽限期的上传普通文件，保留任务引用/`.part`/符号链接/宽限期内
+  文件与 keys/rules/tshark/任务目录，响应含 `files_deleted`/`files_skipped_recent`；
+  宽限期由 `[config] maintenance_upload_grace_secs` 控制，默认 600 秒、0 关闭；
+  活跃 queued/running 时拒绝 tshark 清理 409，未知 target 400，需 token 与同源 Origin）；
 - 任务与历史：`POST /api/analyze`、`POST /api/batch` 及 `pause`/`resume`/
   `reorder`/`concurrency`/`report`、`GET /api/jobs`、`GET /api/jobs/<id>`
   （增量日志与产出）、`cancel`/`pause`/`resume`、`GET /api/history`、
@@ -223,12 +226,17 @@ SQL 26/46 210→91 ms、`checkBox_32` 147→85 ms；缺协议抓包（DNS/TLS）
   最近使用）与设置菜单「存储与清理」弹窗（占用统计、两步确认、活跃任务保护）；
   Y 波补全命令面板的存储清理/TLS 上传/配置保存重载/导入规则/打开日志目录/分离修复 ETL
   等菜单动作，新增匹配高亮、Home/End/PageUp/PageDown 与最近使用独立分组，并在维护弹窗
-  增加“清理未引用上传”按钮（两步确认、可清理数量与空态、中英文）。
+  增加“清理未引用上传”按钮（两步确认、可清理数量与空态、中英文）；Z 波为「运行诊断」
+  增加状态汇总、最慢功能高亮、复制摘要与 JSON/CSV 导出（RFC4180 + CRLF），维护弹窗
+  增加上传清理宽限期说明/受保护数量/仅剩受保护文件空态及三个目录的“复制路径”按钮。
 
 ## 已知差异与限制
 
-- **小抓包探测并发**：≤8MiB 抓包上最多 2 个字段/导出查询与协议探测并发；缺协议
-  抓包（DNS/TLS）可能比串行多启动查询进程，>8MiB 保持串行。
+- **小抓包探测并发**：≤8MiB 抓包上最多 2 个字段/导出查询与协议探测并发；probe 判定
+  缺协议时会立即终止 speculative 查询且不写查询/导出缓存。无明文 web 标记的小抓包
+  web/ntlm/smb 过滤改用 probe-first 串行（DNS/TLS 缺协议抓包恢复到串行基线）；
+  HTTP/3（QUIC 二进制）或 keylog 解密 HTTPS 等无明文标记场景因此少 overlap 收益，
+  结果不变；>8MiB 保持串行。
   `LEGACY_REMOVED_FIELDS` 仅覆盖现代 tshark 4.x/5.x 已移除的 NTLMSSP 字段。
 - **分片范围**：`--shards N` 目前只对 `text_scan.keyword_scan` 真分片；其他跨帧
   关联、流重组与解密处理器保持整包执行。小夹具上多 tshark 进程启动开销可能高于
@@ -249,7 +257,7 @@ SQL 26/46 210→91 ms、`checkBox_32` 147→85 ms；缺协议抓包（DNS/TLS）
 - 需要 Rust stable 与 `tshark`；依赖已提交 `rust/Cargo.lock`，可锁定构建。
 - CI（`.github/workflows/ci.yml`）：
   - `Rust workspace`：ubuntu-24.04 执行 `node --check rust/webui/static/app.js`，
-    安装 tshark 后运行 `cargo test --workspace --locked`（772 项）、
+    安装 tshark 后运行 `cargo test --workspace --locked`（787 项）、
     `cargo build --release --workspace --locked` 与 `fnet` CLI 冒烟
     （`--list-features`、`--list-presets`、`tests/data/http_ntlm.pcap`）；
   - `cross-platform`：macOS arm64 与 Windows x86_64 原生 runner 执行 release 构建

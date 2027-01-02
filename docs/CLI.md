@@ -44,7 +44,9 @@ fnet --clean-cache
 
 缓存只影响速度，删掉不会丢任何分析结果。WebUI 的“设置 → 存储与清理…”也可查看
 占用并清理 tshark 缓存、已完成任务与未引用上传文件（接口 `GET /api/maintenance`、
-`POST /api/maintenance/clean`，详见 [docs/WEBUI.md](WEBUI.md)）。
+`POST /api/maintenance/clean`；上传清理默认保护最近 600 秒内修改的文件，可用
+`config.ini` 的 `[config] maintenance_upload_grace_secs` 调整或设 0 关闭，详见
+[docs/WEBUI.md](WEBUI.md)）。
 
 冷启动字段校验采用惰性策略：不再预先执行 `tshark -G fields` 加载完整字段表，而是
 直接执行查询；tshark 因非法字段失败时从 stderr 识别字段名并剔除重试，非法字段
@@ -56,7 +58,11 @@ Y 波继续压缩小抓包冷启动：≤8MiB 抓包允许最多 2 个字段/导
 已移除的 NTLMSSP 字段在首次查询前剔除并写入 invalid 缓存；`http` 超集同时派生
 `http.request`/`http.response`，SQL 请求/响应查询并发执行。`http_ntlm.pcap --preset web`
 冷启动约 246→190 ms（PM 复测 219→167 ms）、`checkBox_39` 201→81 ms、SQL 26/46
-210→91 ms、`checkBox_32` 147→85 ms；缺协议抓包（DNS/TLS）有少量额外探测开销。
+210→91 ms、`checkBox_32` 147→85 ms。Z 波进一步让 probe 判缺协议时立即终止
+speculative 查询且不写缓存，并对无明文 web 标记的小抓包 web/ntlm/smb 过滤改用
+probe-first 串行：`http_ntlm --preset web` 相对 pre-Y3 262→181 ms（-30.9%，Y3
+基线噪声内），`dns_arp_icmp`/`tls_deep` 缺协议回退恢复基线（tshark 调用 3/4→1/2）；
+HTTP/3 或 keylog 解密等无明文标记场景仅少 overlap 收益，结果不变。
 
 ### 单任务内存缓存与协议前置短路
 

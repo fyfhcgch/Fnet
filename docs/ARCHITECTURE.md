@@ -63,7 +63,8 @@ Fnet 是纯 Rust 实现的 CTF/流量取证工具（`rust/` Cargo workspace）�
 - 覆盖任务/历史/批量/上传下载/findings/报告/帧上下文/标注（含 `POST /api/annotations/batch` 批量标注，上限 1000）/规则/对比/拓扑/
   破解/解码/实时抓包/菜单动作/存储维护（`GET /api/maintenance`、
   `POST /api/maintenance/clean`：清理 `tshark_cache`、已完成任务与未引用上传文件，
-  活跃任务保护、保留任务引用与 `.part`）等接口，
+  活跃任务保护、保留任务引用/`.part` 与默认 600 秒上传宽限期，响应含
+  `recent`/`recent_bytes`/`grace_secs` 与 `files_skipped_recent`）等接口，
   错误格式 `{"ok": false, "error": "..."}`。
 - 响应安全头：`X-Content-Type-Options`/`Referrer-Policy`/`X-Frame-Options`/
   `Permissions-Policy`/`Cross-Origin-Resource-Policy`/`Cross-Origin-Opener-Policy`/
@@ -80,8 +81,8 @@ Fnet 是纯 Rust 实现的 CTF/流量取证工具（`rust/` Cargo workspace）�
 
 ## 测试、CI 与容器
 
-- `cd rust && cargo test --workspace --locked`：772 项测试（core 196、features 349、
-  web 175、cli 49、bench 3），夹具位于 `tests/data/`。
+- `cd rust && cargo test --workspace --locked`：787 项测试（core 208、features 349、
+  web 178、cli 49、bench 3），夹具位于 `tests/data/`。
 - CI：ubuntu-24.04 安装 `tshark` 后运行 `cargo test --workspace --locked`、release
   构建、CLI 冒烟；macOS arm64 / Windows x86_64 job 做 release 构建与 CLI 冒烟；
   Docker job 构建镜像并冒烟 `/api/health`；标签/手动触发发布 GHCR 镜像；
